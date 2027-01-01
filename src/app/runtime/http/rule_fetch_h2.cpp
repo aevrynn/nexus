@@ -27,16 +27,6 @@ namespace cli::rule_fetch {
             return true;
         }
 
-        auto request_fields(std::string_view authority,std::string_view target,
-            std::span<http::HeaderField const> request_headers) -> std::vector<http2::FieldView> {
-            std::vector<http2::FieldView> fields{
-                {":method","GET"},{":scheme","https"},{":authority",authority},{":path",target},{"accept-encoding","identity"}
-            };
-            fields.reserve(fields.size()+request_headers.size());
-            for (auto const& header:request_headers) fields.push_back({header.name,header.value});
-            return fields;
-        }
-
         template<class Channel>
         auto read_body(Channel& channel,http2::StreamTicket ticket,std::size_t maximum,
             Clock::time_point deadline,ResponsePolicy policy,ResponseHeaders const* headers,BodySink sink)
@@ -79,27 +69,12 @@ namespace cli::rule_fetch {
 
     class Http2Pool::Connection {
     public:
-        struct Lower {
-            Http2Stream& stream;
-
-            auto read(std::span<std::uint8_t> bytes,Http2Deadline deadline)
-                -> capy::task<std::expected<std::size_t,tls::detail::ByteStreamError>> {
-                return stream->read(bytes,deadline);
-            }
-            auto send(std::span<std::uint8_t const> bytes,Http2Deadline deadline) -> capy::task<bool> {
-                return stream->send(bytes,deadline);
-            }
-            auto close_output(Http2Deadline deadline) -> capy::task<bool> {
-                return stream->close_output(deadline);
-            }
-            auto cancel() noexcept -> void {stream->cancel();}
-        };
-        using Channel=http2::ClientChannel<Lower>;
+        using Channel=http2::ClientChannel<Http2StreamRef>;
         using Ticket=http2::StreamTicket;
 
     private:
         Http2Stream stream_;
-        Lower lower_{stream_};
+        Http2StreamRef lower_{stream_};
         Channel channel_;
         capy::async_event idle_changed_;
         std::vector<Ticket> retired_;
@@ -211,7 +186,18 @@ namespace cli::rule_fetch {
         auto now=detail::Clock::now();
         if (now>=request.deadline)
             co_return TransferResult(std::unexpected("HTTP/2 request deadline expired"));
-        auto fields=detail::request_fields(request.authority,request.target,request.extra_fields);
+        std::array<http2::FieldView,5> base{{
+            {":method","GET"},{":scheme","https"},{":authority",request.authority},
+            {":path",request.target},{"accept-encoding","identity"},
+        }};
+        std::span<http2::FieldView const> fields=base;
+        std::vector<http2::FieldView> extended;
+        if (!request.extra_fields.empty()) {
+            extended.reserve(base.size()+request.extra_fields.size());
+            extended.append_range(base);
+            for (auto const& header:request.extra_fields) extended.push_back({header.name,header.value});
+            fields=extended;
+        }
         for (auto& connection:connections_) {
             if (!connection || !connection->obsolete(now)) continue;
             connection->stop();

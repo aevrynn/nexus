@@ -34,25 +34,26 @@ export namespace control_api::http_detail {
         return {};
     }
 
-    inline auto parse_json_string_at(std::string_view body, std::size_t& pos, std::string& out) -> bool {
+    [[gnu::noinline, clang::minsize]] auto parse_json_string_at(std::string_view body, std::size_t& pos, std::string* out) -> bool {
         skip_json_ws(body, pos);
         if (pos >= body.size() || body[pos] != '"') return false;
         ++pos;
-        out.clear();
+        if (out) out->clear();
+        auto append = [out](char c) { if (out) out->push_back(c); };
         while (pos < body.size()) {
             unsigned char uc = static_cast<unsigned char>(body[pos++]);
             if (uc == '"') return true;
             if (uc < 0x20) return false;
-            if (uc != '\\') { out.push_back(static_cast<char>(uc)); continue; }
+            if (uc != '\\') { append(static_cast<char>(uc)); continue; }
             if (pos >= body.size()) return false;
             char e = body[pos++];
             switch (e) {
-            case '"': case '\\': case '/': out.push_back(e); break;
-            case 'b': out.push_back('\b'); break;
-            case 'f': out.push_back('\f'); break;
-            case 'n': out.push_back('\n'); break;
-            case 'r': out.push_back('\r'); break;
-            case 't': out.push_back('\t'); break;
+            case '"': case '\\': case '/': append(e); break;
+            case 'b': append('\b'); break;
+            case 'f': append('\f'); break;
+            case 'n': append('\n'); break;
+            case 'r': append('\r'); break;
+            case 't': append('\t'); break;
             case 'u': {
                 if (pos + 4 > body.size()) return false;
                 unsigned cp = 0;
@@ -67,10 +68,11 @@ export namespace control_api::http_detail {
                         pos += 6;
                     }
                 }
-                if (cp < 0x80) out.push_back(static_cast<char>(cp));
-                else if (cp < 0x800) { out.push_back(static_cast<char>(0xc0 | (cp >> 6))); out.push_back(static_cast<char>(0x80 | (cp & 0x3f))); }
-                else if (cp < 0x10000) { out.push_back(static_cast<char>(0xe0 | (cp >> 12))); out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3f))); out.push_back(static_cast<char>(0x80 | (cp & 0x3f))); }
-                else { out.push_back(static_cast<char>(0xf0 | (cp >> 18))); out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3f))); out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3f))); out.push_back(static_cast<char>(0x80 | (cp & 0x3f))); }
+                if (!out) break;
+                if (cp < 0x80) out->push_back(static_cast<char>(cp));
+                else if (cp < 0x800) { out->push_back(static_cast<char>(0xc0 | (cp >> 6))); out->push_back(static_cast<char>(0x80 | (cp & 0x3f))); }
+                else if (cp < 0x10000) { out->push_back(static_cast<char>(0xe0 | (cp >> 12))); out->push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3f))); out->push_back(static_cast<char>(0x80 | (cp & 0x3f))); }
+                else { out->push_back(static_cast<char>(0xf0 | (cp >> 18))); out->push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3f))); out->push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3f))); out->push_back(static_cast<char>(0x80 | (cp & 0x3f))); }
                 break;
             }
             default: return false;
@@ -79,18 +81,21 @@ export namespace control_api::http_detail {
         return false;
     }
 
-    inline auto skip_json_value_at(std::string_view body, std::size_t& pos, unsigned depth) -> bool {
+    inline auto parse_json_string_at(std::string_view body, std::size_t& pos, std::string& out) -> bool {
+        return parse_json_string_at(body, pos, &out);
+    }
+
+    [[gnu::noinline, clang::minsize]] auto skip_json_value_at(std::string_view body, std::size_t& pos, unsigned depth) -> bool {
         if (depth > 32) return false;
         skip_json_ws(body, pos);
         if (pos >= body.size()) return false;
         char c = body[pos];
-        if (c == '"') { std::string tmp; return parse_json_string_at(body, pos, tmp); }
+        if (c == '"') return parse_json_string_at(body, pos, nullptr);
         if (c == '{') {
             ++pos; skip_json_ws(body, pos);
             if (pos < body.size() && body[pos] == '}') { ++pos; return true; }
             for (;;) {
-                std::string k;
-                if (!parse_json_string_at(body, pos, k)) return false;
+                if (!parse_json_string_at(body, pos, nullptr)) return false;
                 skip_json_ws(body, pos); if (pos >= body.size() || body[pos++] != ':') return false;
                 if (!skip_json_value_at(body, pos, depth + 1)) return false;
                 skip_json_ws(body, pos); if (pos >= body.size()) return false;
@@ -140,7 +145,7 @@ export namespace control_api::http_detail {
         return pos == body.size();
     }
 
-    inline auto find_json_field_pos(std::string_view body, std::string_view key) -> std::optional<std::size_t> {
+    [[gnu::noinline, clang::minsize]] auto find_json_field_pos(std::string_view body, std::string_view key) -> std::optional<std::size_t> {
         std::size_t pos = 0;
         skip_json_ws(body, pos);
         if (pos >= body.size() || body[pos++] != '{') return {};
@@ -234,27 +239,39 @@ export namespace control_api::http_detail {
         return build_http_response(status, reason, "application/json", body);
     }
 
-    auto render_component_health_json(control_api::ComponentHealth const& c, std::size_t count_override = 0) -> std::string {
-        std::string out = std::format("{{\"state\":{},\"healthy\":{},\"count\":{}",
-            json_escape(c.state), c.healthy ? "true" : "false", std::max(c.count, count_override));
-        if (!c.detail.empty()) out += std::format(",\"detail\":{}", json_escape(c.detail));
+    auto append_component_health_json(std::string& out, control_api::ComponentHealth const& c,
+        std::size_t count_override = 0) -> void {
+        append_json_text(out, "{\"state\":", c.state);
+        out += c.healthy ? ",\"healthy\":true" : ",\"healthy\":false";
+        append_json_number(out, ",\"count\":", std::max(c.count, count_override));
+        append_optional_text(out, ",\"detail\":", c.detail);
         out.push_back('}');
-        return out;
     }
 
-    auto render_components_json(control_api::ControlSnapshot const& snap) -> std::string {
-        return std::format("{{\"listeners\":{},\"dns\":{},\"tun\":{},\"endpoints\":{}}}",
-            render_component_health_json(snap.components.listeners, snap.listeners.size()),
-            render_component_health_json(snap.components.dns), render_component_health_json(snap.components.tun),
-            render_component_health_json(snap.components.endpoints, snap.endpoints.size()));
+    auto append_reload_health_json(std::string& out, control_api::ControlSnapshot const& snap) -> void {
+        out += snap.reload.restart_required ? ",\"restart_required\":true" : ",\"restart_required\":false";
+        out += ",\"restart_reasons\":";
+        append_string_array_json(out, snap.reload.restart_reasons);
+        out += ",\"components\":{\"listeners\":";
+        append_component_health_json(out, snap.components.listeners, snap.listeners.size());
+        out += ",\"dns\":";
+        append_component_health_json(out, snap.components.dns);
+        out += ",\"tun\":";
+        append_component_health_json(out, snap.components.tun);
+        out += ",\"endpoints\":";
+        append_component_health_json(out, snap.components.endpoints, snap.endpoints.size());
+        out += "}}\n";
     }
 
     auto render_health_json(control_api::ControlSnapshot const& snap) -> std::pair<bool, std::string> {
         bool ok = snap.components.listeners.healthy && snap.components.dns.healthy &&
             snap.components.tun.healthy && snap.components.endpoints.healthy;
-        return {ok, std::format("{{\"status\":{},\"instance\":{},\"restart_required\":{},\"restart_reasons\":{},\"components\":{}}}\n",
-            ok ? "\"ok\"" : "\"degraded\"", json_escape(snap.instance), snap.reload.restart_required ? "true" : "false",
-            render_string_array_json(snap.reload.restart_reasons), render_components_json(snap))};
+        std::string out;
+        out.reserve(320);
+        out += ok ? "{\"status\":\"ok\"" : "{\"status\":\"degraded\"";
+        append_json_text(out, ",\"instance\":", snap.instance);
+        append_reload_health_json(out, snap);
+        return {ok, std::move(out)};
     }
 
     auto render_status_json(control_api::ControlSnapshot const& snap) -> std::string {
@@ -267,17 +284,25 @@ export namespace control_api::http_detail {
         };
         for (auto const& l : snap.listeners) add(l);
         if (snap.endpoint_traffic) add(*snap.endpoint_traffic);
-        return std::format(
-            "{{\"instance\":{},\"state\":\"running\",\"workers\":{},\"listeners\":{},\"control_generation\":\"{}\","
-            "\"groups_version\":\"{}\",\"reload_id\":\"{}\",\"reload_state\":{},"
-            "\"active_sessions\":{},\"upload_bytes_total\":\"{}\",\"download_bytes_total\":\"{}\","
-            "\"direct_upload_bytes_total\":\"{}\",\"direct_download_bytes_total\":\"{}\","
-            "\"proxy_upload_bytes_total\":\"{}\",\"proxy_download_bytes_total\":\"{}\","
-            "\"restart_required\":{},\"restart_reasons\":{},\"components\":{}}}\n",
-            json_escape(snap.instance), snap.workers, snap.listeners.size(), snap.control_generation,
-            snap.groups_version, snap.reload.last_operation_id, json_escape(snap.reload.last_state), active, up, down,
-            dup, ddown, pup, pdown, snap.reload.restart_required ? "true" : "false",
-            render_string_array_json(snap.reload.restart_reasons), render_components_json(snap));
+        std::string out;
+        out.reserve(768);
+        append_json_text(out, "{\"instance\":", snap.instance);
+        append_json_number(out, ",\"state\":\"running\",\"workers\":", snap.workers);
+        append_json_number(out, ",\"listeners\":", snap.listeners.size());
+        append_json_number(out, ",\"control_generation\":\"", snap.control_generation);
+        append_json_number(out, "\",\"groups_version\":\"", snap.groups_version);
+        append_json_number(out, "\",\"reload_id\":\"", snap.reload.last_operation_id);
+        append_json_text(out, "\",\"reload_state\":", snap.reload.last_state);
+        append_json_number(out, ",\"active_sessions\":", active);
+        append_json_number(out, ",\"upload_bytes_total\":\"", up);
+        append_json_number(out, "\",\"download_bytes_total\":\"", down);
+        append_json_number(out, "\",\"direct_upload_bytes_total\":\"", dup);
+        append_json_number(out, "\",\"direct_download_bytes_total\":\"", ddown);
+        append_json_number(out, "\",\"proxy_upload_bytes_total\":\"", pup);
+        append_json_number(out, "\",\"proxy_download_bytes_total\":\"", pdown);
+        out.push_back('"');
+        append_reload_health_json(out, snap);
+        return out;
     }
     auto render_mode_json(control_api::ControlSnapshot const& snap) -> std::string {
         std::string out = std::format("{{\"mode\":{},\"outbound\":{}", json_escape(snap.route_mode), json_escape(snap.global_outbound));

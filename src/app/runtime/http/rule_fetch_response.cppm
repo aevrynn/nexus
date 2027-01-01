@@ -43,6 +43,20 @@ export namespace cli::rule_fetch {
         ::build {};
     using Http2Stream=pro::proxy<Http2StreamFacade>;
 
+    struct Http2StreamRef {
+        Http2Stream& stream;
+
+        auto read(std::span<std::uint8_t> bytes, Http2Deadline deadline)
+            -> capy::task<std::expected<std::size_t, tls::detail::ByteStreamError>> {
+            return stream->read(bytes, deadline);
+        }
+        auto send(std::span<std::uint8_t const> bytes, Http2Deadline deadline) -> capy::task<bool> {
+            return stream->send(bytes, deadline);
+        }
+        auto close_output(Http2Deadline deadline) -> capy::task<bool> { return stream->close_output(deadline); }
+        auto cancel() noexcept -> void { stream->cancel(); }
+    };
+
     struct Transfer {
         std::string_view authority,target;
         std::size_t maximum;

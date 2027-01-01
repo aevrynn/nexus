@@ -26,6 +26,12 @@ FORBIDDEN_EMBEDDED = FORBIDDEN_SIDECAR | {
     "snell", "shadowtls-proxy", "ssh", "naive", "control-http", "metrics-openmetrics",
     "ntp", "dns-https3", "http-client-h3",
 }
+REQUIRED_DISTRIBUTION = REQUIRED_SIDECAR | {
+    "profile-distribution", "profile-forwarding", "management", "compact-management",
+    "masque-cli", "masque-ip-server", "openvpn", "openconnect", "tailscale", "derp-server",
+    "tor", "ssmapi", "acme", "sni-demux", "reverse-tunnel", "memory-budget", "tun-inbound",
+}
+PLATFORM_ONLY = {"io-uring", "ktls", "log-journald", "tproxy-udp", "tun-host-dns", "mesh-system-tun", "bridge", "dns-dhcp", "dns-mdns"}
 
 
 def profile_closure(root_pkg: dict, root_feature: str) -> set[str]:
@@ -57,6 +63,7 @@ def check_sidecar_features() -> None:
         ("runtime-only", {"runtime-only"}, {"management"}),
         ("profile-sidecar", REQUIRED_SIDECAR, FORBIDDEN_SIDECAR),
         ("profile-embedded", REQUIRED_EMBEDDED, FORBIDDEN_EMBEDDED),
+        ("profile-distribution", REQUIRED_DISTRIBUTION, PLATFORM_ONLY | {"runtime-only"}),
     ):
         root_pkg = resolve_features(profile)["nexus"]
         by_name = {item["name"]: item for item in root_pkg["features"]["list"]}
@@ -81,34 +88,25 @@ def check_sidecar_features() -> None:
             raise SystemExit(f"{profile} isolation failed: missing={missing}, leaked={leaked}")
 
     for consumer, expected_features in (
-        ("mcpp/android-arm64/mcpp.toml", {"profile-sidecar", "openvpn", "openconnect", "tailscale", "runtime-only", "android-sidecar", "protocol-modules"}),
-        ("mcpp/darwin-arm64/mcpp.toml", {"profile-sidecar", "management"}),
-        ("mcpp/windows-x64/mcpp.toml", {"profile-sidecar", "management", "protocol-modules"}),
-        ("mcpp/ios-arm64/mcpp.toml", {"profile-embedded", "management", "tun-inbound"}),
+        ("mcpp/android-arm64/mcpp.toml", {"profile-distribution", "android-sidecar", "protocol-modules"}),
+        ("mcpp/darwin-arm64/mcpp.toml", {"profile-distribution"}),
+        ("mcpp/windows-x64/mcpp.toml", {"profile-distribution", "protocol-modules"}),
+        ("mcpp/ios-arm64/mcpp.toml", {"profile-distribution"}),
         ("mcpp/linux-glibc/mcpp.toml", set()),
     ):
         data = tomllib.loads((ROOT / consumer).read_text(encoding="utf-8"))
         nexus_dep = data.get("dependencies", {}).get("nexus", {})
         if nexus_dep.get("default-features") is not False or set(nexus_dep.get("features", [])) != expected_features:
             raise SystemExit(f"{consumer}: expected default-features = false and {sorted(expected_features)}")
-        if consumer in {"mcpp/android-arm64/mcpp.toml", "mcpp/ios-arm64/mcpp.toml"}:
-            features = set()
-            for feature in expected_features:
-                features.update(profile_closure(root_pkg, feature))
-            android = "android" in consumer
-            required = REQUIRED_SIDECAR | {"runtime-only", "protocol-modules"} if android else REQUIRED_EMBEDDED
-            required = required | {"tun-inbound"}
-            if ("protocol-modules" in features) != android or not required <= features:
-                raise SystemExit(f"{consumer}: invalid protocol capabilities, missing {sorted(required - features)}")
         entry = "nxd"
         if consumer != "mcpp/ios-arm64/mcpp.toml" and data["targets"][entry]["main"] != {"from": "nexus/nexus-cli"}:
             raise SystemExit(f"{consumer} must build nxd from the nexus-cli entry")
 
     glibc = tomllib.loads((ROOT / "mcpp/linux-glibc/mcpp.toml").read_text(encoding="utf-8"))
-    server = {"nexus/profile-linux-base", "nexus/tailscale", "nexus/mesh-system-tun"}
+    server = {"nexus/profile-linux-base", "nexus/mesh-system-tun"}
     for preset, expected in (
         ("server", server),
-        ("full", {"server", "nexus/management"}),
+        ("full", {"server", "nexus/profile-distribution"}),
     ):
         if set(glibc["features"][preset]) != expected:
             raise SystemExit(f"unexpected glibc {preset} feature set, expected {sorted(expected)}")
@@ -235,10 +233,12 @@ def check_subproject_opt_profiles() -> None:
         "opt": 3, "lto": True, "strip": True, "ndebug": True, "trim_paths": True,
         "ldflags": ["-Wl,--lto-O3", "-Wl,--lto-CGO3", "-Wl,-z,pack-relative-relocs"],
     }
-    pgo_targets = {"android-arm64", "darwin-arm64", "windows-x64"}
+    android_release = {**linux_release, "ldflags": linux_release["ldflags"][:2]}
+    pgo_targets = {"darwin-arm64", "windows-x64"}
     for manifest, profile in profiles.items():
-        if manifest.parent.name == "linux-glibc":
-            if profile != {"release": linux_release}:
+        if manifest.parent.name in {"linux-glibc", "android-arm64"}:
+            expected = linux_release if manifest.parent.name == "linux-glibc" else android_release
+            if profile != {"release": expected}:
                 raise SystemExit(f"{manifest}: expected a single O3 Full LTO release profile")
             continue
         if profile.get("release") != release:

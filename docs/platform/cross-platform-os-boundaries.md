@@ -11,7 +11,7 @@ This matrix covers the [workspace bindings](../architecture/config-boundary.md) 
 - **Cross-platform OS FS + Logging + State + Control**: Provides `src/base/platform/os_fs{.cppm,_darwin.cpp,_posix.cpp,_unix.cpp,_windows.cpp}` (`sync_native_handle`, `atomic_replace_path`, `is_reparse_or_symlink`, `normalize_windows_pipe_name`), `src/base/logging/{fd,sink}_{posix,windows}.*`, `src/base/state/{file,lock}_{posix,windows}.*`, `src/app/control_api/http_socket{.cppm,_posix.cpp,_windows.cpp}`, and `src/app/runtime/control/control_{posix_common,linux,posix,windows}.cpp`.
 - **BoringSSL `crypto::random_bytes` unified for `state`**: Removed `<sys/random.h>` (`getrandom`) from `src/base/state/fakeip_meta.cpp` and `src/base/state/ruleset_index.cpp`.
 - **Linux AArch64 ABI alignment**: Fixed `O_NOFOLLOW` (`32768` on `aarch64` vs `131072` on `x86_64`) in `src/base/platform/netlink_abi.cppm`, relaxed 6 LP64 guards, and locked system header constants with `static_assert` in `src/base/platform/socket_namespace_linux.cpp`.
-- **各平台构建入口**。macOS、Windows 和 Android 使用 `profile-sidecar`。Android 增加 OpenVPN、OpenConnect 和用户态 Tailscale。iOS 使用 `profile-embedded` 构建 Network Extension 共享库。Linux 发行构建选择 `profile-linux-base`、`tailscale`、`mesh-system-tun` 与可选的 io_uring。各平台的额外特性见[构建说明](../build/mcpp-workspace.md#3-发布-profile-与跨平台构建入口)。
+- **各平台构建入口**。Linux、Android、Windows、macOS 和 iOS 的发行内核共用 `profile-distribution`。Linux 另启用系统 TUN、透明代理、kTLS 等系统集成，可选 io_uring。Android 通过 VpnService 使用 TUN，Apple 使用静态模块注册。[构建说明](../build/mcpp-workspace.md#3-发布-profile-与跨平台构建入口)
 
 ## 2. OS-Specific Boundaries Status
 
@@ -46,7 +46,7 @@ The executable paths below select the forwarding program. Slint clients link the
 | **macOS — Standalone Core (`nxd`)** | `/usr/local/bin/nxd` or Homebrew; optional `launchd` daemon | System: `/usr/local/etc/nexus`<br>CLI: `~/.config/nexus` | System: `/usr/local/var/lib/nexus`<br>CLI: `~/.local/share/nexus` | `~/Library/Caches/Nexus` | System: `/usr/local/var/log/nexus`<br>CLI: `~/Library/Logs/Nexus` | `/var/run/nexus/c.sock` (`<104B`) | CLI / `launchd` plist |
 | **macOS — GUI App (`Nexus.app`)** | `Contents/Frameworks/libnexus_workspace.dylib` for configuration and `Contents/Helpers/nxd` for forwarding (+ `/Library/Application Support/NexusDesktop/bin/nxd` if TUN daemon installed); non-sandboxed allows override | `~/Library/Application Support/NexusDesktop` (or App Group `group.org.nexus.apple`) | `~/Library/Application Support/NexusDesktop` (or `<AppGroup>/data`) | `~/Library/Caches/NexusDesktop` (or `<AppGroup>/cache`) | `~/Library/Logs/NexusDesktop` (or `<AppGroup>/logs`) | `<AppGroup>/c.sock` or `/var/run/nexus-desktop/c.sock` (`<104B`) | Inspect paths, Reveal in Finder, optional Core/Data/Log override (non-sandboxed), Reset to Default |
 | **iOS (`Nexus` + `NEPacketTunnelProvider`)** | Embedded in-process dynamic framework (`NexusCoreC.framework` / `NexusCore.xcframework`, **no external executable**) | `<AppGroup>/data` (`group.org.nexus.apple`) | `<AppGroup>/data` (`nexus-client.db`, runtime, state) | `<AppGroup>/cache` | `<AppGroup>/logs` | `<AppGroup>/c.sock` (`<104B`) | Storage breakdown, Clear Cache, Export/Import backup (**NO Core binary input**) |
-| **Android (`Nexus` APK)** | `libnexus_workspace.so` for JNI and `libnxd.so` and 15 bundled `libnxd-*.so` modules for ARM64 | `filesDir/nexus-app/data` | `filesDir/nexus-app/data` (`nexus-client.db`, `0600` secrets) | `cacheDir/nexus-app` | `filesDir/nexus-app/logs` | Private short-path UDS (`<108B`, `p.sock`/`c.sock`/`d.sock`/`t.sock`) | Path/storage overview, Clear Cache, Export/Import backup (**NO external binary input**) |
+| **Android (`Nexus` APK)** | `libnexus_workspace.so` for JNI and `libnxd.so` and 18 bundled `libnxd-*.so` modules for ARM64 | `filesDir/nexus-app/data` | `filesDir/nexus-app/data` (`nexus-client.db`, `0600` secrets) | `cacheDir/nexus-app` | `filesDir/nexus-app/logs` | Private short-path UDS (`<108B`, `p.sock`/`c.sock`/`d.sock`/`t.sock`) | Path/storage overview, Clear Cache, Export/Import backup (**NO external binary input**) |
 
 ### 3.2 Linux Desktop (`nxui`) vs Standalone Core (`nxd`)
 
@@ -75,7 +75,7 @@ The executable paths below select the forwarding program. Slint clients link the
 
 ### 3.3 Windows Desktop (`nxui.exe`) vs Standalone Core (`nxd.exe`)
 
-两个 Windows ZIP 均包含 `nxd.exe` 和 12 个 `nxd-*.dll`。加载器从程序所在目录按需加载协议 DLL，移动程序时要保留这些文件。
+两个 Windows ZIP 均包含 `nxd.exe` 和 18 个 `nxd-*.dll`。加载器从程序所在目录按需加载协议 DLL，移动程序时要保留这些文件。
 
 - **Namespace Separation**:
   - Standalone Core uses `%ProgramData%\Nexus` (Windows Service) or `%APPDATA%\Nexus` (user CLI) and Named Pipe `\\.\pipe\nexus-control`.
@@ -128,7 +128,7 @@ The signed release bundles `Contents/Frameworks/libnexus_workspace.dylib`. [Embe
 
 - **Native components in the ARM64 APK**
   - The app loads `libnexus_workspace.so` through JNI. [mcpp/android-client](../../mcpp/android-client/mcpp.toml) builds it with Android NDK 30 for API 29 or newer. It handles workspace composition, import, sharing, sync and UDP probes.
-  - Android 使用 NDK 构建动态链接 Bionic 的 ARM64 转发程序 `nxd`。系统将它以 `libnxd.so` 的名称和 15 个 `libnxd-*.so` 协议模块一起解压到 `applicationInfo.nativeLibraryDir`。服务按 `assets/nxd.sha256` 验证这些文件，再由 `ProcessBuilder` 启动转发进程。TUN 数据包由该进程直接读写。
+  - Android 使用 NDK 构建动态链接 Bionic 的 ARM64 转发程序 `nxd`。系统将它以 `libnxd.so` 的名称和 18 个 `libnxd-*.so` 协议模块一起解压到 `applicationInfo.nativeLibraryDir`。服务按 `assets/nxd.sha256` 验证这些文件，再由 `ProcessBuilder` 启动转发进程。TUN 数据包由该进程直接读写。
   - **Hard UI Invariant**: Android Settings **MUST NOT** expose arbitrary external Core binary path inputs or arbitrary filesystem directory overrides.
 - **Standard Directories** (naturally sandbox-isolated per app UID):
   - **Data**: `filesDir/nexus-app/data` — `nexus-client.db` (SQLite 3 WAL), generated runtime config, `0600` secret files (with sync/remote credentials backed by Android Keystore), selector state. Excluded from OS cloud auto-backup (`data_extraction_rules` / `full_backup_content`).

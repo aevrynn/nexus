@@ -20,7 +20,7 @@
 
 ### 1.2 `listener-users` 与 SSMAPI
 
-Linux 随包的 `nxd-ssmapi.so` 提供 Shadowsocks 2022 用户管理 API。将下面的片段合入现有 SS-2022 配置。已有 `libraries` 或 `control` 时，在原节点内补充对应字段。
+随包的 SSMAPI 插件 提供 Shadowsocks 2022 用户管理 API。将下面的片段合入现有 SS-2022 配置。已有 `libraries` 或 `control` 时，在原节点内补充对应字段。
 
 ```kdl
 libraries {
@@ -96,7 +96,7 @@ services {
 
 ### 1.7 Tor 出站与控制服务
 
-Linux 随包的 [Tor 插件](../../plugins/service/tor/)连接已有的 Tor 进程。通过同一个库别名分别声明 SOCKS 出站和控制服务，按需选用其中一个或同时启用。将下面的片段合入主配置，在路由或策略组中引用 `privacy`，控制操作按实例名 `local-control` 查找服务。只声明控制服务不会创建出站。
+随包的 [Tor 插件](../../plugins/service/tor/)连接已有的 Tor 进程。通过同一个库别名分别声明 SOCKS 出站和控制服务，按需选用其中一个或同时启用。将下面的片段合入主配置，在路由或策略组中引用 `privacy`，控制操作按实例名 `local-control` 查找服务。只声明控制服务不会创建出站。
 
 ```kdl
 libraries {
@@ -128,7 +128,7 @@ services {
 
 ### 1.8 DERP 与 STUN 中继服务
 
-Linux 随包的 [DERP 插件](../../plugins/service/derp/)使用宿主的被动监听接口。先声明 `module="derp"`，再将原有的 `derp-server` 节点完整放入具名服务的 `options`。直接在 `services` 下使用旧的 `derp-server` 节点会被拒绝。示例中的 `ts-mesh` 应指向配置中已有的 Mesh 端点。
+随包的 [DERP 插件](../../plugins/service/derp/)使用宿主的被动监听接口。先声明 `module="derp"`，再将原有的 `derp-server` 节点完整放入具名服务的 `options`。直接在 `services` 下使用旧的 `derp-server` 节点会被拒绝。示例中的 `ts-mesh` 应指向配置中已有的 Mesh 端点。
 
 ```kdl
 libraries {

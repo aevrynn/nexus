@@ -271,3 +271,72 @@ Linux x86_64 使用 Clang 23.1.6、glibc 2.44、`-O3`、Full LTO，编入 io_uri
 - 本轮重新确认 sing-box `testing` 为 `6ce13cc0689d78a035b90d350103a7a5ac3f592c`，Xray `main` 为 `b1ed35bdafa1625a8764fe8df95009fc66df0841`，复用与记录一致的构建。新版内核通过两套上游回环用例，也通过 OpenSSH 的 ChaCha20-Poly1305、AES-GCM、并发、半关闭和断线重连。[上游版本和摘要](upstream-parity-watch.md#2026-12-31-插件订阅和切网) · [OpenSSH](../../tests/ssh_outbound_e2e.py)
 - Linux 桌面 Release 构建成功，16 项现有桌面测试通过，包含连接实际 `nxd` 的集成用例。[桌面集成](../../desktop/README.md)
 - Android ARM64 完成内核和 15 个插件的交叉构建。145 项 JVM 测试通过，调试 APK 内的内核、插件、摘要和对齐检查通过。在 QEMU 用户模式下，两个 Bionic Tailscale 端点分别通过原生配置和 `module` 加载，连到 Linux DERP，验证注册、网络映射、MagicDNS 和 UDP 双向收发。Android VPN 授权、真实账号登录和切网仍需真机验证。[APK 检查](../../tests/android_protocol_modules.py) · [Mesh 回环](../../tests/sdk_mesh.py)
+
+### 维护期首轮 nxd 体积优化
+
+以 `f855d0b7` 为基线，两份 Linux x86_64 产物使用同一台主机、Clang 23.1.6、glibc 2.44、同一功能集和 Full LTO，均未使用 PGO。转发路径使用 `-O3`，导入和工作区库及指定的管理命令改用 `-Oz`。[构建档位](../build/mcpp-workspace.md#优化档位)
+
+| 项目 | 基线（字节） | 本轮（字节） | 变化（字节） |
+| --- | ---: | ---: | ---: |
+| `nxd` | 20,280,912 | 19,645,712 | −635,200 |
+| `.text` | 17,102,229 | 16,421,381 | −680,848 |
+| 18 个插件 | 5,221,056 | 5,221,056 | 0 |
+
+工具抓取与具名 HTTP 客户端共用 TLS 连接器和 HTTP/2 驱动。诊断路径少一层解析协程，成功后只格式化实际连接地址一次。诊断连接借用现有的流操作表，复用同一套 HTTP/2 收发代码。18 个插件的 SHA-256 逐一一致。[HTTP 解析与拨号](../../src/app/runtime/http/rule_fetch_connection.cppm) · [诊断抓取](../../src/app/tools/fetch/tools_fetch.cpp)
+
+在 epoll 和 io_uring 上检查了诊断抓取的 HTTP/1.1、HTTP/2、直连和 Trojan 链，以及具名 HTTP/2 订阅源。Linux 插件回归、管理命令、配置导入、工作区和 Dashboard 用例通过。体积变化包含编译策略和代码合并两项，未分别测量其占比或吞吐影响。
+
+### 共用发布构建与宿主请求开销
+
+Linux 和 Android 共用单阶段 Release 构建步骤，转发核心和随包插件采用 `-O3` 与 Full LTO。Android 保留 API 29、Bionic、APK 模块清单和 16 KiB 对齐。发布流程移除 Android 专用的 PGO 训练和 Linux 对端依赖。[共用构建步骤](../../scripts/build-nxd-release.sh) · [Android 构建](../../android/README.md#转发内核发布构建)
+
+JSON 转义共用一个实现，连续普通 ASCII 字符一次追加，控制字符直接输出固定的转义字节。控制面校验未知 JSON 字段时跳过字符串内容的分配和复制。HTTP/2 具名客户端的默认五个请求头在栈上构造，附加请求头只分配一次。[JSON 编码](../../src/base/encoding/json.cpp) · [控制面解析](../../src/app/control_api/http_format.cppm) · [HTTP/2 请求](../../src/app/runtime/http/rule_fetch_h2.cpp)
+
+| 发行文件 | 前值（字节） | 本轮（字节） | 变化（字节） |
+| --- | ---: | ---: | ---: |
+| Linux `nxd` | 19,645,712 | 19,644,752 | −960 |
+| Linux `.text` | 16,421,381 | 16,420,533 | −848 |
+| Android ARM64 `nxd` | 8,666,288 | 14,775,792 | +6,109,504 |
+| Android 15 个插件 | 1,917,744 | 2,312,896 | +395,152 |
+
+Linux 自维护前累计减少 636,160 字节，18 个模块的摘要一致。Android 对照使用原来的 `-Oz` 非 PGO 本地产物。两次 Android 构建的优化档位不同，体积差值包含编译策略和源码变化。这轮没有测量吞吐变化。
+
+Linux 管理命令、REST、WebSocket、Dashboard、插件回归和发行布局通过。epoll 与 io_uring 下的 HTTP/1.1、HTTP/2 诊断抓取及具名 HTTP/2 订阅源通过。Android 145 项 JVM 测试、调试 APK 和 15 个包内库的检查通过。Android ARM64 Tailscale 在 Bionic 用户态回环通过注册、网络映射、MagicDNS 和 DERP 双向 UDP。
+
+### 统一发行角色与控制面序列化
+
+Linux、Android、Windows、macOS 和 iOS 的发行内核选用同一组通用入站、出站、端点、服务和管理能力。Linux、Android 和 Windows 的清单各包含 18 个动态模块，Apple 使用静态注册。Linux 另启用依赖系统能力的集成，Android 继续通过 VpnService 接入 TUN。[发行配置](../build/mcpp-workspace.md#3-发布-profile-与跨平台构建入口) · [模块清单](../../packaging/protocol-modules.list)
+
+健康和状态响应把组件及重载状态直接写入同一个 JSON 缓冲，省去各组件的临时字符串和嵌套格式化。REST 和 WebSocket 共用同一编码。[控制面响应](../../src/app/control_api/http_format.cppm)
+
+| 发行文件 | 前值（字节） | 本轮（字节） | 变化（字节） |
+| --- | ---: | ---: | ---: |
+| Linux `nxd` | 19,644,752 | 19,641,616 | −3,136 |
+| Linux `.text` | 16,420,533 | 16,417,573 | −2,960 |
+| Linux 18 个插件 | 5,221,056 | 5,221,056 | 0 |
+| Android ARM64 `nxd` | 14,775,792 | 16,890,608 | +2,114,816 |
+| Android ARM64 `.text` | 12,163,660 | 13,682,980 | +1,519,320 |
+| Android 插件（15 → 18 个） | 2,312,896 | 2,514,056 | +201,160 |
+
+两轮均使用同一 Release 优化档位。Linux 主程序自维护前累计减少 639,296 字节，18 个模块摘要逐一一致。Android 内核增长来自新增的通用服务端和管理能力。原有 15 个 Android 模块的摘要一致，模块增量来自 DERP、SSMAPI 和 Tor。这轮未测量吞吐。
+
+Linux 的管理命令、REST、WebSocket、协议插件和流量回归通过。Android 145 项 JVM 测试和 APK 的 18 个协议模块校验通过。Android ARM64 在 QEMU 中与 Linux 报告相同协议角色，已验证 MASQUE 入站转发、DERP 和 SSMAPI 加载、SSMAPI 用户目录请求，以及 Tailscale 注册、MagicDNS 和 DERP 双向 UDP。Windows 和 Apple 原生构建及 Android 真机 VPN 生命周期待验证。[APK 检查](../../tests/android_protocol_modules.py) · [Mesh 回环](../../tests/sdk_mesh.py)
+
+### 配置代码体积与 WebSocket、DERP 接收
+
+发行构建对 KDL 解析、归一化和出站装配的指定源文件使用 `-Oz`。这部分代码主要在启动、配置检查和重载时调用。转发路径和官方插件继续采用 `-O3`。[配置编译选项](../../src/app/config/build.mcpp) · [出站装配](../../src/app/runtime/outbounds/outbound_config.cpp)
+
+控制面 WebSocket 直接在输入缓冲中解掩码，完整帧借用该缓冲。同一次读取中的多帧处理完后才移动未收齐的尾部，并擦除已消费空间。分片消息继续在单独的缓冲内组装。Tailscale DERP 即使帧头跨读取，也能直接借用连续载荷。载荷真正分段时才复制已到达的字节，并复用分片缓冲容量。[WebSocket 处理](../../src/app/control_api/http_ws.cppm) · [DERP 解码](../../plugins/vpn/tailscale/plugin_derp.cppm)
+
+| 发行文件 | 前值（字节） | 本轮（字节） | 变化（字节） |
+| --- | ---: | ---: | ---: |
+| Linux `nxd` | 19,641,616 | 19,529,296 | −112,320 |
+| Linux `.text` | 16,417,573 | 16,306,381 | −111,192 |
+| Linux 18 个插件 | 5,221,056 | 5,220,496 | −560 |
+| Android ARM64 `nxd` | 16,890,608 | 16,798,320 | −92,288 |
+| Android ARM64 `.text` | 13,682,980 | 13,585,668 | −97,312 |
+| Android 18 个插件 | 2,514,056 | 2,513,768 | −288 |
+
+两端各有 17 个插件摘要一致，库体积变化来自 Tailscale。Linux 主程序自维护前累计缩小 751,616 字节。本轮未测量吞吐和配置重载耗时。
+
+通过 Linux 的 18 个插件装载及通信回归、配置检查和重载、WebSocket 分片及 DERP 分段测试。复核 sing-box `testing` 为 `6ce13cc0689d78a035b90d350103a7a5ac3f592c`，Xray `main` 为 `b1ed35bdafa1625a8764fe8df95009fc66df0841`，使用摘要一致的构建通过回环互通。Android 通过 145 项 JVM 测试、APK 内 18 个库的校验和 QEMU 的 Tailscale DERP 双向 UDP。[上游构建](upstream-parity-watch.md#2026-12-31-插件订阅和切网) · [插件回归](../../tests/protocol_plugin_e2e.py) · [DERP 分段用例](../../tests/tailscale_derp_connection.cpp)

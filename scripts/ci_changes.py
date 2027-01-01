@@ -85,6 +85,8 @@ def select(paths):
             "scripts/build-macos-workspace.sh", "scripts/build-apple-xcframework.sh", "tests/workspace_library.py"
         }:
             jobs.add("apple")
+        elif path == "scripts/build-nxd-release.sh":
+            jobs.update(("linux", "android"))
         elif path == "tests/sdk_modules.py":
             jobs.update(("linux", "windows", "windows_core"))
         elif re.fullmatch(r"tests/(?:plugin_\w+\.py|fixtures/\w+\.cppm)", path):

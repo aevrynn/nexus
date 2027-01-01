@@ -7,5 +7,11 @@ int main() {
     auto const env = std::string_view(mcpp::target_env());
     if (os == "windows" || os == "macos" || (os == "linux" && env == "gnu"))
         mcpp::source_cxxflag("listen_types.cppm", "-DNEXUS_PROTOCOL_PLUGINS");
+    if (mcpp::has_feature("compact")) {
+        // Keep the focus on configuration parsing and normalization.
+        for (auto unit : {"config.cpp", "groups.cpp", "inbound.cpp", "outbounds.cpp", "dns.cpp",
+                          "dns_rule.cpp", "outbound_references.cpp", "services.cpp"})
+            mcpp::source_cxxflag(unit, "-Oz");
+    }
     return nexus::mplugin::pgo::apply();
 }

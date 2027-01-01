@@ -10,12 +10,12 @@ Nexus 使用 `mcpp`（`>= 2026.12.31.1`）多包工作区统一组织全部 C++2
 
 ### 优化档位
 
-[根清单](../../mcpp.toml)为核心子包和 `3rdparty/mcpp-corosio` 统一选择优化档位。各平台的独立入口在 [`mcpp/`](../../mcpp) 下声明可用档位。Linux glibc 的内核、管理工具、官方协议模块及随包编译的 C/C++ 依赖使用 `-O3`、Full LTO 和 `NDEBUG`。Linux 桌面界面和其他平台保留各自的优化档位。Windows、macOS 和 Android 的转发程序在发布时使用两阶段 PGO。Windows 和 Android 在训练阶段使用独立编译的发布版协议动态库。第二阶段重建宿主，沿用同一批动态库。直接执行 `mcpp build --profile release` 不会启动训练。
+[根清单](../../mcpp.toml)为核心子包和 `3rdparty/mcpp-corosio` 统一选择优化档位。Linux glibc 与 Android 的转发程序、官方协议模块及随包编译的 C/C++ 依赖采用单阶段 `-O3`、Full LTO 和 `NDEBUG`。发行配置对导入、工作区、指定管理命令、配置解析和出站装配使用 `-Oz`。Windows 和启用发布的 macOS 转发程序使用两阶段 PGO。Windows 在训练阶段构建协议动态库，最终阶段重建宿主并复用同一批模块。直接执行 `mcpp build --profile release` 不会启动训练。[共用构建步骤](../../scripts/build-nxd-release.sh)
 
 | 档位 | 编译与链接 | 用途 |
 | --- | --- | --- |
-| `release` | `-O3`、Full LTO、去除调试符号 | Linux glibc 发行入口，CI 和发布均单阶段构建 |
-| `release` | `-Oz`、Full LTO、去除调试符号 | 根工作区和其他平台的独立入口 |
+| `release` | `-O3`、Full LTO、去除调试符号 | Linux glibc 与 Android 转发内核，CI 和发布均单阶段构建 |
+| `release` | `-Oz`、Full LTO、去除调试符号 | 根工作区、桌面与其他平台入口 |
 | `pgo-gen` | `-Oz`、关闭 LTO、保留符号 | 采样用的中间构建 |
 | `dev` | `-O0`、开启调试信息 | 根工作区开发。`bmi_cutoff = "ignore-locations"` 可避免仅源码位置变化引起的下游重编 |
 | `ci` | `-O0` | 根工作区保留行号。`darwin-arm64` 和 `windows-x64` 入口关闭调试信息 |
@@ -41,13 +41,13 @@ Windows 用 Clang 前端采集分支执行次数（`-fprofile-instr-generate` / 
 
 [训练脚本](../../scripts/pgo-train-loopback.py)等待监听就绪，覆盖 DNS、规则、SOCKS5、HTTP、三种 Shadowsocks 2022 配置、VLESS、Trojan、Hysteria 2 与 TUIC。混合阶段保留一条 TCP 长连接，并发运行 DNS、规则查询、TCP 短连接、批量传输和 UDP。启用 `control-http` 时在两轮之间发送网络变化通知，检查原 TCP 连接可继续收发。隧道阶段并发运行 TCP 和 48 至 1160 字节的 UDP 负载，再执行 8 MiB 单向下载。TLS 场景使用临时证书并启用验证。
 
-同一程序兼作两端时，每个后端检查 16 个目标进程。[Android 训练](../../scripts/build-android-pgo.sh)在 Bionic 下使用 epoll，检查 9 个目标进程。协议对端使用本轮 Linux Release 的 `nxd` 和配套模块。输出目录不得混入旧采样。每个目标进程退出后检查自己的 `.profraw`，辅助命令与外部服务端的采样单独隔离。[合并工具](../../scripts/pgo_profiles.py)拒绝损坏、空白或没有命中函数的剖面，记录合并摘要和按符号名称匹配的函数数。编译器内联和符号命名会影响计数，各组可能重叠。判断性能变化仍需对比同类发布内核。
+同一程序兼作两端时，每个后端检查 16 个目标进程。输出目录不得混入旧采样。每个目标进程退出后检查自己的 `.profraw`，辅助命令与外部服务端的采样单独隔离。合并时拒绝损坏、空白或没有命中函数的剖面，并记录合并摘要和按符号名称匹配的函数数。编译器内联和符号命名会影响计数，各组可能重叠。判断性能变化仍需对比同类发布内核。[合并工具](../../scripts/pgo_profiles.py)
 
 [构建产物上传](../../.github/actions/upload-build/action.yml)失败时，当前任务用原文件重试一次。重试仍失败或必需文件缺失，任务会报错。已压缩的安装包使用 ZIP 存储模式，避免重复压缩。等待该轮工作流结束后，`gh run rerun <运行编号> --failed` 可只重跑失败任务及其依赖方。
 
-仅验证 Linux x86-64 发布构建时，可运行 `gh workflow run release.yml --ref main -f linux_only=true`。此模式生成 `nxd`、配套协议模块与 Arch 服务包，跳过其他平台、桌面打包及发布操作。需要双后端基准报告时追加 `-f linux_benchmarks=true`。完整发布仍生成基准报告。从 `release-assets-linux-arch` 下载 `.pkg.tar.zst`。工作流会安装这两个包，将服务、工具和模块与本次构建输出逐字节比对。
+仅验证 Linux x86-64 发布构建时，可运行 `gh workflow run release.yml --ref main -f linux_only=true`。此模式生成 `nxd`、配套协议模块与 Arch 服务包，跳过其他平台、桌面打包及发布操作。需要双后端基准报告时追加 `-f linux_benchmarks=true`。完整发布仍生成基准报告。从 `release-assets-linux-arch` 下载 `.pkg.tar.zst`。工作流会安装服务包，将 `nxd` 和模块与本次构建输出逐字节比对。
 
-Windows 发布任务在上传前解压两个 ZIP，[核对两份 `nxd.exe` 和 12 个协议 DLL](../../tests/windows_protocol_modules.py) 的内容、加载状态、缺库和错库报错。桌面测试通过 Windows UI Automation 确认 `Ctrl+2` 打开出站、`Ctrl+1` 返回首页。窗口最小化和关闭到托盘后，分别再次启动程序，确认原进程恢复窗口并重新测试快捷键，最后用 `Ctrl+Q` 退出。
+Windows 发布任务在上传前解压两个 ZIP，[核对两份 `nxd.exe` 和 18 个协议 DLL](../../tests/windows_protocol_modules.py) 的内容、加载状态、缺库和错库报错。桌面测试通过 Windows UI Automation 确认 `Ctrl+2` 打开出站、`Ctrl+1` 返回首页。窗口最小化和关闭到托盘后，分别再次启动程序，确认原进程恢复窗口并重新测试快捷键，最后用 `Ctrl+Q` 退出。
 
 要复测已成功构建的 Windows 包，把 `RUN_ID` 换成发布工作流的运行编号。该命令读取保留期内的 `release-assets-windows`，只运行 Windows 测试，不重新构建或更新发布草稿。
 
@@ -78,12 +78,14 @@ Nexus 通过原生 `build.mcpp` 插件注入 PGO 标志、生成 GUI 源码和�
 
 | Profile | 定位与覆盖 |
 | --- | --- |
-| `profile-embedded` | 精简现代客户端（面向移动端扩展 / 低内存路由器） |
-| `profile-sidecar` | macOS、Windows 和 Android 的通用代理配置，也是 Linux 服务配置的基础 |
+| `profile-embedded` | 供自行裁剪的嵌入构建选用的基础代理能力 |
+| `profile-sidecar` | 在基础代理上增加 HTTP/3、扩展传输和控制面 |
+| `profile-forwarding` | 各发行平台共用的入站、出站、端点和服务 |
+| `profile-distribution` | 共用转发配置加管理命令，以及配置和管理代码的体积优化 |
 | `management` | 启用订阅清单、转换与诊断相关依赖。根工作区默认启用它、`dns-fakeip` 和 `io-uring`，开发时可使用组合命令行 `nxd` |
 | `runtime-only` | 只注册启动、检查和版本命令，并从源文件列表排除管理命令。协议支持由所选 profile 决定 |
 | `protocol-modules` | 让宿主按需加载随包的协议动态库。Linux、Windows 和 Android 的发行构建启用该特性，构建脚本另行生成各平台的模块 |
-| `profile-linux` | 在 `profile-linux-base` 上启用 `io-uring`，支持运行时回退到 epoll。Linux 发行入口另选 `tailscale` 和 `mesh-system-tun` |
+| `profile-linux` | 在 `profile-linux-base` 上启用 `io-uring`，支持运行时回退到 epoll。Linux 发行入口另选 `mesh-system-tun` |
 | `mesh-endpoint` | 在 `ip-port`、`tls` 和 `http2-client` 上提供[用户态 Mesh 宿主](../../src/app/runtime/mesh/)，可供实现 IP 和 Mesh 两张表的插件使用 |
 | `mesh-system-tun` | 在 `mesh-endpoint` 上启用 `endpoint-system-tun` 和 Mesh 的系统设备、路由与切网处理 |
 | `tailscale` | 选择随包 Tailscale 端点、`mesh-endpoint` 和 WireGuard 依赖。系统态需另选 `mesh-system-tun` |
@@ -124,8 +126,8 @@ bash scripts/build-linux-glibc.sh --features io-uring
 | 平台 | 宿主 | 程序旁的模块 | 动态库工具链与优化 |
 | --- | --- | --- | --- |
 | Linux | `nxd` | 18 个 `nxd-*.so` | LLVM 23.1.6，静态 libc++、libc++abi 和 libunwind，`-O3`、Full LTO |
-| Windows | `nxd.exe` | 12 个 `nxd-*.dll` | LLVM 23.1.6，MSVC 的 `std.ixx` 和静态运行库，`-Oz`、Full LTO |
-| Android ARM64 | APK 中的 `libnxd.so` | 15 个 `libnxd-*.so` | NDK 30 的 `clang++` 和静态 libc++，API 29，`-Oz`、Full LTO |
+| Windows | `nxd.exe` | 18 个 `nxd-*.dll` | LLVM 23.1.6，MSVC 的 `std.ixx` 和静态运行库，`-Oz`、Full LTO |
+| Android ARM64 | APK 中的 `libnxd.so` | 18 个 `libnxd-*.so` | NDK 30 的 `clang++` 和静态 libc++，API 29，`-O3`、Full LTO |
 
 仅运行 `mcpp build` 不会生成动态库。制作分发包时使用下列平台脚本，把模块和程序一并交给打包工具。可用 `python3 scripts/build-protocol-modules.py --platform linux --list` 查看文件清单，平台可换成 `windows` 或 `android`。
 
@@ -146,13 +148,13 @@ DERP 和 Tailscale 共同使用 SDK 源码 `plugin.sdk.box`、`plugin.sdk.stun`�
 
 ### `mcpp/` 独立跨平台构建入口
 
-- [mcpp/linux-glibc](../../mcpp/linux-glibc/mcpp.toml) 在 Ubuntu 24.04 上构建，发行包动态链接 glibc 2.39 或更新版本。自行构建可能提高 glibc 最低版本。`server` 组合 `profile-linux-base`、`tailscale` 和 `mesh-system-tun`。`full` 启用完整的 `management`。构建脚本为服务启用 `protocol-modules`。默认使用 epoll，传入 `--features io-uring` 可同时启用 io_uring。CI 和发布工作流都启用两种后端。
+- [mcpp/linux-glibc](../../mcpp/linux-glibc/mcpp.toml) 在 Ubuntu 24.04 上构建，发行包动态链接 glibc 2.39 或更新版本。`full` 在 `profile-distribution` 上启用 Linux 系统能力和 `mesh-system-tun`。构建脚本启用 `protocol-modules`。默认使用 epoll，传入 `--features io-uring` 可同时启用 io_uring。CI 和发布工作流都启用两种后端。
 - [mcpp/android-client](../../mcpp/android-client/mcpp.toml) 构建 `libnexus_workspace.so`。Android 目标使用 NDK `30.0.16248370` 和 API 29，Linux x86_64 主机目标供 JVM 单测加载。Gradle 通过 [build-android-workspace.sh](../../scripts/build-android-workspace.sh) 分别构建两种产物。
-- [mcpp/android-arm64](../../mcpp/android-arm64/mcpp.toml) 基于 `profile-sidecar`，增加 OpenVPN、OpenConnect、`tailscale`、`runtime-only`、`android-sidecar` 和 `protocol-modules`。Tailscale 仅走用户态路径，VPN 模式沿用 `VpnService` 的 TUN。[构建脚本](../../scripts/build-android-core.sh)默认输出 `dist-android-core/nxd-arm64` 及同目录的 15 个模块。转发程序是动态链接 Bionic 的 PIE，使用系统分配器和 epoll。Gradle 将程序命名为 `libnxd.so`，连同模块生成 `assets/nxd.sha256`。
+- [mcpp/android-arm64](../../mcpp/android-arm64/mcpp.toml) 使用 `profile-distribution`、`android-sidecar` 和 `protocol-modules`。Tailscale 走用户态路径，VPN 模式使用 `VpnService` 的 TUN。构建脚本默认输出 Bionic PIE `dist-android-core/nxd-arm64` 及同目录的 18 个模块。Gradle 将程序命名为 `libnxd.so`，连同模块生成 `assets/nxd.sha256`。[构建脚本](../../scripts/build-android-core.sh)
 - [mcpp/apple-client](../../mcpp/apple-client/mcpp.toml) 构建独立的 `libnexus_workspace.dylib`。发布时通过 [build-macos-workspace.sh](../../scripts/build-macos-workspace.sh) 生成，交给 [macOS 打包脚本](../../scripts/package-macos-release.sh) 的 `--workspace-lib` 参数。
-- [mcpp/ios-arm64](../../mcpp/ios-arm64/mcpp.toml) 在 `profile-embedded` 上显式启用 `management` 和 `tun-inbound`，生成供 XCFramework 使用的 `nexus-core-ios`。Network Extension 通过公开的数据包桥读写 TUN，系统接管地址和路由。Swift 的 NWPathMonitor 通知宿主刷新接口快照，桌面服务管理和系统代理修改在 iOS 返回不支持。
+- [mcpp/ios-arm64](../../mcpp/ios-arm64/mcpp.toml) 使用 `profile-distribution`，生成供 XCFramework 使用的 `nexus-core-ios`。Network Extension 通过公开的数据包桥读写 TUN，系统接管地址和路由。Swift 的 NWPathMonitor 通知宿主刷新接口快照，桌面服务管理和系统代理修改在 iOS 返回不支持。
 - `mcpp/darwin-arm64`：macOS `aarch64-macos` 核心库与独立命令行 `nxd`
-- [mcpp/windows-x64](../../mcpp/windows-x64/mcpp.toml) 使用 `profile-sidecar`、`management` 和 `protocol-modules`。[Windows 脚本](../../scripts/build-core-pgo.ps1)部署 `nxd.exe` 和同目录的 12 个 DLL。
+- [mcpp/windows-x64](../../mcpp/windows-x64/mcpp.toml) 使用 `profile-distribution` 和 `protocol-modules`。[Windows 脚本](../../scripts/build-core-pgo.ps1)部署 `nxd.exe` 和同目录的 18 个 DLL。
 - `mcpp/host-consumer`：独立外部消费者嵌入校验入口（验证 `relay.host` 与 `TunHost`）
 
 ## 4. 常用构建、打包与测试命令

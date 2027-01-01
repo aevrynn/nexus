@@ -10,8 +10,6 @@ export namespace control_api::http_detail {
     inline auto init_dashboard_root(std::string const& configured)
         -> std::expected<std::filesystem::path, std::string> {
         if (configured.empty()) return std::filesystem::path{};
-        if (configured == "embedded")
-            return std::unexpected("dashboard-root requires a directory (run nxd dashboard export <directory>)");
         std::error_code ec;
         auto canonical = std::filesystem::canonical(configured, ec);
         if (ec || !std::filesystem::is_directory(canonical, ec) || ec)

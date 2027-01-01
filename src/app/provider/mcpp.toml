@@ -17,6 +17,9 @@ utility = { path = "../../base/utility" }
 encoding = { path = "../../base/encoding" }
 platform = { path = "../../base/platform" }
 
+[features]
+compact = []
+
 [build]
 sources = [
     "import_policy.cppm", "kdl_escape.cppm", "secret_file.cppm", "kdl_emit_common.cppm", "detail.cppm", "provider.cppm",

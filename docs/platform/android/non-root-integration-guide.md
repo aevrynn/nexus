@@ -148,12 +148,12 @@ APK 中的 JNI 配置库、转发程序和协议模块都以 `.so` 结尾。它�
 | --- | --- | --- |
 | `libnexus_workspace.so` | [mcpp/android-client](../../../mcpp/android-client/mcpp.toml)，`aarch64-linux-android`，NDK `30.0.16248370`，API 29 | `:core-bridge:buildAndroidWorkspace` 将生成目录接入 `jniLibs`。Kotlin 通过 `System.loadLibrary("nexus_workspace")` 加载共享库。 |
 | `libnxd.so` | [mcpp/android-arm64](../../../mcpp/android-arm64/mcpp.toml) 使用 NDK 30、API 29 构建 `nxd`。它是动态链接 Bionic 的 ARM64 PIE，使用 epoll | 服务通过 `ProcessBuilder` 从 `applicationInfo.nativeLibraryDir` 启动 |
-| 15 个 `libnxd-*.so` | [模块脚本](../../../scripts/build-protocol-modules.py)按[分发清单](../../../packaging/protocol-modules.list)选择标为 `android` 的插件，用 NDK 的 `clang++` 独立编译 C++26 命名模块 | 转发程序从自身目录按需加载，通过公共 C ABI 调用 `nexus_protocol`。配置不能指定外部库 |
+| 18 个 `libnxd-*.so` | [模块脚本](../../../scripts/build-protocol-modules.py)按[分发清单](../../../packaging/protocol-modules.list)选择标为 `android` 的插件，用 NDK 的 `clang++` 独立编译 C++26 命名模块 | 转发程序从自身目录按需加载，通过公共 C ABI 调用 `nexus_protocol`。配置不能指定外部库 |
 
 [主机单测](../../../android/build.gradle.kts)单独构建 `x86_64-linux-gnu` 版本的配置库，设置 `java.library.path` 供 JVM 加载。主机产物不进入 APK。
 
 协议插件和转发程序使用相同的 NDK、ARM64 架构和 API 29 基线。插件独立编译 `std.cppm`，静态链接 libc++，使用 `-Oz` 和 Full LTO，保留 16 KiB 加载段对齐。宿主的 PGO 训练和最终打包使用同一批插件。插件只能使用[源码清单](../../../plugins/plugins.list)中声明的编译依赖和公开 SDK，构建和部署细节见[随包协议模块](../../build/mcpp-workspace.md#随包协议模块)。
 
-[构建脚本](../../../scripts/build-android-core.sh)默认输出 `dist-android-core/nxd-arm64` 和同目录的协议模块。`-PnexusCoreBin` 或 `NEXUS_CORE_BIN` 指向该程序。[Gradle 的 `:app:syncNexusCore`](../../../android/app/build.gradle.kts) 复制程序和模块，为转发程序和 15 个模块生成 `assets/nxd.sha256`。`useLegacyPackaging = true` 让系统解压原生组件。
+[构建脚本](../../../scripts/build-android-core.sh)默认输出 `dist-android-core/nxd-arm64` 和同目录的协议模块。`-PnexusCoreBin` 或 `NEXUS_CORE_BIN` 指向该程序。[Gradle 的 `:app:syncNexusCore`](../../../android/app/build.gradle.kts) 复制程序和模块，为转发程序和 18 个模块生成 `assets/nxd.sha256`。`useLegacyPackaging = true` 让系统解压原生组件。
 
 启动失败时，先检查 APK 中的 `lib/arm64-v8a/` 和摘要清单。[启动校验](../../../android/core-bridge/src/main/kotlin/org/nexus/android/bridge/core/CoreArtifactVerifier.kt)核对程序和模块。若只有工作区加载失败，检查 JNI 配置库及其导出。

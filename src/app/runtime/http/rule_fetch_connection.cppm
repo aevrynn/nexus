@@ -35,6 +35,11 @@ export namespace http::detail {
         config::DnsStrategy strategy = config.strategy;
         dns::MessageProgram* active = nullptr;
         bool canceled = false;
+        corosio::endpoint* connected_peer = nullptr;
+
+        auto connected(corosio::endpoint const& peer) noexcept -> void {
+            if (connected_peer) *connected_peer = peer;
+        }
 
         auto cancel() noexcept -> void {
             canceled = true;
@@ -94,12 +99,11 @@ export namespace http::detail {
         }
     };
 
-    template<class Resolve>
     struct ProxyDial {
         relay::Server& server;
         cli::RoutedStream stream;
         std::size_t outbound;
-        Resolve resolver;
+        Resolver resolver;
 
         struct Candidates {
             std::vector<io::endpoint> endpoints;
@@ -118,7 +122,7 @@ export namespace http::detail {
             auto const& endpoint = candidates.endpoints[candidates.next++];
             switch (co_await server.open_stream(stream.session, outbound, endpoint, deadline)) {
             case relay::PacketConnectResult::connected:
-                if constexpr (requires { resolver.connected(endpoint); }) resolver.connected(endpoint);
+                resolver.connected(endpoint);
                 co_return Result::connected;
             case relay::PacketConnectResult::retryable: co_return Result::retryable;
             case relay::PacketConnectResult::timeout: co_return Result::timeout;

@@ -8,7 +8,7 @@ Nexus 是用 C++26 编写的代理内核和多端客户端。独立内核 `nxd` 
 
 以下命令从仓库根目录运行。将 `./nxd` 换成安装位置或解压目录中的程序路径。
 
-解压后请保留完整目录。Linux 的 `bin/` 中有 `nxd` 和 18 个 `nxd-*.so`，Windows 的 `nxd.exe` 旁有 12 个 `nxd-*.dll`。Android 的 15 个模块随 APK 安装，包含[用户态 Tailscale](android/README.md#tailscale-端点和出口节点)。使用包管理器时，程序和模块会安装到[对应目录](packaging/README.md#随包协议模块)。
+解压后请保留完整目录。Linux 的 `bin/` 中有 `nxd` 和 18 个 `nxd-*.so`，Windows 的 `nxd.exe` 旁有 18 个 `nxd-*.dll`。Android 的 18 个模块随 APK 安装，包含用户态 Tailscale。使用包管理器时，程序和模块会安装到对应目录。[Android Tailscale](android/README.md#tailscale-端点和出口节点) · [随包协议模块](packaging/README.md#随包协议模块)
 
 宿主和[随包协议插件](plugins/)都使用 C++26 命名模块。宿主通过公共 C ABI 提供网络 I/O、路由和连接生命周期管理，按配置加载插件。插件实现协议报文、认证和会话状态。常用协议直接使用已注册的协议名。[SSMAPI 管理服务](docs/configuration/services.md#12-listener-users-与-ssmapi)通过 `libraries` 别名挂载。各平台的发行内容见[随包模块表](packaging/protocol-modules.list)。
 

@@ -42,21 +42,21 @@ type.ssh = { outbound = "ssh" }
 [module.tor]
 family = "service"
 feature = "tor"
-platforms = ["linux"]
+platforms = ["linux", "android", "windows"]
 # One library exposes independent outbound and control roles.
 type.tor = { outbound = "tor", service = "tor", implicit = ["outbound", "service"] }
 
 [module.derp]
 family = "service"
 feature = "derp-server"
-platforms = ["linux"]
+platforms = ["linux", "android", "windows"]
 dependencies = ["plugin.sdk.box", "plugin.sdk.stun", "plugin.sdk.bytes"]
 type.derp-server = { service = "derp-server", implicit = ["service"] }
 
 [module.ssmapi]
 family = "service"
 feature = "ssmapi"
-platforms = ["linux"]
+platforms = ["linux", "android", "windows"]
 dependencies = ["plugin.sdk.bytes"]
 # Only a libraries alias selects the service. There is no native KDL shorthand.
 type.ssmapi = { service = "ssmapi", implicit = ["service"] }
@@ -64,7 +64,7 @@ type.ssmapi = { service = "ssmapi", implicit = ["service"] }
 [module.openconnect]
 family = "vpn"
 feature = "openconnect"
-platforms = ["linux", "android"]
+platforms = ["linux", "android", "windows"]
 dependencies = ["plugin.sdk.bytes"]
 type.openconnect = { endpoint = "openconnect" }
 
@@ -77,7 +77,7 @@ type.wireguard = { endpoint = "wireguard-outbound" }
 [module.tailscale]
 family = "vpn"
 feature = "tailscale"
-platforms = ["linux", "android"]
+platforms = ["linux", "android", "windows"]
 dependencies = ["plugin.sdk.box", "plugin.sdk.stun", "beman-inplace-vector"]
 # Android scopes its persistent identity to the same authority as the plugin.
 default_control_url = "https://controlplane.tailscale.com"
@@ -86,7 +86,7 @@ type.tailscale = { endpoint = "tailscale" }
 [module.openvpn]
 family = "vpn"
 feature = "openvpn"
-platforms = ["linux", "android"]
+platforms = ["linux", "android", "windows"]
 dependencies = ["plugin.sdk.bytes"]
 type.openvpn-client = { endpoint = "openvpn" }
 type.openvpn-server = { endpoint = "openvpn" }

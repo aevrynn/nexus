@@ -64,10 +64,9 @@ management = { implies = ["app-policy/diagnostics", "policy/zlib"], sources = [
     "src/app/runtime/outbounds/proxy_providers.cpp*", "src/app/runtime/outbounds/provider_fetch.cpp",
     "src/app/client/workspace_c_api.cpp",
 ] }
-# Named aggregate release profiles:
-# - profile-embedded: slim cross-platform client core (iOS NE / OpenWrt / minimal static lib).
-# - profile-sidecar: full cross-platform non-root client core (Android / macOS / Windows / desktop GUI).
-# - profile-linux: full Linux flagship profile (server features, kTLS, TPROXY, host DNS, VPNs, services, io_uring with runtime epoll auto-fallback).
+compact-management = ["app-provider/compact"]
+# Shipped cores use the common forwarding profile. The smaller presets are
+# available to consumers that explicitly assemble a reduced embedded build.
 profile-embedded = [
     "http-connect-tls", "quic-sniff", "relay-runtime/plugin-quic",
     "vless", "trojan", "ss2022", "anytls",
@@ -83,13 +82,17 @@ profile-sidecar = [
     "snell", "shadowtls-proxy", "ssh", "naive",
     "control-http", "metrics-openmetrics", "ntp",
 ]
+profile-forwarding = [
+    "profile-sidecar", "masque-ip-server", "memory-budget", "acme", "derp-server",
+    "sni-demux", "ssmapi", "reverse-tunnel", "tor", "openvpn", "openconnect", "tailscale",
+]
+compact-config = ["app-config/compact"]
+profile-distribution = ["profile-forwarding", "management", "compact-management", "compact-config"]
 profile-linux = ["profile-linux-base", "io-uring"]
 # Linux selects the backend separately so the same profile also builds on epoll.
 profile-linux-base = [
-    "profile-sidecar", "masque-ip-server", "log-journald", "tun-host-dns",
-    "tproxy-udp", "ktls", "memory-budget", "acme", "derp-server", "sni-demux",
-    "ssmapi", "reverse-tunnel", "bridge", "tor", "dns-dhcp", "dns-mdns",
-    "openvpn", "openconnect",
+    "profile-forwarding", "log-journald", "tun-host-dns", "tproxy-udp", "ktls",
+    "bridge", "dns-dhcp", "dns-mdns",
 ]
 # The root always enables its defaults. Exclude the same sources when a
 # direct build explicitly selects the runtime or client profile.
@@ -110,7 +113,7 @@ ntp = { implies = ["protocols/ntp"], defines = ["NEXUS_ENABLE_NTP"], sources = [
     "src/app/runtime/services/proxy_ntp.cppm", "src/app/runtime/services/proxy_ntp_enabled.cpp",
     "!src/app/runtime/services/proxy_ntp_disabled.cppm",
 ] }
-control-http-json = { implies = ["crypto"], defines = ["NEXUS_ENABLE_CONTROL_HTTP"], sources = ["src/app/control_api/http_socket.cppm", "src/app/control_api/http_socket_posix.cpp", "src/app/control_api/http_socket_windows.cpp", "src/app/control_api/http_connection_json.cppm", "src/app/control_api/http_format.cppm", "src/app/control_api/http_capabilities.cppm", "src/app/control_api/http_security.cppm", "src/app/control_api/http_stream.cppm", "src/app/control_api/http_extra_routes.cppm", "src/app/control_api/dashboard_static_disabled.cppm", "src/app/control_api/http_ws.cppm", "src/app/control_api/http_connections.cppm", "src/app/control_api/http_plugin_routes.cppm", "src/app/control_api/http_server.cppm", "src/app/control_api/http_server.cpp", "!src/app/control_api/control_api_disabled.cppm"] }
+control-http-json = { implies = ["crypto"], defines = ["NEXUS_ENABLE_CONTROL_HTTP"], sources = ["src/app/control_api/http_socket.cppm", "src/app/control_api/http_socket_posix.cpp", "src/app/control_api/http_socket_windows.cpp", "src/app/control_api/http_connection_json.cppm", "src/app/control_api/http_format.cppm", "src/app/control_api/http_capabilities.cppm", "src/app/control_api/http_security.cppm", "src/app/control_api/http_stream.cppm", "src/app/control_api/http_extra_routes.cppm", "src/app/control_api/dashboard_static_disabled.cppm", "src/app/control_api/http_ws.cppm", "src/app/control_api/http_ws_frames.cpp", "src/app/control_api/http_connections.cppm", "src/app/control_api/http_plugin_routes.cppm", "src/app/control_api/http_server.cppm", "src/app/control_api/http_server.cpp", "!src/app/control_api/control_api_disabled.cppm"] }
 control-http = { implies = ["control-http-json"], sources = ["src/app/control_api/dashboard_static.cppm", "!src/app/control_api/dashboard_static_disabled.cppm"] }
 metrics-openmetrics = { implies = ["control-http-json"], sources = ["src/app/control_api/openmetrics.cppm", "!src/app/control_api/openmetrics_disabled.cppm"] }
 srs = ["policy/srs"]

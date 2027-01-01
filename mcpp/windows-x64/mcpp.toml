@@ -1,5 +1,5 @@
 # Windows x86-64 (MSVC / IOCP) desktop sidecar profile.
-# Selects the cross-platform aggregate feature `profile-sidecar`.
+# Selects the shared distribution profile.
 [package]
 name = "nexus-windows-x64"
 version = "0.1.0"
@@ -16,7 +16,7 @@ sysroot = "msvc@system"
 default = { path = "../../3rdparty/mcpp-index" }
 
 [dependencies]
-nexus = { path = "../..", default-features = false, features = ["profile-sidecar", "management", "protocol-modules"] }
+nexus = { path = "../..", default-features = false, features = ["profile-distribution", "protocol-modules"] }
 
 [build]
 lock_wait = "5m"

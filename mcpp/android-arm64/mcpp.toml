@@ -12,14 +12,11 @@ default = "llvm@23.1.6"
 toolchain = "android-ndk@30.0.16248370"
 min_api_level = 29
 
-[build-dependencies]
-nexus-pgo-plugin = { path = "../pgo-plugin", host-module = true }
-
 [indices]
 default = { path = "../../3rdparty/mcpp-index" }
 
 [dependencies]
-nexus = { path = "../..", default-features = false, features = ["profile-sidecar", "tailscale", "openvpn", "openconnect", "runtime-only", "android-sidecar", "protocol-modules"] }
+nexus = { path = "../..", default-features = false, features = ["profile-distribution", "android-sidecar", "protocol-modules"] }
 
 [build]
 lock_wait = "5m"
@@ -28,16 +25,12 @@ sources = []
 ldflags = ["-pie", "-Wl,-z,noexecstack", "-Wl,-z,relro,-z,now", "-Wl,-z,max-page-size=16384", "-Wl,--as-needed", "-Wl,--gc-sections", "-Wl,--icf=safe"]
 
 [profile.release]
-opt = "z"
-lto = true
-strip = true
-
-[profile.pgo-gen]
+opt = 3
 ndebug = true
 trim_paths = true
-opt = "z"
-lto = false
-strip = false
+lto = true
+strip = true
+ldflags = ["-Wl,--lto-O3", "-Wl,--lto-CGO3"]
 
 [targets.nxd]
 kind = "bin"

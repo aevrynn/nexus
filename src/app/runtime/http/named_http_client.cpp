@@ -52,7 +52,7 @@ namespace {
 
     struct ProxyTcpStream {
         relay::Session session;
-        tls::detail::LayerConnector<ProxyDial<Resolver>,tls::ShapedClientProfile> connector;
+        tls::detail::LayerConnector<ProxyDial,tls::ShapedClientProfile> connector;
 
         ProxyTcpStream(io::io_context& context,relay::Server& server,relay::SessionQuota::Lease lease,
             tls::ShapedClientProfile const& profile,std::size_t outbound,Resolver resolver)

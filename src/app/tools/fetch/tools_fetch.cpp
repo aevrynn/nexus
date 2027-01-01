@@ -8,6 +8,7 @@ import cli.dns_transports;
 import cli.outbounds;
 import cli.proxy_providers;
 import cli.route_files;
+import cli.rule_fetch_response;
 import cli.tools_fetch_h2;
 import cli.tools_fetch_h3;
 import config;
@@ -191,22 +192,6 @@ namespace cli::fetch {
             co_return ex_res;
         }
 
-        struct RecordingResolver {
-            http::detail::Resolver inner;
-            std::string* resolved_ip = nullptr;
-
-            auto cancel() noexcept -> void { inner.cancel(); }
-            auto connected(corosio::endpoint const& peer) -> void {
-                if (resolved_ip) *resolved_ip = format_ep_ip(peer);
-            }
-            auto operator()(Clock::time_point dl) -> capy::task<std::expected<std::vector<corosio::endpoint>, int>> {
-                auto res = co_await inner(dl);
-                if (res && !res->empty() && resolved_ip && resolved_ip->empty())
-                    *resolved_ip = format_ep_ip(res->front());
-                co_return res;
-            }
-        };
-
         template<class Connector>
         auto exchange_tls_stream(Connector& conn, ParsedFetchUrl const& url, FetchOptions const& opts,
             Clock::time_point started, Clock::time_point deadline, FetchResult& out)
@@ -220,7 +205,7 @@ namespace cli::fetch {
             if (is_h2) {
                 if constexpr (h2_available) {
                     tls::detail::ByteStream<typename Connector::Socket> bs(*conn.application());
-                    co_return co_await exchange_h2(bs, opts.method, url.authority, url.target,
+                    co_return co_await exchange_h2(rule_fetch::Http2Stream(&bs), opts.method, url.authority, url.target,
                         opts.headers, opts.body, started, deadline, opts.max_body_preview, out);
                 }
                 co_return std::unexpected("HTTP/2 is unavailable in this build");
@@ -333,21 +318,23 @@ namespace cli::fetch {
                     cfg->direct_tcp_options.binding, *url, opts, started, deadline, result);
                 co_return;
             }
-            RecordingResolver rres{base_resolver, &result.resolved_ip};
+            corosio::endpoint peer;
+            base_resolver.connected_peer = &peer;
             if (outbound_idx != 0) {
                 auto lease = server->acquire_session();
                 if (!lease) { outcome = std::unexpected("outbound session quota exhausted"); co_return; }
                 relay::Session session(io);
                 server->attach_session(session, std::move(*lease));
                 struct CloseGuard { relay::Session& s; ~CloseGuard() { s.close(); } } guard{session};
-                tls::detail::LayerConnector<http::detail::ProxyDial<RecordingResolver>, tls::ShapedClientProfile> conn(
-                    *shaped, *server, session, outbound_idx, std::move(rres));
+                tls::detail::LayerConnector<http::detail::ProxyDial, tls::ShapedClientProfile> conn(
+                    *shaped, *server, session, outbound_idx, std::move(base_resolver));
                 outcome = co_await exchange_tls_stream(conn, *url, opts, started, deadline, result);
-                co_return;
+            } else {
+                tls::detail::PhysicalConnector<http::detail::Resolver, tls::ShapedClientProfile> conn(
+                    io, std::move(base_resolver), *shaped, cfg->direct_tcp_options);
+                outcome = co_await exchange_tls_stream(conn, *url, opts, started, deadline, result);
             }
-            tls::detail::PhysicalConnector<RecordingResolver, tls::ShapedClientProfile> conn(
-                io, std::move(rres), *shaped, cfg->direct_tcp_options);
-            outcome = co_await exchange_tls_stream(conn, *url, opts, started, deadline, result);
+            if (outcome) result.resolved_ip = format_ep_ip(peer);
         };
 
         try {

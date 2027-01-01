@@ -6,4 +6,4 @@ version = "0.1.0"
 nexus-pgo-plugin = { path = "../../../mcpp/pgo-plugin", host-module = true }
 
 [build]
-sources = ["base64.cppm", "base64.cpp", "base64_key.cppm", "endian.cppm", "hex.cppm", "hex.cpp", "json.cppm"]
+sources = ["base64.cppm", "base64.cpp", "base64_key.cppm", "endian.cppm", "hex.cppm", "hex.cpp", "json.cppm", "json.cpp"]

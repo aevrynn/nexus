@@ -460,8 +460,6 @@ jobs:
 
   linux-glibc-verify:
     name: Verify the Linux runtime and management commands (io_uring/epoll)
-    env:
-      NEXUS_TOOLS_BIN: ${{ github.workspace }}/dist-glibc/nxd
     needs: [linux-glibc-build]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -507,14 +505,14 @@ jobs:
           dist-glibc/nxd --version --json | grep -q '"io-uring"'
           NEXUS_IO_BACKEND=epoll dist-glibc/nxd --version --json | tee /dev/stderr | grep -q '"backend":"epoll"'
           python3 tests/runtime_entry.py dist-glibc/nxd --management
-          NEXUS_IO_BACKEND=epoll python3 tests/standalone_tools.py "$NEXUS_TOOLS_BIN" --layout both
+          NEXUS_IO_BACKEND=epoll python3 tests/standalone_tools.py dist-glibc/nxd --layout both
           NEXUS_IO_BACKEND=epoll NEXUS_BIN="$PWD/dist-glibc/nxd" python3 tests/vless_pq_finalmask_e2e.py
           NEXUS_IO_BACKEND=epoll python3 tests/udp_protect_e2e.py dist-glibc/nxd
           NEXUS_IO_BACKEND=epoll python3 tests/protocol_plugin_e2e.py dist-glibc/nxd
           NEXUS_IO_BACKEND=epoll python3 tests/plugin_sdk.py --require-modules dist-glibc/nxd
           NEXUS_IO_BACKEND=epoll python3 tests/config_boundary_cli_e2e.py dist-glibc/nxd
           NEXUS_IO_BACKEND=epoll python3 tests/provider_watch_cli.py dist-glibc/nxd
-          python3 tests/corpus_cli_replay.py dist-glibc/nxd "$NEXUS_TOOLS_BIN"
+          python3 tests/corpus_cli_replay.py dist-glibc/nxd
           NEXUS_IO_BACKEND=epoll python3 tests/control_lifecycle_e2e.py dist-glibc/nxd
           NEXUS_IO_BACKEND=epoll python3 tests/control_ws_probe_e2e.py dist-glibc/nxd
           NEXUS_IO_BACKEND=epoll python3 tests/quic_active_migration.py dist-glibc/nxd
@@ -552,7 +550,7 @@ jobs:
               END { printf "| `%s` | %d | %d | %.2f |\n", name, exe, modules, (exe + modules) / 1048576 }'
           } | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Check NXRULES v2 headers, array lengths and round trips
-        run: NEXUS_IO_BACKEND=epoll python3 tests/rules_format.py "$NEXUS_TOOLS_BIN"
+        run: NEXUS_IO_BACKEND=epoll python3 tests/rules_format.py dist-glibc/nxd
       - name: Check TUN reloads, mobile socket policy and mixed traffic in isolated Linux namespaces
         run: |
           sudo env NEXUS_IO_BACKEND=epoll python3 tests/tun_hot_reload_e2e.py dist-glibc/nxd
@@ -608,7 +606,6 @@ jobs:
     env:
       NEXUS_IO_BACKEND: epoll
       NEXUS_BIN: ${{ github.workspace }}/dist-glibc/nxd
-      NEXUS_TOOLS_BIN: ${{ github.workspace }}/dist-glibc/nxd
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
@@ -622,7 +619,7 @@ jobs:
       - name: Check core and independent peers
         run: |
           (cd dist-glibc && sha256sum -c nxd.sha256)
-          chmod +x "$NEXUS_BIN" "$NEXUS_TOOLS_BIN"
+          chmod +x "$NEXUS_BIN"
           (cd "$RUNNER_TEMP/peers" && sha256sum -c SHA256SUMS && chmod +x sing-box xray)
           echo "$RUNNER_TEMP/peers" >> "$GITHUB_PATH"
       - name: Test sing-box and Xray-core on loopback
@@ -658,7 +655,7 @@ jobs:
       - name: Check OpenConnect authentication and CSTP traffic with ocserv
         run: sudo env NEXUS_IO_BACKEND=epoll NEXUS_OCSERV_PREFIX="$RUNNER_TEMP/ocserv/usr" python3 tests/interop_openconnect.py "$NEXUS_BIN"
       - name: Check dual-stack TUN and strict routing in isolated namespaces
-        run: sudo env NEXUS_IO_BACKEND=epoll NEXUS_TOOLS_BIN="$NEXUS_TOOLS_BIN" PATH="$RUNNER_TEMP/peers:/usr/sbin:/usr/bin:/sbin:/bin" python3 tests/tun_inbound_e2e.py "$NEXUS_BIN"
+        run: sudo env NEXUS_IO_BACKEND=epoll PATH="$RUNNER_TEMP/peers:/usr/sbin:/usr/bin:/sbin:/bin" python3 tests/tun_inbound_e2e.py "$NEXUS_BIN"
       - name: Check multi-peer WireGuard with the Linux kernel
         run: |
           sudo env NEXUS_IO_BACKEND=epoll python3 tests/wireguard_multi_peer_e2e.py "$NEXUS_BIN"

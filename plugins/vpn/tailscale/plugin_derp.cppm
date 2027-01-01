@@ -52,6 +52,40 @@ export namespace tailscale::derp {
         std::vector<std::uint8_t> payload_;
         std::optional<Error> failure_;
         bool ready_=false,closed_=false;
+
+        auto read_header(std::span<std::uint8_t const> bytes) noexcept -> std::size_t {
+            if (parsed_) return 0;
+            auto amount=std::min(header_size-header_bytes_,bytes.size());
+            auto header=bytes.first(amount);
+            if (header_bytes_ || amount<header_size) {
+                if (amount) std::copy(header.begin(),header.end(),header_.begin()+header_bytes_);
+                header_bytes_+=amount;
+                if (header_bytes_<header_size) return amount;
+                header=header_;
+            } else {
+                header_bytes_=header_size;
+            }
+            auto parsed=parse_header(header);
+            if (!parsed) failure_=parsed.error();
+            else if (parsed->length>std::min(limit_,payload_limit(parsed->type))) failure_=Error::too_large;
+            else parsed_=*parsed;
+            return amount;
+        }
+
+        auto buffer_payload(std::span<std::uint8_t const> bytes) -> std::size_t {
+            auto copied=std::min(std::size_t(parsed_->length)-payload_.size(),bytes.size());
+            if (copied) payload_.append_range(bytes.first(copied));
+            ready_=payload_.size()==parsed_->length;
+            return copied;
+        }
+
+        auto reset_frame() noexcept -> void {
+            ready_=false;
+            header_bytes_=0;
+            parsed_.reset();
+            payload_.clear();
+        }
+
     public:
         explicit Decoder(std::size_t limit=max_frame_size) noexcept : limit_(std::min(limit,max_frame_size)) {}
         Decoder(Decoder const&)=delete;
@@ -60,45 +94,29 @@ export namespace tailscale::derp {
             if (closed_) return {0,Error::closed};
             if (failure_) return {0,failure_};
             if (ready_) return {0,{},true};
-            auto amount=std::min(header_size-header_bytes_,bytes.size());
-            std::copy_n(bytes.begin(),amount,header_.begin()+header_bytes_);
-            header_bytes_+=amount;
-            if (header_bytes_<header_size) return {amount};
-            if (!parsed_) {
-                auto parsed=parse_header(header_);
-                if (!parsed) { failure_=parsed.error(); return {amount,failure_}; }
-                parsed_=*parsed;
-                if (parsed_->length>std::min(limit_,payload_limit(parsed_->type))) {
-                    failure_=Error::too_large; return {amount,failure_};
-                }
-                payload_.reserve(parsed_->length);
-            }
-            auto copied=std::min(std::size_t(parsed_->length)-payload_.size(),bytes.size()-amount);
-            payload_.insert(payload_.end(),bytes.begin()+amount,bytes.begin()+amount+copied);
-            ready_=payload_.size()==parsed_->length;
+            auto amount=read_header(bytes);
+            if (!parsed_) return {amount,failure_};
+            auto copied=buffer_payload(bytes.subspan(amount));
             return {amount+copied,{},ready_};
         }
         // A synchronous consumer can borrow a complete frame directly from
         // this input. Keep only split frames in the decoder across calls.
         auto receive(this Decoder& self,std::span<std::uint8_t const> input,auto&& accept) -> bool {
             while (!input.empty()) {
-                if (self.at_boundary() && input.size()>=header_size) {
-                    auto header=parse_header(input);
-                    if (!header) return false;
-                    if (header->length<=input.size()-header_size) {
-                        if (header->length>std::min(self.limit_,payload_limit(header->type))) {
-                            self.failure_=Error::too_large;
-                            return false;
-                        }
-                        if (!accept(Frame{header->type,input.subspan(header_size,header->length)})) return false;
-                        input=input.subspan(header_size+header->length);
-                        continue;
-                    }
+                if (self.closed_ || self.failure_ || self.ready_) return false;
+                input=input.subspan(self.read_header(input));
+                if (self.failure_) return false;
+                if (!self.parsed_) return true;
+                auto length=self.parsed_->length;
+                if (self.payload_.empty() && length<=input.size()) {
+                    Frame frame{self.parsed_->type,input.first(length)};
+                    input=input.subspan(length);
+                    self.reset_frame();
+                    if (!accept(frame)) return false;
+                    continue;
                 }
-                auto step=self.feed(input);
-                if (step.error || !step.consumed) return false;
-                input=input.subspan(step.consumed);
-                if (!step.ready) continue;
+                input=input.subspan(self.buffer_payload(input));
+                if (!self.ready_) return true;
                 if (!accept(*self.frame()) || !self.consume()) return false;
             }
             return true;
@@ -109,7 +127,8 @@ export namespace tailscale::derp {
         }
         auto consume() noexcept -> bool {
             if (!ready_ || closed_ || failure_) return false;
-            ready_=false; header_bytes_=0; parsed_.reset(); payload_.clear(); return true;
+            reset_frame();
+            return true;
         }
         auto finish() noexcept -> std::expected<void,Error> {
             if (closed_) return std::unexpected(Error::closed);

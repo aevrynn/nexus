@@ -53,14 +53,8 @@ export NEXUS_CORE_BIN="$PWD/../dist-android-core/nxd-arm64"
 ```
 
 
-### 转发内核与 PGO
+### 转发内核发布构建
 
-[内核清单](../mcpp/android-arm64/mcpp.toml)和 JNI 使用相同的 NDK 与 API 29 基线。转发进程使用 `profile-sidecar`，启用 OpenVPN、OpenConnect 和 Tailscale，通过 `epoll` 处理 I/O。[协议模块](../docs/build/mcpp-workspace.md#随包协议模块)用 NDK 的 `clang++` 单独编译为 C++26 动态库，静态链接 libc++。每个库通过公开 C ABI 与转发进程交互。Android 只加载随 APK 签名分发的模块。Gradle 逐个检查 ARM64 ELF 类型、16 KiB 加载段对齐和动态依赖，仅允许系统的 `libc.so`、`libm.so`、`libdl.so`。只有转发程序使用 `/system/bin/linker64` 解释器。CI 调试包也包含转发程序和模块。
+[内核清单](../mcpp/android-arm64/mcpp.toml)和 JNI 使用相同的 NDK 与 API 29 基线。转发进程使用各端共用的 `profile-distribution`，支持通用入站、出站、端点和服务，通过 `epoll` 处理 I/O。18 个[协议模块](../docs/build/mcpp-workspace.md#随包协议模块)用 NDK 的 `clang++` 编译为 C++26 动态库，静态链接 libc++，通过公开 C ABI 与内核交互。Android 只加载随 APK 签名分发的模块。Gradle 逐个检查 ARM64 ELF 类型、16 KiB 对齐和动态依赖。转发程序使用 `/system/bin/linker64`。CI 调试包也包含转发程序和模块。
 
-发布时，[训练脚本](../scripts/build-android-pgo.sh)在 Linux x86_64 上使用 QEMU 用户模式执行插桩后的 Android ARM64 程序。脚本校验官方 API 29 ARM64 镜像的 SHA-256，再从中读取 Bionic 和加载器，训练结束后删除临时文件。Linux 原生 `nxd` 仅充当回环协议对端。合并的配置数据仅来自 Android 转发程序，第二阶段使用相同 NDK 和 Full LTO，并复用第一阶段按[平台清单](../packaging/protocol-modules.list)生成的发布版协议模块。该过程可验证转发和动态链接，设备上的 VPN 授权与 TUN 交接需单独验证。
-
-本机复现需要 `qemu-user`、`e2fsprogs`、`binutils`、`curl`、`openssl`、Python 3 和同一源码构建的 Linux `nxd`。在仓库根目录运行以下命令。
-
-```bash
-bash scripts/build-android-pgo.sh target/linux-glibc/nxd dist-android-core/nxd-arm64
-```
+CI 和发布流程通过与 Linux 共用的[构建步骤](../scripts/build-nxd-release.sh)单阶段构建 `nxd` 和随包模块，统一采用 `-O3` 与 Full LTO。Android 的 NDK、Bionic、APK 清单和 16 KiB ELF 对齐由平台入口处理。设备上的 VPN 授权与 TUN 交接需在真机验证。

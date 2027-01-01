@@ -21,8 +21,8 @@ nexus = { path = "../..", default-features = false }
 
 [features]
 protocol-modules = ["nexus/protocol-modules"]
-server = ["nexus/profile-linux-base", "nexus/tailscale", "nexus/mesh-system-tun"]
-full = ["server", "nexus/management"]
+server = ["nexus/profile-linux-base", "nexus/mesh-system-tun"]
+full = ["server", "nexus/profile-distribution"]
 # Optional static io_uring backend (built from pinned liburing source in 3rdparty/mcpp-index).
 io-uring = ["nexus/io-uring"]
 

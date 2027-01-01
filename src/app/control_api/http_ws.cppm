@@ -10,6 +10,7 @@ import control_api.http_stream;
 import control_api.types;
 import crypto;
 import encoding.base64;
+import utility;
 
 export namespace control_api::http_detail {
     inline constexpr std::string_view kWsMagicGuid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
@@ -25,7 +26,12 @@ export namespace control_api::http_detail {
     enum class WsAuthState : std::uint8_t { pending_auth, authenticated };
     enum class WsDecodeStatus : std::uint8_t { need_more, frame, protocol_error, too_large };
 
-    struct WsDecodedFrame { std::uint8_t opcode = 0; bool fin = true; std::string payload; };
+    struct WsDecodedFrame {
+        std::uint8_t opcode = 0;
+        bool fin = true;
+        std::string_view payload;
+        std::size_t wire_size = 0;
+    };
     struct WsUpgradeResult { bool upgraded = false, authenticated = false, auth_failed = false; std::string http_response; };
 
     struct WsPeer {
@@ -162,73 +168,10 @@ export namespace control_api::http_detail {
         return true;
     }
 
-    inline auto ws_frame_header(std::uint8_t opcode, std::size_t size) -> std::string {
-        std::string out;
-        out.push_back(static_cast<char>(0x80u | (opcode & 0x0fu)));
-        if (size < 126) {
-            out.push_back(static_cast<char>(size));
-        } else if (size <= 0xffffu) {
-            out.push_back(static_cast<char>(126));
-            out.push_back(static_cast<char>((size >> 8) & 0xffu));
-            out.push_back(static_cast<char>(size & 0xffu));
-        } else {
-            out.push_back(static_cast<char>(127));
-            std::uint64_t n = static_cast<std::uint64_t>(size);
-            for (int shift = 56; shift >= 0; shift -= 8) out.push_back(static_cast<char>((n >> shift) & 0xffu));
-        }
-        return out;
-    }
-
-    inline auto encode_ws_frame(std::uint8_t opcode, std::string_view payload) -> std::string {
-        auto out = ws_frame_header(opcode, payload.size());
-        out.append(payload);
-        return out;
-    }
-
-    inline auto encode_ws_close_frame(std::uint16_t code, std::string_view reason = {}) -> std::string {
-        if (reason.size() > 123) reason = reason.substr(0, 123);
-        std::string body; body.reserve(2 + reason.size());
-        body.push_back(static_cast<char>((code >> 8) & 0xffu));
-        body.push_back(static_cast<char>(code & 0xffu));
-        body.append(reason);
-        return encode_ws_frame(0x8, body);
-    }
-
-    inline auto decode_ws_client_frame(std::string& in, WsDecodedFrame& out,
-        std::size_t max_bytes = kMaxWsFrameBytes) -> WsDecodeStatus {
-        if (in.size() < 2) return WsDecodeStatus::need_more;
-        auto b0 = static_cast<std::uint8_t>(in[0]), b1 = static_cast<std::uint8_t>(in[1]);
-        if ((b0 & 0x70u) != 0 || (b1 & 0x80u) == 0) return WsDecodeStatus::protocol_error;
-        bool fin = (b0 & 0x80u) != 0;
-        std::uint8_t op = b0 & 0x0fu;
-        if (op != 0x0 && op != 0x1 && op != 0x2 && op != 0x8 && op != 0x9 && op != 0xA)
-            return WsDecodeStatus::protocol_error;
-        std::uint64_t len = b1 & 0x7fu;
-        std::size_t hdr = 2;
-        if (op >= 0x8 && (!fin || len >= 126)) return WsDecodeStatus::protocol_error;
-        if (len == 126) {
-            if (in.size() < 4) return WsDecodeStatus::need_more;
-            len = (std::uint64_t{static_cast<std::uint8_t>(in[2])} << 8) | static_cast<std::uint8_t>(in[3]);
-            hdr = 4;
-        } else if (len == 127) {
-            if (in.size() < 10) return WsDecodeStatus::need_more;
-            if ((static_cast<std::uint8_t>(in[2]) & 0x80u) != 0) return WsDecodeStatus::protocol_error;
-            len = 0;
-            for (std::size_t i = 0; i < 8; ++i) len = (len << 8) | static_cast<std::uint8_t>(in[2 + i]);
-            hdr = 10;
-        }
-        if (len > max_bytes) return WsDecodeStatus::too_large;
-        std::size_t total = hdr + 4 + static_cast<std::size_t>(len);
-        if (in.size() < total) return WsDecodeStatus::need_more;
-        std::array<std::uint8_t, 4> mask{};
-        for (std::size_t i = 0; i < 4; ++i) mask[i] = static_cast<std::uint8_t>(in[hdr + i]);
-        out.fin = fin; out.opcode = op;
-        out.payload.resize(static_cast<std::size_t>(len));
-        for (std::size_t i = 0; i < out.payload.size(); ++i)
-            out.payload[i] = static_cast<char>(static_cast<std::uint8_t>(in[hdr + 4 + i]) ^ mask[i & 3u]);
-        crypto::cleanse({reinterpret_cast<std::uint8_t*>(in.data()), total}); in.erase(0, total);
-        return WsDecodeStatus::frame;
-    }
+    auto ws_frame_header(std::uint8_t opcode, std::size_t size) -> std::string;
+    auto encode_ws_frame(std::uint8_t opcode, std::string_view payload) -> std::string;
+    auto encode_ws_close_frame(std::uint16_t code, std::string_view reason = {}) -> std::string;
+    auto decode_ws_client_frame(std::span<char> in, WsDecodedFrame& out) noexcept -> WsDecodeStatus;
 
     inline auto extract_json_string_array(std::string_view body, std::string_view key)
         -> std::optional<std::vector<std::string>> {
@@ -387,12 +330,24 @@ export namespace control_api::http_detail {
     inline auto process_ws_peer_input(WsPeer& peer, std::span<std::uint8_t const> expected_token,
         StreamClock::time_point now, StreamSnapshotFn fetch_snap, StreamCommandFn command,
         std::uint64_t& authorized, std::uint64_t& unauthorized) -> void {
+        auto input = std::span(peer.in.data(), peer.in.size());
+        // Unmask in place and compact a coalesced read only once. Wipe the
+        // discarded bytes before resize, including on an exception.
+        utility::scope_exit compact([&]() noexcept {
+            if (input.size() == peer.in.size()) return;
+            auto* start = peer.in.data();
+            if (!input.empty()) std::memmove(start, input.data(), input.size());
+            crypto::cleanse({reinterpret_cast<std::uint8_t*>(start + input.size()),
+                             peer.in.size() - input.size()});
+            peer.in.resize(input.size());
+        });
         while (!peer.closing) {
-            WsDecodedFrame frame{}; struct WipeF { WsDecodedFrame& f; ~WipeF() { cleanse_string(f.payload); } } wf{frame};
-            auto st = decode_ws_client_frame(peer.in, frame);
+            WsDecodedFrame frame{};
+            auto st = decode_ws_client_frame(input, frame);
             if (st == WsDecodeStatus::need_more) break;
             if (st == WsDecodeStatus::too_large) { queue_ws_close(peer, 1009, "message too big"); break; }
             if (st == WsDecodeStatus::protocol_error) { queue_ws_close(peer, 1002, "protocol error"); break; }
+            input = input.subspan(frame.wire_size);
             peer.idle_deadline = now + kWsIdleTimeout;
             if (frame.opcode == 0x8) { queue_ws_close(peer, 1000); break; }
             if (frame.opcode == 0x9) {
@@ -407,12 +362,16 @@ export namespace control_api::http_detail {
                 peer.frag_buf.append(frame.payload);
                 if (!frame.fin) continue;
                 peer.frag_active = false;
-                auto full = std::move(peer.frag_buf); peer.frag_buf.clear();
-                handle_ws_text_message(peer, full, expected_token, now, fetch_snap, command, authorized, unauthorized);
-                cleanse_string(full); continue;
+                utility::scope_exit wipe([&]() noexcept { cleanse_string(peer.frag_buf); });
+                handle_ws_text_message(peer, peer.frag_buf, expected_token, now, fetch_snap, command, authorized, unauthorized);
+                continue;
             }
             if (peer.frag_active) { queue_ws_close(peer, 1002, "unfinished fragment"); break; }
-            if (!frame.fin) { peer.frag_active = true; peer.frag_buf = std::move(frame.payload); continue; }
+            if (!frame.fin) {
+                peer.frag_buf.assign(frame.payload);
+                peer.frag_active = true;
+                continue;
+            }
             handle_ws_text_message(peer, frame.payload, expected_token, now, fetch_snap, command, authorized, unauthorized);
         }
     }

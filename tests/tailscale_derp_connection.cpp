@@ -38,14 +38,14 @@ namespace {
         auto ping = d::encode_ping(d::Type::ping, payload).value();
         auto wire = ping;
         wire.append_range(ping);
-        // Only a split frame requires a retained copy. Reuse the original
-        // fragment immediately after returning from the receive callback.
+        // A split header still allows the decoder to borrow a contiguous
+        // payload. Overwrite the first read to check split payload ownership.
         for (std::size_t split = 0; split < ping.size(); ++split) {
             d::Decoder decoder(payload.size());
             unsigned count = 0;
             auto accept = [&](d::Frame frame) {
                 require(frame.type == d::Type::ping && std::ranges::equal(frame.payload, payload));
-                if (!split || count == 1)
+                if (split <= d::header_size || count == 1)
                     require(frame.payload.data() == wire.data() + count * ping.size() + d::header_size);
                 ++count;
                 return true;

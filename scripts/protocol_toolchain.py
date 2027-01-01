@@ -64,9 +64,9 @@ def mcpp_inputs(record, target):
                     includes.add(word[len("-isystem"):])
             if cxx or Path(args[0]).stem not in ("clang++", "clang-cl"):
                 continue
-            if target == "linux" and (result["configuration"]["profile"] != "release" or
-                                      not {"-O3", "-flto", "-DNDEBUG"}.issubset(args)):
-                raise RuntimeError("expected -O3 Full LTO in the Linux release build")
+            if target in ("linux", "android") and (result["configuration"]["profile"] != "release" or
+                                                    not {"-O3", "-flto", "-DNDEBUG"}.issubset(args)):
+                raise RuntimeError(f"expected -O3 Full LTO in the {target} release build")
             cxx = Path(args[0]).with_name("clang++.exe" if target == "windows" else "clang++")
     if not cxx and target == "windows":
         # Some Windows plans omit the compile database. Match the pinned
@@ -104,12 +104,12 @@ class Toolchain:
             self.environment.pop(key, None)
         llvm = self.cxx.parent.parent
         self.std = std_module or llvm / "share/libc++/v1/std.cppm"
-        self.common = ["--no-default-config", "-O3" if target == "linux" else "-Oz", "-flto",
+        optim = "-Oz" if target == "windows" else "-O3"
+        self.common = ["--no-default-config", optim, "-flto",
                        "-fvisibility=hidden", "-ffunction-sections", "-fdata-sections",
                        "-fstack-protector-all", "-DNDEBUG", f"-ffile-prefix-map={stage}=."]
         self.cpp = ["-std=c++26", "-fvisibility-inlines-hidden"]
-        self.link = ["--no-default-config", "-shared", "-flto", "-fuse-ld=lld",
-                     "-O3" if target == "linux" else "-Oz"]
+        self.link = ["--no-default-config", "-shared", "-flto", "-fuse-ld=lld", optim]
         self.libs = []
         if target == "windows":
             if not std_module:
@@ -134,7 +134,8 @@ class Toolchain:
                 flags = ["--target=aarch64-linux-android29", f"--sysroot={llvm / 'sysroot'}"]
                 self.common += flags
                 self.cpp += ["-nostdinc++", "-isystem", llvm / "sysroot/usr/include/c++/v1"]
-                self.link += [*flags, "-stdlib=libc++", "-static-libstdc++", "-Wl,-z,max-page-size=16384"]
+                self.link += [*flags, "-stdlib=libc++", "-static-libstdc++",
+                              "-Wl,--lto-O3,--lto-CGO3,-z,max-page-size=16384"]
             else:
                 triple = f"{platform.machine()}-unknown-linux-gnu"
                 runtime = llvm / "lib" / triple

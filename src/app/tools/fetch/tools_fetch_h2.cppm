@@ -2,6 +2,7 @@
 export module cli.tools_fetch_h2;
 import std;
 import capy;
+import cli.rule_fetch_response;
 import cli.tools_fetch;
 import http2.client_channel;
 import http2.headers;
@@ -9,8 +10,7 @@ import http2.headers;
 export namespace cli::fetch {
     inline constexpr bool h2_available = true;
 
-    template<class Lower>
-    auto exchange_h2(Lower& lower, std::string_view method, std::string_view authority, std::string_view target,
+    auto exchange_h2(rule_fetch::Http2Stream stream, std::string_view method, std::string_view authority, std::string_view target,
         std::span<FetchHeader const> req_headers, std::string_view req_body,
         std::chrono::steady_clock::time_point started, std::chrono::steady_clock::time_point deadline,
         std::size_t preview_limit, FetchResult& out) -> capy::task<std::expected<void, std::string>> {
@@ -39,7 +39,8 @@ export namespace cli::fetch {
         fields.reserve(fields.size() + owned_headers.size());
         for (auto const& [k, v] : owned_headers) fields.push_back({k, v});
 
-        http2::ClientChannel<Lower> channel(lower, std::move(*client), deadline);
+        rule_fetch::Http2StreamRef lower{stream};
+        http2::ClientChannel<rule_fetch::Http2StreamRef> channel(lower, std::move(*client), deadline);
         http2::BodyView body_view{
             {reinterpret_cast<std::uint8_t const*>(req_body.data()), req_body.size()},
             true
@@ -51,7 +52,7 @@ export namespace cli::fetch {
         auto drive = [&]() -> capy::task<capy::results<>> { co_return co_await channel.run(); };
         auto reader = [&]() -> capy::task<capy::results<>> {
             struct CancelGuard {
-                http2::ClientChannel<Lower>& ch;
+                http2::ClientChannel<rule_fetch::Http2StreamRef>& ch;
                 ~CancelGuard() { ch.cancel(); }
             } guard{channel};
 

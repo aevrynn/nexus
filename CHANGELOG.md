@@ -10,7 +10,7 @@ All notable changes to Nexus are documented in this file.
 - Organize host runtime, relay and TLS sources by responsibility. Existing C++ module names and installed module paths remain available.
 - Implement the host and all 18 Linux protocol plugins as C++26 named modules. Each independently built library exports only `nexus_protocol` and receives host services through the public C ABI. The host validates the selected roles and tables before activating a configuration. A rejected reload keeps the current instance running.
 - Ship the same `nxd` and modules in Linux desktop and service packages. The Linux `nxd` includes the management commands formerly provided by `nxc`. Linux glibc builds use `-O3` and Full LTO in one pass.
-- Bundle 15 protocol modules on Android, including Tailscale, and 12 DLLs in Windows packages. Android loads plugins only from the app's native library directory.
+- Ship the same 18 protocol modules on Linux, Android and Windows. All shipped cores include portable inbound, outbound, endpoint and service roles. Android loads plugins from the app's native library directory.
 - Enable the iOS TUN inbound in the embedded profile. Read and write packets through the public Network Extension packet flow API and refresh interface state on network changes.
 - Require mcpp 2026.12.31.1 or newer. Apply platform and external plugin flags only to the affected sources.
 

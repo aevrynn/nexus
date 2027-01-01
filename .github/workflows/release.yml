@@ -519,8 +519,8 @@ jobs:
 
   android-arm64-core:
     if: ${{ !inputs.linux_only }}
-    name: Android arm64-v8a Bionic PGO
-    needs: [resolve-version, linux-runtime]
+    name: Android arm64-v8a Release core
+    needs: [resolve-version]
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     steps:
@@ -537,16 +537,8 @@ jobs:
           restore-keys: |
             android-core-v${{ env.MCPP_VER }}-
             android-provider-v${{ env.MCPP_VER }}-
-      - uses: actions/download-artifact@v8
-        with:
-          name: linux-runtime-nxd
-          path: ${{ runner.temp }}/linux-peer
-      - name: Train native Android client with ARM64 Bionic and qemu-user
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends qemu-user e2fsprogs
-          chmod +x "$RUNNER_TEMP/linux-peer/nxd"
-          bash scripts/build-android-pgo.sh "$RUNNER_TEMP/linux-peer/nxd" dist-android-core/nxd-arm64
+      - name: Build the Android forwarding core and protocol modules
+        run: bash scripts/build-android-core.sh dist-android-core/nxd-arm64
       - name: Upload Android arm64 core binary
         uses: ./.github/actions/upload-build
         with:
