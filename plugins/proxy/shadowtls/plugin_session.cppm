@@ -6,16 +6,19 @@ import plugin.shadowtls.records;
 import plugin.shadowtls.hello;
 import plugin.shadowtls.config;
 
+namespace shadowtls {
+    // Finish the type before optional checks its in-place constructor on MSVC.
+    struct Negotiation {
+        ClientHello probe;
+        ServerFlight server;
+        Records incoming;
+        std::optional<HandshakeMask> mask;
+        bool application_seen = false;
+    };
+}
+
 export namespace shadowtls {
     class Session {
-        struct Negotiation {
-            ClientHello probe;
-            ServerFlight server;
-            Records incoming;
-            std::optional<HandshakeMask> mask;
-            bool application_seen = false;
-        };
-
         Configuration const& config_;
         Credential const* user_ = nullptr;
         std::optional<Negotiation> handshake_{std::in_place};
