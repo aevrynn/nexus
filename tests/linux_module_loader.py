@@ -2,6 +2,7 @@
 import asyncio
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import socket
@@ -12,8 +13,39 @@ from bench_ss2022_udp import association
 from control_ws_probe_e2e import wait_operation
 from core_control_e2e import http_req
 from quic_loopback import free_port
+from sdk_modules import linux_modules
 
 HOST = "127.0.0.1"
+
+
+def verify_module_abi(binary):
+    """Count only actual host dependencies, including weak private imports."""
+    def symbols(path, kind):
+        output = subprocess.check_output(
+            ["nm", "-D", "--format=just-symbols", kind, path], text=True)
+        return set(output.splitlines())
+
+    def needed(path):
+        table = subprocess.check_output(["readelf", "--dynamic", "--wide", path], text=True)
+        return {os.path.basename(lib) for lib in re.findall(r"\(NEEDED\).*?\[([^]]+)\]", table)}
+
+    host = symbols(binary, "--defined-only")
+    modules = linux_modules()
+    if not modules or len(modules) != len(set(modules)):
+        raise AssertionError(modules)
+    if linked := needed(binary).intersection(modules):
+        raise AssertionError(f"core eagerly links protocol modules {linked}")
+    for name in modules:
+        path = binary.with_name(name)
+        exported = symbols(path, "--defined-only")
+        assert exported == {"nexus_protocol"}, (name, exported)
+        dependencies = needed(path)
+        assert not dependencies.intersection(modules), (name, dependencies)
+        imports = symbols(path, "--undefined-only")
+        assert not (imports & host), (name, imports & host)
+        assert not any(s.startswith(("_Z", "nx_", "nexus_")) for s in imports), (name, imports)
+        print(f"{name}: {path.stat().st_size} bytes, no host imports")
+    print(f"Modules: {len(modules)} public ABI")
 
 
 def mappings(pid):

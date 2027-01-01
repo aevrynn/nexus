@@ -5,18 +5,22 @@ import platform.os_fs;
 import cli.dns_message_runtime;
 import cli.dns_transports;
 import cli.endpoint_system_tun;
+import cli.control;
 import cli.host_platform;
 import cli.ip_listener;
 import cli.outbounds;
 import cli.proxy_control_wake;
 import cli.proxy_listener;
+import cli.proxy_log;
 import cli.proxy_run_state;
 import cli.proxy_services;
 import cli.cert_reloader;
 import config;
+import control_api;
 import corosio;
 import dns.tls_query;
 import logging.cli;
+import logging.options;
 import platform.network_state;
 import platform.network_selection;
 import platform.socket_options;
@@ -24,6 +28,22 @@ import relay;
 import relay.host;
 
 export namespace cli::run_detail {
+    [[gnu::cold]] auto start_runtime_controls(cli::LocalControl& control, std::string const& socket,
+        std::optional<std::uint32_t> read_uid, control_api::HttpControlServer& http_control,
+        std::optional<config::ControlHttpConfig> const& http_config, ControlEventBridge& wake,
+        corosio::io_context* shared_io, logging::Runtime const& logs) -> int {
+        if (!socket.empty()) {
+            auto started = control.start(socket, read_uid);
+            if (!started) return log_failure(logs, logging::Domain::control, "control startup failed", started.error());
+        }
+        if (http_config) {
+            auto started = http_control.start(*http_config);
+            if (!started) return log_failure(logs, logging::Domain::control, "http control startup failed", started.error());
+        }
+        wake.attach(shared_io, control.listen_native_fd(), http_control.listen_native_fd());
+        return 0;
+    }
+
     [[gnu::cold]] auto configure_network_monitor(config::Config& cfg)
         -> std::shared_ptr<::platform::network::Monitor> {
         std::shared_ptr<::platform::network::Monitor> monitor;

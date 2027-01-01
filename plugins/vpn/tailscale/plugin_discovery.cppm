@@ -1,8 +1,10 @@
 // Tailscale Disco NAT-traversal & STUN path discovery module.
 export module plugin.tailscale.discovery;
 import std;
+export import plugin.tailscale.disco_wire;
 import plugin.tailscale.services;
 import plugin.tailscale.derp;
+import plugin.tailscale.framing;
 import plugin.tailscale.map_session;
 import plugin.tailscale.control_messages;
 import plugin.tailscale.peer_relay;
@@ -12,134 +14,6 @@ import plugin.tailscale.stun_queries;
 import plugin.tailscale.wireguard_routes;
 
 export namespace tailscale::discovery {
-    using Clock = std::chrono::steady_clock;
-    using Wall = std::chrono::system_clock;
-    using Key = control_messages::DiscoKey;
-    using Address = SocketAddress;
-    using Transaction = stun::Transaction;
-    using Bytes = std::span<const std::uint8_t>;
-    inline constexpr std::array<std::uint8_t,6> magic{0x54,0x53,0xf0,0x9f,0x92,0xac};
-    inline constexpr std::size_t header = magic.size() + Key{}.size() + box::nonce_size;
-    inline constexpr std::uint8_t msg_ping = 0x01;
-    inline constexpr std::uint8_t msg_pong = 0x02;
-    inline constexpr std::uint8_t msg_call_me_maybe = 0x03;
-    inline constexpr std::uint8_t msg_version = 0x00;
-    inline constexpr std::size_t call_me_maybe_entry_size = 18;
-    inline constexpr std::size_t max_call_me_maybe_endpoints = 32;
-    inline constexpr std::size_t max_candidates = control_messages::max_endpoints;
-    inline constexpr std::size_t max_plaintext_size = 1024;
-    inline constexpr auto interval = std::chrono::seconds(1);
-    inline constexpr auto lifetime = std::chrono::seconds(3);
-    inline constexpr auto call_me_maybe_interval = std::chrono::seconds(5);
-
-    struct AllowAll {
-        constexpr auto operator()(Address const&) const noexcept -> bool { return true; }
-    };
-
-    struct NoRelay {
-        constexpr auto operator()(Key const&, Bytes) const noexcept -> bool { return false; }
-    };
-
-    [[nodiscard]] inline auto valid_endpoint(Address const& ep) noexcept -> bool {
-        std::size_t const width = ep.family == 4 ? 4u : ep.family == 6 ? 16u : 0u;
-        return width != 0 && ep.port != 0 &&
-               std::ranges::any_of(std::span(ep.address).first(width), [](auto b) { return b != 0; });
-    }
-
-    [[nodiscard]] inline auto normalize_endpoint(Address const& ep) noexcept -> Address {
-        Address out{ep.family, {}, ep.port};
-        if (ep.family == 4) std::copy_n(ep.address.begin(), 4, out.address.begin());
-        else if (ep.family == 6) out.address = ep.address;
-        return out;
-    }
-
-    [[nodiscard]] inline auto is_disco_frame(Bytes packet) noexcept -> bool {
-        return packet.size() >= header + box::tag_size + 2 &&
-               std::ranges::equal(packet.first(magic.size()), magic);
-    }
-
-    using AdvertisedEndpoints = std::array<std::uint8_t,2+max_call_me_maybe_endpoints*call_me_maybe_entry_size>;
-
-    [[nodiscard]] inline auto encode_call_me_maybe(AdvertisedEndpoints& out,std::span<Address const> local,
-                                                   std::optional<Address> mapped) -> Bytes {
-        inplace_vector<Address,max_call_me_maybe_endpoints> unique;
-        auto include=[&](Address const& ep) {
-            if (unique.size()==max_call_me_maybe_endpoints || !valid_endpoint(ep)) return;
-            auto normalized=normalize_endpoint(ep);
-            if (!std::ranges::contains(unique,normalized)) unique.push_back(normalized);
-        };
-        for (auto const& ep:local) include(ep);
-        if (mapped) include(*mapped);
-        out[0]=msg_call_me_maybe;
-        out[1]=msg_version;
-        auto* pos=out.data()+2;
-        for (auto const& ep:unique) {
-            if (!wire::disco_write_address(pos,call_me_maybe_entry_size,ep.family,ep.address.data(),ep.port)) return {};
-            pos+=call_me_maybe_entry_size;
-        }
-        return {out.data(),pos};
-    }
-
-    [[nodiscard]] inline auto decode_call_me_maybe(Bytes payload)
-        -> std::optional<inplace_vector<Address, max_call_me_maybe_endpoints>> {
-
-        if (payload.size()<2 || ::tailscale::wire::disco_read(payload.data(),payload.size(),nullptr)!=msg_call_me_maybe)
-            return std::nullopt;
-        auto const body = payload.subspan(2);
-        auto const count = body.size() / call_me_maybe_entry_size;
-        if (count > max_call_me_maybe_endpoints) return std::nullopt;
-        inplace_vector<Address, max_call_me_maybe_endpoints> out;
-        for (std::size_t i = 0; i < count; ++i) {
-            Address ep;
-            auto entry=body.data()+i*call_me_maybe_entry_size;
-            if (::tailscale::wire::disco_address(entry,call_me_maybe_entry_size,&ep.family,ep.address.data(),&ep.port) &&
-                std::ranges::find(out,ep)==out.end()) out.push_back(ep);
-        }
-        return out;
-    }
-
-    struct PendingPing {
-        Address target{};
-        Transaction transaction{};
-        Clock::time_point sent{};
-        bool active = false;
-    };
-
-    struct RelayPath {
-        peer_relay::Offer offer;
-        box::SharedKey server_key;
-        peer_relay::Bind bind;
-        Clock::time_point expires, next;
-        inplace_vector<Address,peer_relay::max_addresses> candidates;
-        std::optional<Address> source;
-        Transaction probe{};
-        bool pending=false;
-        bool ready=false;
-        bool notify=false;
-        std::optional<Key> allocator;
-    };
-    struct RelayAllocation {
-        Key server;
-        std::uint32_t generation;
-        Clock::time_point expires;
-    };
-
-    struct Peer {
-        Key node, key;
-        box::SharedKey secret;
-        inplace_vector<Address, max_candidates> candidates;
-        inplace_vector<Address, max_candidates> control_candidates;
-        std::optional<Address> verified;
-        std::array<PendingPing, max_candidates> pending_pings{};
-        std::size_t pending_cursor = 0;
-        Clock::time_point next{}, expires{}, next_call_me_maybe{};
-        std::optional<Clock::time_point> last_ping, last_cmm_rx;
-        std::size_t cursor = 0;
-        std::unique_ptr<RelayPath> relay;
-        std::optional<RelayAllocation> allocation;
-        Clock::time_point next_allocation{};
-    };
-
     class Paths {
         Keys const& keys_;
         std::optional<crypto::X25519Private> identity_;
@@ -204,12 +78,7 @@ export namespace tailscale::discovery {
             return true;
         }
 
-        auto reset_relay(Peer& peer) noexcept -> void {
-            if (!peer.relay) return;
-            relay_changed_|=peer.relay->ready;
-            peer.relay.reset();
-            --relay_count_;
-        }
+        auto reset_relay(Peer& peer) noexcept -> void;
 
         template<class Send>
         auto send_relay_disco(Send& send, Address address, std::uint32_t vni, bool control,
@@ -310,67 +179,14 @@ export namespace tailscale::discovery {
         }
 
         auto public_key() const noexcept -> std::optional<Key> { return local_; }
-        auto set_stun(Address server) noexcept -> void {
-            if (server==stun_server_) return;
-            stun_server_=server;
-            queries_.clear();
-            next_stun_={};
-        }
+        auto set_stun(Address server) noexcept -> void;
         auto mapped_endpoint() const noexcept -> std::optional<Address> { return mapped_; }
         auto changed() noexcept -> bool { return std::exchange(changed_, false); }
         auto relay_changed() noexcept -> bool { return std::exchange(relay_changed_,false); }
-        auto reset_relays() noexcept -> void {
-            for (auto& peer:peers_) {
-                reset_relay(peer);
-                peer.allocation.reset();
-                peer.next_allocation={};
-            }
-        }
-        auto clear() noexcept -> void {
-            peers_.clear(); changed_ = false;
-            relay_count_=0; relay_changed_=false;
-            relay_servers_.clear(); next_allocation_={};
-            queries_.clear(); mapped_.reset(); next_stun_ = mapping_expiry_ = {};
-        }
+        auto reset_relays() noexcept -> void;
+        auto clear() noexcept -> void;
 
-        auto install(map_session::State const& state) -> void {
-            if (!identity_) return;
-            std::vector<Peer> next;
-            relay_servers_.clear();
-            next.reserve(std::min(peers_.size(), state.peers().size()));
-            auto now = Wall::now();
-            auto const* self=state.self();
-            for (auto const& remote : state.peers()) {
-                if (!remote.discovery || !wireguard_routes::usable(remote, now) ||
-                    std::ranges::count(state.peers(), remote.discovery, [](auto const& x) noexcept -> auto const& { return x.discovery; }) != 1) continue;
-                Key node;
-                std::ranges::copy(remote.key.view(), node.begin());
-                inplace_vector<Address, max_candidates> addresses;
-                for (auto const& endpoint : remote.endpoints)
-                    addresses.push_back(normalize_endpoint({endpoint.family, endpoint.address, endpoint.port}));
-                auto same = std::ranges::find_if(peers_, [&](auto const& previous) {
-                    return previous.node == node && previous.key == *remote.discovery && previous.control_candidates == addresses;
-                });
-                if (same != peers_.end()) next.push_back(std::move(*same));
-                else {
-                    auto secret = box::SharedKey::derive(keys_, identity_->view(), *remote.discovery);
-                    if (!secret) continue;
-                    next.push_back(Peer{node, *remote.discovery, std::move(*secret), addresses, addresses});
-                }
-                if (self && remote.home_derp>0 && state.allows_relay_target(remote,*self))
-                    relay_servers_.push_back({node,static_cast<std::uint16_t>(remote.home_derp)});
-            }
-            peers_ = std::move(next);
-            relay_count_=std::ranges::count_if(peers_,[](auto const& peer){return bool(peer.relay);});
-            for (auto& peer:peers_) {
-                if (peer.allocation && !std::ranges::contains(relay_servers_,peer.allocation->server,&RelayServer::node))
-                    peer.allocation.reset();
-                if (peer.relay && peer.relay->allocator &&
-                    !std::ranges::contains(relay_servers_,*peer.relay->allocator,&RelayServer::node))
-                    reset_relay(peer);
-            }
-            changed_ = false;
-        }
+        auto install(map_session::State const& state) -> void;
 
         auto verified(Key const& node) const noexcept -> std::optional<Address> {
             auto peer = std::ranges::find(peers_, node, [](auto const& x) noexcept -> auto const& { return x.node; });
@@ -389,10 +205,7 @@ export namespace tailscale::discovery {
             return peer_relay::Target{*peer->relay->source,peer->relay->offer.vni};
         }
 
-        auto reject_relay(Key const& node) noexcept -> void {
-            auto peer=std::ranges::find(peers_,node,&Peer::node);
-            if (peer!=peers_.end()) reset_relay(*peer);
-        }
+        auto reject_relay(Key const& node) noexcept -> void;
 
         template<class Send, class Deliver>
         auto receive_peer_relay(Address source,Bytes packet,Clock::time_point now,Send transmit,Deliver deliver) -> bool {

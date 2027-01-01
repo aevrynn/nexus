@@ -199,7 +199,7 @@ mesh-endpoint = { implies = ["ip-port", "relay-runtime/mesh-outbound", "tls", "h
     "src/app/runtime/mesh/mesh_prepare.cppm", "src/app/runtime/mesh/mesh_endpoint.cpp",
     "src/app/runtime/mesh/mesh_state.cppm",
     "src/app/runtime/mesh/mesh_identity.cppm", "src/app/runtime/mesh/mesh_identity_posix.cpp",
-    "src/app/runtime/mesh/mesh_identity_windows.cpp", "src/app/runtime/mesh/mesh_outbound.cpp",
+    "src/app/runtime/mesh/mesh_identity_windows.cpp", "src/app/runtime/mesh/mesh_outbound.cpp", "src/app/runtime/mesh/mesh_dns.cpp",
     "!src/app/runtime/mesh/mesh_endpoint_disabled.cpp", "!src/app/runtime/mesh/mesh_outbound_disabled.cpp",
 ] }
 mesh-system-tun = { implies = ["mesh-endpoint", "endpoint-system-tun"], sources = [
@@ -389,6 +389,7 @@ sources = [
     "src/app/control_api/types.cppm", "src/app/control_api/openmetrics_disabled.cppm",
     "src/app/control_api/control_api_disabled.cppm",
     "src/app/runtime/dns/dns_endpoint_transports.cppm", "src/app/runtime/dns/dns_endpoint_transports.cpp",
+    "src/app/runtime/dns/dns_endpoint_metadata.cpp",
     "src/app/runtime/dns/vpn_dns_bridge.cppm", "src/app/runtime/dns/vpn_dns_bridge_disabled.cpp",
     "src/app/runtime/endpoints/ip_listener_detail.cppm", "src/app/runtime/endpoints/ip_listener_cli.cppm",
     "src/app/runtime/endpoints/ip_listener_cli_disabled.cpp",

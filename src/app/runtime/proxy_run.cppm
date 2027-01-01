@@ -55,8 +55,7 @@ export template<class UdpRuntime,class QuicRuntime,class MasqueRuntime,class Tun
 auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*ready)(void*) = nullptr, void* ctx = nullptr) -> int {
     cli::ensure_vpn_dns_bridge_registered();
     auto parsed_args = parse_run_args(argc, argv);
-    if (!parsed_args) return parsed_args.error();
-    if (parsed_args->help) return 0;
+    if (!parsed_args || parsed_args->help) return parsed_args ? 0 : parsed_args.error();
     auto const& run_args = *parsed_args;
     bool traffic_stats = run_args.traffic_stats, config_is_dir = run_args.config_is_dir;
     SignalGuard signal_guard;
@@ -280,18 +279,10 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
     // Service callbacks borrow host hooks and the owner executor. Drain
     // them before either disappears, including failed startup paths.
     cli::OptionalServicesRuntime services_runtime;
-    if (!control_socket.empty()) {
-        auto started=control.start(control_socket,control_read_uid);
-        if (!started) return log_failure(logs,logging::Domain::control,"control startup failed",started.error());
-    }
+    if (auto status = start_runtime_controls(control, control_socket, control_read_uid,
+            http_control, control_http_config, control_wake, shared_io.get(), logs); status) return status;
     {
-        // Borrow the retained generation when available. Service factories
-        // finish consuming their options before start returns.
         auto const& services_config = reload_config ? reload_config->services : startup_services->settings;
-        if (control_http_config) {
-            if (auto started=http_control.start(*control_http_config); !started) return log_failure(logs,logging::Domain::control,"http control startup failed",started.error());
-        }
-        control_wake.attach(shared_io.get(), control.listen_native_fd(), http_control.listen_native_fd());
         if (auto started=ntp_runtime.start(ntp_config,logs); !started) return log_failure(logs,logging::Domain::core,"ntp startup failed",started.error());
         if (auto started=services_runtime.start(services_config,logs,host.make_watchdog_hooks(acme_credential)); !started) return log_failure(logs,logging::Domain::core,"optional services startup failed",started.error());
     }
