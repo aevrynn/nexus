@@ -199,7 +199,6 @@ public enum WorkspaceNodeProtocol: String, Codable, Sendable, Equatable, Hashabl
             extra.wgMtu = 1420
             tls.enabled = false
         case .tailscale:
-            extra.tsControlUrl = "https://controlplane.tailscale.com"
             tls.enabled = false
         case .openvpnClient:
             extra.ovpnTransport = "udp"

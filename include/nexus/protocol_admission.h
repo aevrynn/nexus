@@ -10,7 +10,7 @@ extern "C" {
    a principal and reports a destination or a configured fallback. The host
    never exposes its route, TLS, socket or credential objects. */
 #define NX_ADMISSION_EXTENSION "nexus.admission"
-#define NX_ADMISSION_ABI 1u
+#define NX_ADMISSION_ABI 2u
 #define NX_CARRIER_TLS 0u
 #define NX_CARRIER_HTTP 1u
 #define NX_CARRIER_GRPC 2u
@@ -37,14 +37,13 @@ typedef struct nx_backend_view {
 
 typedef struct nx_admission_config {
     uint32_t version, size, carrier;
-    const nx_passwords_v1 *passwords;
-    const nx_text_view *names; /* passwords->count names in configuration order */
+    const nx_options_v1 *options; /* digest-only passwords in user order */
+    const nx_text_view *names; /* options->passwords->count entries */
     const nx_text_view *alpn;
     size_t alpn_count;
     const nx_backend_view *fallback, *overrides;
     size_t override_count;
     int (*equal)(const uint8_t *left, const uint8_t *right, size_t length);
-    nx_text_view options;
 } nx_admission_config;
 
 typedef struct nx_admission_result {
@@ -52,7 +51,7 @@ typedef struct nx_admission_result {
     nx_destination target;
 } nx_admission_result;
 
-typedef struct nx_admission_v1 {
+typedef struct nx_admission_v2 {
     uint32_t version, size;
     uint32_t words; /* 0..8192 zeroed scratch words per request */
     uint32_t max_header; /* 1..65536, may read ahead within the host buffer */
@@ -73,13 +72,13 @@ typedef struct nx_admission_v1 {
        Scratch may contain only values, no pointers or external resources. */
     int (*step)(const void *listener, uint64_t *scratch, const uint8_t *prefix, size_t capacity,
                 size_t received, int eof, nx_text_view alpn, nx_admission_result *result);
-} nx_admission_v1;
+} nx_admission_v2;
 
-NX_SDK_INLINE const nx_admission_v1 *nx_protocol_admission(const nx_protocol_v4 *api) {
-    return (const nx_admission_v1 *)nx_protocol_extension(api, NX_ADMISSION_EXTENSION, NX_ADMISSION_ABI);
+NX_SDK_INLINE const nx_admission_v2 *nx_protocol_admission(const nx_protocol_v4 *api) {
+    return (const nx_admission_v2 *)nx_protocol_extension(api, NX_ADMISSION_EXTENSION, NX_ADMISSION_ABI);
 }
 
-NX_SDK_INLINE int nx_admission_valid(const nx_admission_v1 *api) {
+NX_SDK_INLINE int nx_admission_valid(const nx_admission_v2 *api) {
     return api && api->version == NX_ADMISSION_ABI && api->size >= sizeof(*api) &&
            api->words <= 8192 && api->max_header && api->max_header <= 65536 &&
            api->prepare && api->destroy && api->preferences && api->step;

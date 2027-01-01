@@ -75,26 +75,6 @@ namespace desktop_ui_helpers {
         };
     }
 
-    auto follow_operation(DesktopCallbacksContext& ctx, desktop::HttpReply reply,
-                          OperationCallback done, std::uint64_t expected, int remaining,
-                          std::stop_token stop) -> void {
-        if (stop.stop_requested()) return;
-        auto op = desktop::parse_reload_json(reply.body, reply.status_code);
-        if (expected && reply.ok && expected != op.operation_id) return done({false, 409, "unexpected-operation"});
-        if (!reply.ok || op.state != "pending" || op.restart_required) return done(std::move(reply));
-        if (!op.operation_id || !remaining) return done({false, 408, "operation-unconfirmed"});
-        on_ui_thread(ctx.weak_ui, [&ctx, id = op.operation_id, done, remaining, stop](auto&) {
-            slint::Timer::single_shot(std::chrono::milliseconds(250), [weak = ctx.weak_ui, &ctx, id, done, remaining, stop] {
-                if (stop.stop_requested() || !weak.lock()) return;
-                if (!ctx.supervisor.running() || !ctx.worker.post([&ctx, id, done, remaining, stop] {
-                    if (stop.stop_requested()) return;
-                    auto result = ctx.http_ctrl.request("GET", std::format("/v1/operations/{}", id));
-                    follow_operation(ctx, std::move(result), done, id, remaining - 1, stop);
-                })) done({false, 409, "operation-interrupted"});
-            });
-        });
-    }
-
     auto bind_secondary_callbacks(DesktopCallbacksContext& ctx) -> void {
         auto push_group_models = [&ctx](std::vector<desktop::OutboundGroupSnapshot> snapshot, std::string active_tag, std::stop_token stop = {}) {
             on_ui_thread(ctx.weak_ui, [&ctx, snapshot = std::move(snapshot), active_tag = std::move(active_tag), stop](auto& s) mutable {
@@ -251,11 +231,11 @@ namespace desktop_ui_helpers {
             auto stop = ctx.probe_stop.get_token();
             bool posted = ctx.worker.post([&ctx, push_group_models, en, g = std::move(g), stop] {
                 if (stop.stop_requested()) return;
-                follow_operation(ctx, ctx.http_ctrl.probe_group(g), [&ctx, push_group_models, en, g, stop](auto rep) {
+                follow_operation(ctx.ws_ctx, ctx.http_ctrl.probe_group(g), [&ctx, push_group_models, en, g, stop](auto op) {
                     if (stop.stop_requested()) return;
                     std::string err;
-                    if (!rep.ok || desktop::parse_reload_json(rep.body, rep.status_code).state != "succeeded") {
-                        err = tr(en, "测速失败: ", "Probe failed: ") + sanitize_http_error(rep.status_code, rep.body, en);
+                    if (!op.ok) {
+                        err = tr(en, "测速失败: ", "Probe failed: ") + op.error;
                     } else if (auto reply = ctx.http_ctrl.groups(); reply.ok) {
                         push_group_models(desktop::parse_outbounds_json(reply.body), g, stop);
                     }
@@ -264,7 +244,7 @@ namespace desktop_ui_helpers {
                         s->set_groups_probing(false);
                         if (!err.empty()) push_toast(*s, err, "error");
                     });
-                }, 0, 120, stop);
+                }, stop);
             });
             if (!posted) ctx.ui.set_groups_probing(false);
         });

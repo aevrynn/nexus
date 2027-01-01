@@ -1,9 +1,11 @@
 #include "../include/nexus/protocol_control.h"
 import std;
 import config;
+import platform.os_fs;
 import relay.module_loader;
 import relay.plugin;
-import cli.tor_config;
+import relay.plugin_options;
+#include "support/stream_credentials.hpp"
 
 extern "C" auto nx_builtin_tor() -> nx_protocol_v4 const*;
 
@@ -17,13 +19,26 @@ namespace {
 
     using Handle = std::unique_ptr<void, void (*)(void*)>;
 
+    auto tor_spec(std::string_view fields = {}) -> config::PluginSpec {
+        config::PluginSpec spec{.library = "module:tor"};
+        if (!fields.empty()) spec.structured_options = config::PluginSpec::parse_options(fields).value();
+        return spec;
+    }
+
     auto socks(nx_protocol_v4 const* module) -> void {
         auto setup = nx_protocol_setup(module);
         require(nx_setup_role_valid(module, setup));
         require(setup->requirements == NX_SETUP_REMOTE_DOMAIN);
-        require(!setup->prepare(nullptr, "invalid", 7, nullptr));
-        Handle isolated{setup->prepare(nullptr, nullptr, 0, nullptr), module->release};
-        Handle shared{setup->prepare(nullptr, "shared", 6, nullptr), module->release};
+        config::TcpProxyOutbound server{.protocol = config::TcpProxyProtocol::plugin, .host = "127.0.0.1", .port = 9050};
+        auto prepare = [&](config::PluginSpec const& spec) {
+            relay::plugin::Options options;
+            require(options.assign(spec, &server));
+            return Handle{setup->prepare(nullptr, options.get()), module->release};
+        };
+        require(!prepare({.library = "module:tor", .options = "invalid"}));
+        require(!prepare({.library = "module:tor", .options = "shared"}));
+        auto isolated = prepare(tor_spec());
+        auto shared = prepare(tor_spec("isolate-streams #false"));
         require(isolated && shared);
 
         constexpr std::string_view onion = "duckduckgogg42xjoc72x3sjasowoarfbgcmvfimaftt6twagswzczad.onion";
@@ -90,31 +105,34 @@ namespace {
     }
 
     auto configuration() -> void {
-        config::TorServiceConfig cfg;
-        require(cli::tor::validate_config(cfg));
-        auto remote = cfg;
-        remote.socks_host = "192.0.2.10";
-        require(!cli::tor::outbound(remote) && !cli::tor::validate_config(remote));
-        remote.allow_remote_socks = true;
-        remote.isolate_streams = false;
-        auto out = cli::tor::outbound(remote);
-        require(out && out->plugin && out->plugin->library == "builtin:tor" &&
-                out->plugin->options == "shared" && !out->plugin->structured_options);
-        require(out->host == remote.socks_host && out->port == remote.socks_port && !out->udp);
+        config::TcpProxyOutbound server{.protocol = config::TcpProxyProtocol::plugin, .host = "localhost", .port = 9050};
+        auto outbound = [&](config::PluginSpec const& spec) {
+            return relay::plugin::load(spec, false, false, false, nullptr, nullptr, nullptr, &server);
+        };
+        require(outbound(tor_spec()));
+        server.host = "192.0.2.10";
+        auto denied = outbound(tor_spec());
+        require(!denied && denied.error().contains("allow-remote-socks"));
+        auto allowed = tor_spec("allow-remote-socks #true\nisolate-streams #false");
+        auto out = outbound(allowed);
+        require(out && (*out)->setup && (*out)->setup->requirements == NX_SETUP_REMOTE_DOMAIN);
+        require(!outbound(tor_spec("allow-remote-socks #true\nisolate-streams \"shared\"")));
+        require(!outbound(tor_spec("allow-remote-socks #true\nallow-remote-socks #false")));
 
-        for (auto value : {"f", "abc", "efgg", "0\n"}) {
-            cfg.cookie_hex = value;
-            require(!cli::tor::validate_config(cfg));
+        for (auto length : {1, 3, 31, 33}) {
+            stream_test::Credential cookie(std::string(length, 'c'));
+            auto wrong = tor_spec(std::format("control-cookie-file \"{}\"", cookie.path.generic_string()));
+            auto rejected = relay::plugin::load_service(wrong);
+            require(!rejected && rejected.error().contains("control-cookie-file"));
         }
-        cfg.cookie_hex.clear();
-        cfg.control_password = "bad\r\nSIGNAL SHUTDOWN";
-        require(!cli::tor::validate_config(cfg));
-        require(cli::tor::outbound(cfg));
+        stream_test::Credential injected("bad\r\nSIGNAL SHUTDOWN");
+        auto bad = tor_spec(std::format("control-password-file \"{}\"", injected.path.generic_string()));
+        require(!relay::plugin::load_service(bad));
+        require(outbound(allowed));
         for (auto option : {"control-port 0", "control-port 65536", "control-port \"9051\"",
-                            "unknown #true", "control-host \"a\"\ncontrol-host \"b\""}) {
-            config::PluginSpec spec{.library = "builtin:tor",
-                                    .structured_options = config::PluginSpec::parse_options(option).value()};
-            require(!relay::plugin::load_service(spec));
+                            "unknown #true", "control-host \"a\"\ncontrol-host \"b\"",
+                            "control-password \"inline\"", "cookie-hex \"deadbeef0102\""}) {
+            require(!relay::plugin::load_service(tor_spec(option)));
         }
     }
 
@@ -124,8 +142,8 @@ namespace {
         require(table->max_reply == 16384 &&
                 table->actions == (NX_CONTROL_QUERY_STATUS | NX_CONTROL_REFRESH_IDENTITY));
         require(module->service && module->service->start && module->service->stop);
-        auto execute = [&](config::TorServiceConfig const& cfg, std::string_view expected_login) {
-            auto profile = cli::tor::prepare_control(cfg);
+        auto execute = [&](config::PluginSpec const& spec, std::string_view expected_login) {
+            auto profile = relay::plugin::load_service(spec);
             require(profile);
             auto state = (*profile)->configuration;
             nx_control_stream stream{};
@@ -141,7 +159,7 @@ namespace {
                                std::string_view reply, int expected, bool eof = false) {
                 require(!open(action, key) && stream.session);
                 Handle session{stream.session, table->close};
-                require(stream.port == cfg.control_port && std::string_view(stream.host.data, stream.host.size) == cfg.control_host);
+                require(stream.port == 9051 && std::string_view(stream.host.data, stream.host.size) == "127.0.0.1");
                 nx_control_result result{};
                 auto step = [&](std::string_view prefix, bool final = false) {
                     return table->step(session.get(), {prefix.data(), prefix.size()}, final, &result);
@@ -185,16 +203,23 @@ namespace {
             require(module->service->start(state, nullptr, nullptr) == NX_READY);
             module->service->stop(state);
         };
-        execute({}, "AUTHENTICATE\r\n");
-        execute({.control_password = "a\"b\\c"}, "AUTHENTICATE \"a\\\"b\\\\c\"\r\n");
-        execute({.control_password = "ignored", .cookie_hex = "deadbeef0102"}, "AUTHENTICATE deadbeef0102\r\n");
+        execute(tor_spec(), "AUTHENTICATE\r\n");
+        stream_test::Credential password("a\"b\\c\r\n");
+        auto password_field = std::format("control-password-file \"{}\"", password.path.generic_string());
+        execute(tor_spec(password_field), "AUTHENTICATE \"a\\\"b\\\\c\"\r\n");
+        std::array<char, 32> raw{};
+        std::iota(raw.begin(), raw.end(), 0);
+        stream_test::Credential cookie(std::string_view{raw.data(), raw.size()});
+        auto cookie_field = std::format("control-cookie-file \"{}\"", cookie.path.generic_string());
+        execute(tor_spec(cookie_field), "AUTHENTICATE 000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f\r\n");
+        require(!relay::plugin::load_service(tor_spec(password_field + "\n" + cookie_field)));
     }
 }
 
 auto main() -> int {
     auto module = relay::module_descriptor("tor", NX_OUTBOUND | NX_SERVICE);
     require(module && *module == nx_builtin_tor());
-    auto alias = relay::plugin_descriptor("builtin:tor", {}, NX_SERVICE);
+    auto alias = relay::plugin_descriptor("module:tor", {}, NX_SERVICE);
     require(alias && *alias == *module);
     configuration();
     socks(*module);

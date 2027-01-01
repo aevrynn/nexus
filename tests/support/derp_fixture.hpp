@@ -80,7 +80,7 @@ namespace derp_fixture {
         static auto options(std::string_view settings) -> config::PluginSpec {
             auto parsed = config::PluginSpec::parse_options(std::format("derp-server {}\n", settings));
             require(parsed);
-            return {.library = "builtin:derp", .structured_options = std::move(*parsed)};
+            return {.library = "module:derp", .structured_options = std::move(*parsed)};
         }
 
         static auto known_peer(void* context, nx_option_text endpoint, std::uint8_t const* key, std::size_t n) -> int {

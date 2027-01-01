@@ -107,8 +107,9 @@ export namespace cli::run_detail {
     // Control snapshots use static configuration only. Reading metadata
     // neither loads a module nor consults its credential files.
     inline auto plugin_metadata(config::PluginSpec const& spec, ResolvedOutboundMeta& meta) -> void {
+        constexpr std::string_view module_prefix = "module:";
         meta.type = !spec.protocol.empty() ? spec.protocol :
-            spec.library.starts_with("builtin:") ? spec.library.substr(8) : "plugin";
+            spec.library.starts_with(module_prefix) ? spec.library.substr(module_prefix.size()) : "plugin";
         if (!spec.structured_options || meta.type != "snell") return;
         auto options = spec.structured_options.nodes();
         auto version = std::ranges::find_if(options, [](auto const& field) { return field.name == "version"; });
@@ -155,7 +156,6 @@ export namespace cli::run_detail {
                 return {.type = std::string(ep.type_name()), .kind = "endpoint",
                         .system = ep.is_system(), .interface_name = ep.l3().interface_name};
         }
-        if (cfg.services.tor && name == "tor") return {.type = "tor"};
         return {};
     }
 

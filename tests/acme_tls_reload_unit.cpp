@@ -303,7 +303,7 @@ namespace {
         auto options = config::PluginSpec::parse_options(std::format(
             R"(authentication {{ user "alice" uuid-file={:?}; }})", uuid_file.generic_string()));
         require(options.has_value(), options ? "" : options.error());
-        config::PluginSpec plugin{.library="builtin:vless", .structured_options=std::move(*options)};
+        config::PluginSpec plugin{.library="module:vless", .structured_options=std::move(*options)};
         config::StreamInbound settings{.certificate_provider="acme", .alpn={"h2", "http/1.1"}};
         auto prep = (*srv)->prepare_admission(plugin, settings, relay::TrafficProtocol::vless, relay::TrafficProtocol::xudp, nullptr);
         require(prep.has_value(), prep ? "" : prep.error());
@@ -345,7 +345,7 @@ namespace {
         require(srv.has_value(), "server reload");
         (*srv)->set_inbound_tls_runtime({(*reloader)->credential_erased(), {"http/1.1"}, ""});
         config::StreamInbound settings{.users={{"alice", pass_file.string()}}, .alpn={"http/1.1"}, .cert_hot_reload=true};
-        auto prep = (*srv)->prepare_admission({.library="builtin:anytls"}, settings,
+        auto prep = (*srv)->prepare_admission({.library="module:anytls"}, settings,
             relay::TrafficProtocol::anytls, relay::TrafficProtocol::anytls_uot, nullptr);
         require(prep.has_value(), prep ? "" : prep.error());
         auto port = (*srv)->start(0, relay::Inbound::admission, 1, false);

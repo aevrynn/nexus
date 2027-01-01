@@ -35,7 +35,7 @@
 
 ## Tailscale 与 Mesh 宿主
 
-[Tailscale 插件](../../../plugins/vpn/tailscale/plugin.cppm)声明对 [WireGuard 插件](../../../plugins/vpn/wireguard/plugin.cppm)的端点依赖，维护控制面快照、MagicDNS、直连探测、DERP 回退与出口选择。独立 DERP 服务端由 [`derp-server`](../../../plugins/service/derp/) 提供。
+[Tailscale 插件](../../../plugins/vpn/tailscale/plugin.cppm)声明对 [WireGuard 插件](../../../plugins/vpn/wireguard/plugin.cppm)的端点依赖，维护控制面快照、MagicDNS、直连探测、DERP 回退与出口选择。独立 [DERP 插件](../../../plugins/service/derp/)通过[具名服务](../../configuration/services.md#18-derp-与-stun-中继服务)提供中继和可选的 STUN 监听。
 
 `tailscale` 特性同时选择 WireGuard 和[用户态 Mesh 宿主](../../../src/app/runtime/mesh/)。Linux 发行包另选 `mesh-system-tun` 以启用[系统态设备](../endpoint-system-tun.md)。Android ARM64 使用用户态端点，VPN 模式沿用系统 `VpnService` 交付的 TUN。
 

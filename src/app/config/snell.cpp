@@ -18,7 +18,7 @@ namespace config {
             if (node.tag || node.properties.size() != 1) return kdl::error("invalid Snell instance");
             Node carrier{.name = node.name, .arguments = node.arguments};
             carrier.properties.push_back({"type", {std::string("plugin"), {}}});
-            carrier.children.push_back(Node{.name = "library", .arguments = {{std::string("builtin:snell"), {}}}});
+            carrier.children.push_back(Node{.name = "library", .arguments = {{std::string("module:snell"), {}}}});
             Node options{.name = "options"};
             for (auto& child : node.children) {
                 auto const& key = child.name;

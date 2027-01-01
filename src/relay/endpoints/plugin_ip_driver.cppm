@@ -29,6 +29,19 @@ namespace relay::endpoints::ip_detail {
             Clock::now().time_since_epoch()).count());
     }
 
+    // Shared identities can wake an idle worker from a lifecycle task or
+    // another thread. Stop callbacks and plugin notifications coalesce into
+    // one executor post. Other ports keep their ordinary local event.
+    struct IdentityWake : capy::BoundWake<io::io_context> {
+        struct Signal {
+            std::weak_ptr<IdentityWake> wake;
+            auto operator()() const noexcept -> void {
+                if (auto active = wake.lock()) (void)active->notify();
+            }
+        };
+        std::optional<std::stop_callback<Signal>> cancellation;
+    };
+
     // All callbacks on a worker use the same Io subobject as their public
     // context. Only the host recovers this type. The plugin owns worker.
     struct Host : Io, std::enable_shared_from_this<Host> {
@@ -38,7 +51,9 @@ namespace relay::endpoints::ip_detail {
         std::vector<net::UdpEndpoint> resolved_peers;
         RawL3Callbacks raw_l3;
         std::stop_source stop_source;
-        capy::async_event ready, wake, finished;
+        capy::async_event ready, local_wake, finished;
+        std::shared_ptr<IdentityWake> remote;
+        capy::async_event& wake;
         capy::async_event* raw_wake = nullptr;
         std::unique_ptr<IpDatagrams> datagrams;
         std::unique_ptr<Session> initial;
@@ -58,8 +73,14 @@ namespace relay::endpoints::ip_detail {
 
         Host(io::io_context& ctx, IpPortHandle cfg, TcpSocketOptions selected,
              TunnelFactory const* via, std::uint64_t epoch)
-            : Io(ctx, cfg->binding, std::move(selected), via, epoch), config(std::move(cfg)) {
+            : Io(ctx, cfg->binding, std::move(selected), via, epoch), config(std::move(cfg)),
+              remote(config->identity ? std::make_shared<IdentityWake>() : nullptr),
+              wake(remote ? remote->event() : local_wake) {
             mux.set_batch_sender(send_batch);
+            if (auto const& identity = config->identity) {
+                mux.set_port_range(L3PortPool::kBegin, L3PortPool::kEnd);
+                mux.set_port_pool(std::shared_ptr<L3PortPool>(identity, &identity->ports));
+            }
             failure_event = &wake;
         }
 
@@ -71,6 +92,7 @@ namespace relay::endpoints::ip_detail {
         auto notify() noexcept -> void { wake.set(); }
         auto fail() noexcept -> void {
             failure = true;
+            if (remote) config->identity->failure.request_stop();
             wake.set();
             ready.set();
         }
@@ -204,17 +226,28 @@ namespace relay::endpoints::ip_detail {
         auto make_callbacks(Time until) noexcept -> nx_ip_host_v1 {
             auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(until.time_since_epoch()).count();
             auto flags = (config->flags & ~NX_IP_DETOUR) | (lower ? NX_IP_DETOUR : 0u);
-            return Callbacks<Host>::bind({
+            auto table = Callbacks<Host>::bind({
                 .flags = flags, .context = static_cast<Io*>(this),
                 .deadline_ms = until == Time::max() ? UINT64_MAX : static_cast<std::uint64_t>(ms),
-                .io = &Io::api, .tls = binding.memory_tls.get(), .mtu = binding.mtu,
+                .io = remote ? nullptr : &Io::api, .tls = binding.memory_tls.get(), .mtu = binding.mtu,
                 .client_cert_sha256 = config->certificate ? config->certificate->data() : nullptr,
             });
+            if (remote) table.wake = [](void* ctx, std::uint64_t epoch) noexcept {
+                // Only read immutable fields off-executor. A stale post is
+                // confined to this generation's event, never its replacement.
+                auto& host = owner(ctx);
+                if (host.generation == epoch) (void)host.remote->notify();
+            };
+            return table;
         }
 
         auto stop(bool stale = false) noexcept -> void {
             quiesce(stale);
             if (std::exchange(stopped, true)) return;
+            if (remote) {
+                remote->close();
+                remote->cancellation.reset();
+            }
             stop_source.request_stop();
             dns.cancel();
             if (datagrams) datagrams->close();
@@ -236,12 +269,17 @@ namespace relay::endpoints::ip_detail {
                     stopped || Clock::now() >= until) co_return false;
                 auto physical = udp.resolved_peers();
                 observed.assign(physical.begin(), physical.end());
+            } else if (remote) {
+                auto token = config->identity->failure.get_token();
+                if (token.stop_requested()) co_return false;
+                remote->attach(context);
+                remote->cancellation.emplace(token, IdentityWake::Signal{remote});
             } else {
                 attach(std::move(initial));
             }
             initial.reset();
             callbacks = make_callbacks(until);
-            worker = port.create(config->object.get(), &callbacks, generation);
+            worker = port.create(config->configuration(), &callbacks, generation);
             if (!worker || failure || stopped) co_return false;
             if (port.udp) {
                 auto peers = datagrams->resolved();
@@ -262,12 +300,17 @@ namespace relay::endpoints::ip_detail {
                 unsigned spins = 0;
                 while (!stopped && !failure && !closing()) {
                     wake.clear();
+                    if (remote && config->identity->failure.stop_requested()) break;
                     auto now = now_ns();
                     auto wall = static_cast<std::uint64_t>(duration_cast<nanoseconds>(system_clock::now().time_since_epoch()).count());
                     std::uint64_t next = UINT64_MAX;
                     if (tun_retry_ns <= now) tun_retry_ns = 0;
                     driving = true;
-                    if (config->port.poll(worker, now, wall, &next) || failure || stopped) break;
+                    if (config->port.poll(worker, now, wall, &next)) {
+                        if (remote && !stopped) fail();
+                        break;
+                    }
+                    if (failure || stopped) break;
                     if (revision && !system()) {
                         // poll may synchronously deliver TCP acknowledgements.
                         // Their timestamps must never be later than this tick.
@@ -329,9 +372,11 @@ namespace relay::endpoints::ip_detail {
             if (revision) co_return true;
             if (!loop_active) {
                 if (parent.tunnel_factories) network_factories = *parent.tunnel_factories;
-                initial = std::make_unique<Session>(context);
-                inherit(*initial, parent);
-                initial->handshake_deadline = until;
+                if (!remote) {
+                    initial = std::make_unique<Session>(context);
+                    inherit(*initial, parent);
+                    initial->handshake_deadline = until;
+                }
                 loop_active = true;
                 try {
                     auto self = shared_from_this();

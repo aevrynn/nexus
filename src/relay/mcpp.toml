@@ -81,7 +81,7 @@ l3-mux = { sources = ["l3/l3_mux.cppm", "l3/l3_mux.cpp"] }
 l3-tunnel = { implies = ["l3-mux"], sources = ["l3/l3_tunnel.cppm"] }
 vpn-protection = { sources = ["endpoints/vpn_protection.cppm"] }
 plugin-ip = { implies = ["vpn-protection", "l3-tunnel", "net-core/datagram-driver", "lower-packet-stream"], sources = [
-    "endpoints/plugin_ip.cppm", "endpoints/plugin_ip.cpp", "endpoints/plugin_ip_io.cppm",
+    "endpoints/plugin_ip.cppm", "endpoints/plugin_ip.cpp", "endpoints/plugin_ip_io.cppm", "endpoints/plugin_ip_control.cppm",
     "endpoints/plugin_ip_channel.cppm", "endpoints/plugin_ip_network.cppm", "endpoints/plugin_ip_driver.cppm", "endpoints/vpn_dns_registry.cppm",
     "endpoints/ip_datagrams.cppm", "endpoints/ip_datagram_detour.cppm", "endpoints/ip_datagrams.cpp",
     "endpoints/raw_l3_runner.cppm"
@@ -144,7 +144,6 @@ ss2022-outbound = ["protocols/ss2022-client", "packet-filter"]
 ss2022 = ["ss2022-outbound", "protocols/ss2022", "keyed-listener"]
 sni-demux = { sources = ["listener/sni_demux.cppm", "listener/sni_demux.cpp"] }
 reverse-tunnel = { sources = ["listener/reverse_tunnel.cppm", "listener/reverse_tunnel.cpp"] }
-tor = ["protocols/tor"]
 
 [feature-deps.l3-mux]
 tun = { path = "../net/tun", default-features = false }

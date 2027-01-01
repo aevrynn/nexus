@@ -274,7 +274,7 @@ namespace {
         })json";
         // Reject untrusted raw_kdl with forbidden local paths
         constexpr std::pair<std::string_view, std::string_view> bad_raws[]{
-            {"libraries", R"(libraries { library "test" path="/tmp/test.so"; }
+            {"libraries", R"(libraries { - "test" path="/tmp/test.so"; }
 outbounds { direct; }
 routing { final "direct"; })"},
             {"plugin-in", R"(inbounds { plugin "inject" { library "/tmp/test.so"; }; }

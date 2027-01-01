@@ -49,7 +49,7 @@ routing { final "stls-out"; }
     auto const& outbound = stls_parsed->tcp_proxy_outbounds.front().config;
     auto const& keys = *relay::plugin::key_services();
     shadowtls::Configuration client(keys, nullptr, true);
-    if (!outbound.plugin || outbound.plugin->library != "builtin:shadowtls" ||
+    if (!outbound.plugin || outbound.plugin->library != "module:shadowtls" ||
         !shadow_settings(*outbound.plugin, client) || client.strict || outbound.tcp_options.tcp_fast_open != true ||
         !outbound.tls || outbound.tls->fingerprint != config::TlsFingerprint::chrome) return 1;
 
@@ -202,7 +202,7 @@ endpoints {
 routing { final "wg"; }
 )";
     auto wg_parsed = config::parse_kdl(wg_cfg);
-    if (!wg_parsed || wg_parsed->endpoints.size() != 1 || wg_parsed->endpoints.front().kind != config::EndpointKind::wireguard)
+    if (!wg_parsed || wg_parsed->endpoints.size() != 1 || wg_parsed->endpoints.front().kind() != config::EndpointKind::datagram_ip)
         return 8;
     auto const& wg_ep = std::get<config::WireGuardEndpoint>(wg_parsed->endpoints.front().config);
     if (wg_ep.port != 51820 || wg_ep.addresses != std::vector<std::string>{"10.9.0.2/32", "fd09::2/128"} ||

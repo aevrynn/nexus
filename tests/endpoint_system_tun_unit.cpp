@@ -251,13 +251,13 @@ namespace {
                     }}
                 }}
                 routing {{ final "direct"; }}
-            )kdl", alias ? R"(libraries { library "vpn-listener" builtin="openvpn"; })" : "",
+            )kdl", alias ? R"(libraries { - "vpn-listener" module="openvpn"; })" : "",
                 alias ? "vpn-listener" : "openvpn-server", alias ? R"(network="tcp")" : "",
                 alias ? "ip-listener" : "udp", kdl_path(srv_crt), kdl_path(srv_key), kdl_path(ca_crt),
                 alias ? "options {" + options + "}" : options));
             require(srv_cfg_res.has_value(), srv_cfg_res ? "" : srv_cfg_res.error());
             auto srv_ep = std::get<config::IpListenerEndpoint>(srv_cfg_res->endpoints[0].config);
-            require(srv_ep.stream == alias && srv_ep.application.library == "builtin:openvpn",
+            require(srv_ep.stream == alias && srv_ep.application.library == "module:openvpn",
                     "native UDP and aliased TCP select the same OpenVPN module");
             srv_ep.listen_port = 0;
             cli::IpListenerRuntime ovpn_srv;
@@ -304,14 +304,15 @@ namespace {
                     }}
                 }}
                 routing {{ final "ovpn-c"; }}
-            )kdl", alias ? R"(libraries { library "vpn-client" builtin="openvpn"; })" : "",
+            )kdl", alias ? R"(libraries { - "vpn-client" module="openvpn"; })" : "",
                 alias ? "vpn-client" : "openvpn-client",
                 alias ? "options {" + client_options + "}" : client_options,
                 alias ? "host-tls" : "tls", kdl_path(ca_crt),
                 alias ? "" : client_credentials, alias ? client_credentials : ""));
             require(cli_cfg.has_value(), cli_cfg ? "" : cli_cfg.error());
-            require(cli_cfg->endpoints.front().kind ==
-                    (alias ? config::EndpointKind::plugin : config::EndpointKind::openvpn_client),
+            auto const& client = cli_cfg->endpoints.front();
+            require(alias ? client.kind() == config::EndpointKind::plugin :
+                    client.kind() == config::EndpointKind::tls_ip && client.type_name() == "openvpn-client",
                     "TCP uses the generic plugin client binding");
 
             cli::EndpointSystemTunRuntime sys_rt;

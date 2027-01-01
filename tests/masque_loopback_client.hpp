@@ -14,7 +14,7 @@ namespace masque_loopback {
             authority, std::filesystem::path(bearer_file).generic_string(), ip ? "connect-ip" : "connect-udp"));
         if (!block) return std::unexpected(block.error());
         config::PluginSpec spec{
-            .library = "builtin:masque", .protocol = "masque", .structured_options = std::move(*block)
+            .library = "module:masque", .protocol = "masque", .structured_options = std::move(*block)
         };
         auto binding = h3::Binding::load(spec, h3::Role::outbound);
         if (!binding) return std::unexpected(binding.error());

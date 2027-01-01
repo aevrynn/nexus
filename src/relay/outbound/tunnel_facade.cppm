@@ -174,13 +174,11 @@ namespace relay {
         std::vector<TunnelFactory> factories_;
         std::vector<EndpointMonitor> monitors_;
         std::optional<std::size_t> max_bootstrap_index_;
-        std::optional<std::size_t> service_outbound_index_;
         std::uint64_t config_generation_ = 0;
         SharedOutbounds(std::vector<TunnelFactory> factories, std::optional<std::size_t> max_bootstrap_index,
-            std::optional<std::size_t> service_outbound_index,
             std::uint64_t config_generation, std::vector<EndpointMonitor> monitors) noexcept
             : factories_(std::move(factories)), monitors_(std::move(monitors)), max_bootstrap_index_(max_bootstrap_index),
-              service_outbound_index_(service_outbound_index), config_generation_(config_generation) {}
+              config_generation_(config_generation) {}
         [[nodiscard]] auto factories() const noexcept -> std::vector<TunnelFactory> const& { return factories_; }
     public:
         // Same lifetime as the factories. No process-global name registry
@@ -193,9 +191,6 @@ namespace relay {
         [[nodiscard]] auto size() const noexcept -> std::size_t { return factories_.size(); }
         [[nodiscard]] auto empty() const noexcept -> bool { return factories_.empty(); }
         [[nodiscard]] auto max_bootstrap_index() const noexcept -> std::optional<std::size_t> { return max_bootstrap_index_; }
-        [[nodiscard]] auto service_outbound_index() const noexcept -> std::optional<std::size_t> {
-            return service_outbound_index_;
-        }
     };
     export enum class PacketConnectResult { connected, retryable, failed, timeout };
     // A packet transport borrows its routing session and factory. Cancel and

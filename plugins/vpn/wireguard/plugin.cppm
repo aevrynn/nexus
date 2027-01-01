@@ -207,12 +207,13 @@ namespace wireguard::ip {
 NX_PLUGIN_ENTRY(wireguard) {
     static constexpr nx_extension extensions[]{
         {NX_IP_EXTENSION, &wireguard::ip::port},
-        {NX_WIREGUARD_EXTENSION, &wireguard::mesh::extension}
+        {NX_WIREGUARD_EXTENSION, &wireguard::mesh::extension},
+        {NX_WIREGUARD_BATCH_EXTENSION, &wireguard::mesh::batch_extension}
     };
     static constexpr nx_protocol_v4 descriptor{
         .version = NX_PROTOCOL_ABI,
         .size = sizeof(nx_protocol_v4),
-        .capabilities = NX_ENDPOINT | NX_KDL_OPTIONS,
+        .capabilities = NX_ENDPOINT,
         .release = wireguard::config::release,
         .extensions = extensions,
         .extension_count = std::size(extensions),

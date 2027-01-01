@@ -1,4 +1,4 @@
-// Top-level endpoints {} (WireGuard, Tailscale, dispatch) and certificate-providers {} parsing.
+// Native endpoint syntax, explicit plugin transports and mesh certificate providers.
 module config;
 import std;
 import config.kdl_common;
@@ -8,10 +8,9 @@ namespace config {
     using namespace config::kdl;
     auto parse_tcp_dial_option(g::KdlNode const&, TcpSocketOptions&) -> std::expected<bool, std::string>;
     auto parse_mesh_endpoint(Node&, MeshEndpoint&) -> std::expected<void, std::string>;
-    auto parse_openvpn_client_endpoint(Node&, OpenVpnClientEndpoint&) -> std::expected<void, std::string>;
+    auto parse_openvpn_client_endpoint(Node&, TlsIpEndpoint&) -> std::expected<void, std::string>;
     auto parse_ip_listener_endpoint(Node&, IpListenerEndpoint&) -> std::expected<void, std::string>;
-    auto parse_openconnect_endpoint(Node&, OpenConnectEndpoint&) -> std::expected<void, std::string>;
-    auto http3_datagram_transport(Node const&, std::string_view) -> bool;
+    auto parse_openconnect_endpoint(Node&, TlsIpEndpoint&) -> std::expected<void, std::string>;
     auto parse_http3_client_endpoint(Node&, Http3ClientEndpoint&) -> std::expected<void, std::string>;
     auto parse_http3_server_endpoint(Node&, Http3ServerEndpoint&) -> std::expected<void, std::string>;
 
@@ -212,22 +211,6 @@ namespace config {
         auto type = text_property(node, "type");
         if (!name || !valid_name(*name) || !type || node.properties.size() != 1)
             return error("endpoint requires a unique tag and type property");
-        auto kind = parse_endpoint_kind(*type);
-        if (!kind) return error("unsupported endpoint type: ", *type);
-        if (*kind == EndpointKind::plugin && std::ranges::any_of(node.children, [](Node const& field) {
-            if (field.name != "transport") return false;
-            auto value = scalar(field);
-            return value && *value == "mesh";
-        })) kind = EndpointKind::mesh;
-        if (*kind == EndpointKind::plugin && std::ranges::any_of(node.children, [](Node const& field) {
-            if (field.name != "transport") return false;
-            auto value = scalar(field);
-            return value && *value == "ip-listener";
-        })) kind = EndpointKind::ip_listener;
-        if (*kind == EndpointKind::plugin && http3_datagram_transport(node, *type)) {
-            kind = std::ranges::contains(node.children, "listen", &Node::name)
-                ? EndpointKind::masque_server : EndpointKind::masque_client;
-        }
         // Keep the variant in its final vector slot throughout parsing.
         auto append = [&]<class T>(std::expected<void, std::string> (*parse)(Node&, T&))
             -> std::expected<void, std::string> {
@@ -237,22 +220,29 @@ namespace config {
                 entries.pop_back();
                 return parsed;
             }
-            entry.kind = *kind;
             entry.name = *name;
             config.l3.tag = *name;
             return {};
         };
-        switch (*kind) {
-        case EndpointKind::plugin: return append(parse_plugin_endpoint);
-        case EndpointKind::wireguard: return append(parse_wireguard_endpoint);
-        case EndpointKind::mesh: return append(parse_mesh_endpoint);
-        case EndpointKind::openvpn_client: return append(parse_openvpn_client_endpoint);
-        case EndpointKind::ip_listener: return append(parse_ip_listener_endpoint);
-        case EndpointKind::openconnect: return append(parse_openconnect_endpoint);
-        case EndpointKind::masque_client: return append(parse_http3_client_endpoint);
-        case EndpointKind::masque_server: return append(parse_http3_server_endpoint);
+        if (*type == "plugin") {
+            auto transport = std::ranges::find(node.children, "transport", &Node::name);
+            if (transport == node.children.end()) return append(parse_plugin_endpoint);
+            auto value = scalar(*transport);
+            if (value && *value == "mesh") return append(parse_mesh_endpoint);
+            if (value && *value == "ip-listener") return append(parse_ip_listener_endpoint);
+            if (value && *value == "http3-datagram")
+                return std::ranges::contains(node.children, "listen", &Node::name)
+                    ? append(parse_http3_server_endpoint) : append(parse_http3_client_endpoint);
+            return append(parse_plugin_endpoint);
         }
-        return error("unsupported endpoint type");
+        if (*type == "wireguard") return append(parse_wireguard_endpoint);
+        if (*type == "tailscale") return append(parse_mesh_endpoint);
+        if (*type == "openvpn-client") return append(parse_openvpn_client_endpoint);
+        if (*type == "openvpn-server") return append(parse_ip_listener_endpoint);
+        if (*type == "openconnect") return append(parse_openconnect_endpoint);
+        if (*type == "masque-client") return append(parse_http3_client_endpoint);
+        if (*type == "masque-server") return append(parse_http3_server_endpoint);
+        return error("unsupported endpoint type: ", *type);
     }
 
     [[gnu::cold, clang::minsize]] auto parse_certificate_providers_node(Node const& block, std::vector<CertificateProviderConfig>& out)
@@ -260,21 +250,16 @@ namespace config {
         if (block.tag || !block.arguments.empty() || !block.properties.empty())
             return error("certificate-providers takes child nodes only");
         for (auto const& c : block.children) {
-            std::string tag, kind_str;
+            auto name = argument(c);
+            if (!name || !valid_name(*name)) return error("certificate-provider requires a tag");
+            auto const& tag = *name;
             if (c.name == "certificate-provider") {
-                auto n = argument(c);
                 auto t = text_property(c, "type");
-                if (!n || !valid_name(*n) || !t) return error("certificate-provider requires tag and type");
-                tag = *n; kind_str = *t;
-            } else if (c.name == "tailscale") {
-                auto n = argument(c);
-                if (!n || !valid_name(*n)) return error("tailscale certificate-provider requires tag");
-                tag = *n; kind_str = "tailscale";
-            } else {
+                if (!t) return error("certificate-provider requires a type");
+                if (*t != "mesh" && *t != "tailscale") return error("unsupported certificate-provider type: ", *t);
+            } else if (c.name != "mesh" && c.name != "tailscale") {
                 return error("unsupported certificate-provider entry: ", c.name);
             }
-            if (kind_str != "tailscale")
-                return error("unsupported certificate-provider type: ", kind_str);
             if (tag == "acme" || std::ranges::any_of(out, [&](auto const& p) { return p.name == tag; }))
                 return error("duplicate or reserved certificate-provider tag: ", tag);
             std::string ep_tag;
@@ -296,8 +281,8 @@ namespace config {
                     return error("unsupported certificate-provider field: ", ch.name);
                 }
             }
-            if (ep_tag.empty()) return error("tailscale certificate-provider requires endpoint");
-            out.push_back({std::move(tag), CertificateProviderKind::tailscale, std::move(ep_tag)});
+            if (ep_tag.empty()) return error("mesh certificate-provider requires endpoint");
+            out.push_back({tag, std::move(ep_tag)});
         }
         return {};
     }
@@ -305,11 +290,9 @@ namespace config {
     [[gnu::cold, clang::minsize]] auto validate_certificate_providers(Config const& config)
         -> std::expected<void, std::string> {
         for (auto const& cp : config.certificate_providers) {
-            if (cp.kind == CertificateProviderKind::tailscale) {
-                auto ep = std::ranges::find(config.endpoints, cp.endpoint_tag, &NamedEndpoint::name);
-                if (ep == config.endpoints.end() || ep->kind != EndpointKind::mesh || ep->is_exit_view())
-                    return kdl::error({"certificate-provider '", cp.name, "' requires a tailscale endpoint: ", cp.endpoint_tag});
-            }
+            auto ep = std::ranges::find(config.endpoints, cp.endpoint_tag, &NamedEndpoint::name);
+            if (ep == config.endpoints.end() || ep->kind() != EndpointKind::mesh || ep->is_exit_view())
+                return kdl::error({"certificate-provider '", cp.name, "' requires a primary mesh endpoint: ", cp.endpoint_tag});
         }
         auto check_cert_provider = [&](std::string_view provider) -> std::expected<void, std::string> {
             if (provider.empty()) return {};

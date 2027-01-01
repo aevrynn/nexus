@@ -186,7 +186,7 @@ export namespace trojan {
             if (host.secure_random(reinterpret_cast<Byte*>(&seed), sizeof(seed)))
                 return std::unexpected(ConfigError::users);
             listener->equal_ = settings.equal;
-            if (auto ok = listener->prepare_users(*settings.passwords); !ok) return std::unexpected(ok.error());
+            if (auto ok = listener->prepare_users(*settings.options->passwords); !ok) return std::unexpected(ok.error());
             if (auto ok = listener->prepare_alpn(settings); !ok) return std::unexpected(ok.error());
             return listener;
         }

@@ -6,17 +6,11 @@ import cli.dns_transports;
 import dns.corosio_query;
 import relay;
 import relay.plugin;
-#ifdef MCPP_FEATURE_TOR
-import cli.tor_config;
-#endif
 import rules;
 import rulefile;
 import state.core;
 import cli.mesh_outbound;
 import cli.vpn_dns_bridge;
-#ifdef MCPP_FEATURE_IP_PORT
-import cli.plugin_endpoint;
-#endif
 namespace cli {
     namespace {
         [[gnu::cold,gnu::noinline]] auto configuration_error(std::string_view prefix,std::string_view detail)
@@ -107,7 +101,7 @@ namespace cli {
             routing.servers.push_back(std::move(entry));
         }
         if (!dynamic_dns.servers.empty()) {
-            cli::ensure_vpn_dns_bridge_registered(); cli::ensure_tailscale_dns_metadata_hook();
+            cli::ensure_vpn_dns_bridge_registered(); cli::ensure_mesh_dns_metadata_hook();
             struct DynamicDnsPublisher {
                 config::DnsRouting dcfg; std::uint64_t config_generation = 0; std::mutex mu;
                 utility::atomic_shared_ptr<relay::ActiveDnsContextSnapshot const> snapshot{};
@@ -134,25 +128,36 @@ namespace cli {
         for (auto const& rule : cfg.rules) routing.rules.push_back(rule);
         return routing;
     }
-    auto configure_outbounds(relay::Server& server,config::Config const& config,std::span<DnsProtection const> protection,
-        std::uint64_t config_generation) -> std::expected<void,std::string> {
+    static auto configure_selected_outbounds(relay::Server& server, config::Config const& config,
+        std::span<DnsProtection const> protection, std::uint64_t config_generation,
+        std::span<std::uint8_t const> required) -> std::expected<void,std::string> {
         cli::ScopedVpnDnsBuildGeneration vpn_gen_scope(config_generation);
         if (auto base = configure_server_base(server, config, protection, config_generation); !base) return base;
         auto const proxies=config.proxy_count();
         server.reserve_outbounds(proxies+config.routable_endpoint_count());
         OutboundRegistration registration{server};
+        std::size_t next = 2;
+        auto select = [&] {
+            auto index = next++;
+            if (required.empty() || required[index]) return true;
+            server.skip_outbound();
+            return false;
+        };
         for (auto const& named : config.quic_app_outbounds) {
+            if (!select()) continue;
             auto prepared = server.add_quic_application(named.config);
             if (auto result = registration.finish(prepared, named.config.detour_index, "QUIC application: "); !result)
                 return std::unexpected(named.name + ": " + result.error());
         }
         for (auto const& named : config.masque_outbounds) {
+            if (!select()) continue;
             auto prepared = server.add_quic_tunnel(named.config);
             if (auto result = registration.finish(prepared, named.config.detour_index, "HTTP/3 tunnel: "); !result)
                 return std::unexpected(named.name + ": " + result.error());
         }
         relay::plugin::ConfigurationBatch batch;
         for (auto const& named:config.tcp_proxy_outbounds) {
+            if (!select()) continue;
             auto prepared=server.add_tcp_proxy(named.config, &batch);
             auto const& mux = named.config.multiplex;
             if (auto result = registration.finish(prepared, named.config.detour_index, "TCP proxy configuration: ",
@@ -161,45 +166,37 @@ namespace cli {
         }
         relay::plugin::EndpointProfiles profiles;
         cli::mesh_outbound::ExitLinks exits;
-        auto endpoint_index=proxies+2;
         for (auto const& ep : config.endpoints) {
             if (!ep.is_routable()) continue;
+            auto endpoint_index = next;
+            if (!select()) continue;
             if (auto target=ep.detour_index()) registration.detours.push_back({endpoint_index,*target});
-            ++endpoint_index;
-            switch (ep.kind) {
-            case config::EndpointKind::wireguard:
-            case config::EndpointKind::openvpn_client:
-            case config::EndpointKind::openconnect:
+            switch (ep.kind()) {
+            case config::EndpointKind::datagram_ip:
+            case config::EndpointKind::tls_ip:
             case config::EndpointKind::plugin: {
-                auto port = relay::prepare_ip_port(ep);
+                auto port = relay::prepare_ip_port(ep, false, &profiles);
                 if (!port) return configuration_error(ep.name + " endpoint: ", port.error());
-                if (*port) {
-                    auto plugin = std::get_if<config::PluginEndpoint>(&ep.config);
-                    auto carrier = plugin && plugin->spec.host ? plugin->spec.host->index : std::nullopt;
-                    if (auto r = registration.finish(server.add_ip_port(std::move(*port)), carrier, ep.name + " IP port: "); !r) return r;
-                    break;
-                }
-#ifdef MCPP_FEATURE_IP_PORT
-                auto const& p = std::get<config::PluginEndpoint>(ep.config);
-                if (auto r = plugin_endpoint::prepare(server, ep.name, profiles, p); !r) return configuration_error("plugin endpoint: ", r.error());
+                // Shared identities use host-stream from their lifecycle task scope.
+                auto plugin = std::get_if<config::PluginEndpoint>(&ep.config);
+                auto carrier = plugin && plugin->spec.host && !profiles.contains(ep.name)
+                    ? plugin->spec.host->index : std::nullopt;
+                if (auto r = registration.finish(server.add_ip_port(std::move(*port)), carrier, ep.name + " IP port: "); !r) return r;
                 break;
-#else
-                return std::unexpected("shared endpoint requires mesh support");
-#endif
             }
             case config::EndpointKind::mesh:
                 if (auto r = cli::mesh_outbound::prepare_one(server, std::get<config::MeshEndpoint>(ep.config), ep.name,
                         config.dns ? &*config.dns : nullptr, config_generation, &exits); !r)
                     return configuration_error("Mesh endpoint configuration: ",r.error());
                 break;
-            case config::EndpointKind::masque_client: {
+            case config::EndpointKind::http3_client: {
                 auto const& client = std::get<config::Http3ClientEndpoint>(ep.config);
                 if (auto r = server.add_quic_tunnel(client, &client.l3); !r)
                     return configuration_error("HTTP/3 client endpoint configuration: ", r.error());
                 break;
             }
             case config::EndpointKind::ip_listener:
-            case config::EndpointKind::masque_server:
+            case config::EndpointKind::http3_server:
                 break;
             }
         }
@@ -208,27 +205,61 @@ namespace cli {
         }
         return {};
     }
+    auto configure_outbounds(relay::Server& server,config::Config const& config,
+        std::span<DnsProtection const> protection, std::uint64_t config_generation) -> std::expected<void,std::string> {
+        return configure_selected_outbounds(server, config, protection, config_generation, {});
+    }
+
+    auto start_outbound_context(config::Config const& config, std::span<DnsProtection const> protection,
+        std::size_t selected_outbound)
+        -> std::expected<std::unique_ptr<relay::Server>, std::string> {
+        if (selected_outbound == 1 || selected_outbound >= config.tunnel_count() + 2)
+            return std::unexpected("invalid outbound index");
+        // Complex DNS and endpoint graphs keep their complete configuration.
+        // Plain resolver and proxy chains can use the resolved physical indices.
+        std::vector<std::uint8_t> required;
+        if (config.endpoints.empty() && !uses_proxy_dns(config.dns)) {
+            std::vector<std::array<std::optional<std::size_t>, 2>> dependencies(config.proxy_count() + 2);
+            std::size_t index = 2;
+            config.visit_outbound_lists([&](auto const& entries, std::string_view) {
+                for (auto const& entry : entries) {
+                    auto const& outbound = entry.config;
+                    config::PluginSpec const* spec;
+                    if constexpr (requires { outbound.application; }) spec = &outbound.application;
+                    else if constexpr (requires { outbound.plugin.has_value(); })
+                        spec = outbound.plugin ? &*outbound.plugin : nullptr;
+                    else spec = &outbound.plugin;
+                    dependencies[index++] = {outbound.detour_index, spec && spec->host ? spec->host->index : std::nullopt};
+                }
+                return true;
+            });
+            required.resize(dependencies.size());
+            std::vector<std::size_t> pending{selected_outbound};
+            while (!pending.empty()) {
+                auto slot = pending.back();
+                pending.pop_back();
+                if (slot >= required.size()) return std::unexpected("invalid outbound index");
+                if (std::exchange(required[slot], 1)) continue;
+                for (auto next : dependencies[slot]) if (next) pending.push_back(*next);
+            }
+        }
+        auto server = relay::Server::create();
+        if (!server) return std::unexpected("cannot initialize outbound context: " + server.error().message());
+        auto& route = **server;
+        if (auto configured = configure_selected_outbounds(route, config, protection, 0, required); !configured)
+            return std::unexpected(std::move(configured.error()));
+        if (!route.prepare_routing(1) || !route.activate_context())
+            return std::unexpected("cannot start outbound context");
+        return std::move(*server);
+    }
+
     auto build_shared_outbounds(config::Config const& config, std::span<DnsProtection const> protection,
         std::uint64_t config_generation) -> std::expected<relay::SharedOutboundsHandle, std::string> {
         auto builder = relay::Server::create_routing_only();
         if (!builder) return std::unexpected("cannot initialize shared outbound builder: " + builder.error().message());
         cli::mesh_outbound::ScopedDetourSlot mesh_slot;
         if (auto ok = configure_outbounds(**builder, config, protection, config_generation); !ok) return std::unexpected(std::move(ok.error()));
-        // Service-provided exits follow the configured route slots. Adding one
-        // cannot shadow a user tag or change the default route.
-        std::optional<std::size_t> service_outbound;
-        if (config.services.tor) {
-#ifdef MCPP_FEATURE_TOR
-            auto outbound = cli::tor::outbound(*config.services.tor);
-            if (!outbound) return std::unexpected(std::move(outbound.error()));
-            auto added = (*builder)->add_tcp_proxy(*outbound);
-            if (!added) return configuration_error("tor outbound registration failed: ", added.error());
-            service_outbound = *added;
-#else
-            return std::unexpected("Tor outbound requires the tor build feature");
-#endif
-        }
-        auto shared = (*builder)->share_outbounds(config_generation, service_outbound);
+        auto shared = (*builder)->share_outbounds(config_generation);
         if (!shared) return std::unexpected(std::move(shared.error()));
         mesh_slot.publish(*shared);
         return *shared;
@@ -296,7 +327,7 @@ namespace cli {
     auto system_endpoint_secrets_fingerprint(config::Config const& cfg, route_config::RuleFileInput* rule_input,
         std::optional<functional::function_ref<std::optional<std::string>(std::size_t)>> hosts_lookup) -> std::expected<std::string, std::string> {
         if (cfg.services.plugins.empty() && std::ranges::none_of(cfg.endpoints, [](auto const& ep) {
-                return ep.kind == config::EndpointKind::masque_server || ep.is_system();
+                return ep.kind() == config::EndpointKind::http3_server || ep.is_system();
             })) return std::string{};
         CredentialPaths paths;
         SecretHashes hosts_hashes;
@@ -364,7 +395,7 @@ namespace cli {
         }
         bool has_sys_client = false;
         for (auto const& ep : cfg.endpoints) {
-            if (ep.kind != config::EndpointKind::masque_server && !ep.is_system()) continue;
+            if (ep.kind() != config::EndpointKind::http3_server && !ep.is_system()) continue;
             if (ep.is_system()) has_sys_client = true;
             paths.endpoint(ep);
             masque_reload_detail::Dependencies deps(cfg, ep);

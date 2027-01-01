@@ -190,6 +190,10 @@ auto desktop::run_window(char** argv) -> int {
     desktop_ui_helpers::bind_tun_callbacks(ws_ctx, persist_prefs);
 
     ui->on_toggle_core([&] {
+        if (ws_ctx.applying_config && !supervisor.running()) {
+            desktop_ui_helpers::push_toast(*ui, tr(is_en_ui(*ui), "正在应用配置，请稍候", "Applying configuration. Try again shortly."), "warn");
+            return;
+        }
         ui->set_core_error_message(slint::SharedString(""));
         inspect_ctrl.reset_ws_fallback();
         bool const starting = !supervisor.running();
@@ -219,7 +223,7 @@ auto desktop::run_window(char** argv) -> int {
             return;
         }
         if (!supervisor.running()) { desktop_ui_helpers::push_toast(*ui, tr(en, "未连接", "Disconnected"), "warn"); return; }
-        if (lifecycle_busy.exchange(true, std::memory_order_acq_rel)) return;
+        if (ws_ctx.applying_config || lifecycle_busy.exchange(true, std::memory_order_acq_rel)) return;
         ui->set_core_error_message(slint::SharedString(""));
         inspect_ctrl.reset_ws_fallback();
         last_log_seq.store(0, std::memory_order_release);
@@ -270,21 +274,26 @@ auto desktop::run_window(char** argv) -> int {
     ui->on_reload_config([&] {
         bool en = is_en_ui(*ui);
         if (!supervisor.running()) { desktop_ui_helpers::push_toast(*ui, tr(en, "未连接", "Disconnected"), "warn"); return; }
-        worker.post([&, weak_ui, en] {
-            desktop_ui_helpers::follow_operation(cb_ctx, http_ctrl.reload(), [&, weak_ui, en](auto hr) {
-                auto res = desktop::parse_reload_json(hr.body, hr.status_code);
+        if (ws_ctx.applying_config || lifecycle_busy.load(std::memory_order_acquire)) {
+            desktop_ui_helpers::push_toast(*ui, tr(en, "正在应用配置，请稍候", "Applying configuration. Try again shortly."), "warn");
+            return;
+        }
+        ws_ctx.applying_config = true;
+        bool posted = worker.post([&, weak_ui, en] {
+            desktop_ui_helpers::follow_operation(ws_ctx, http_ctrl.reload(), [&, weak_ui, en](auto res) {
                 auto reasons = desktop_ui_helpers::format_restart_reasons(res.restart_reasons);
                 std::string msg = res.restart_required
                     ? (reasons.empty() ? tr(en, "需重启生效", "Restart required") : (tr(en, "需重启生效: ", "Restart required: ") + reasons))
                     : res.ok ? tr(en, "已重载", "Reloaded")
-                    : (tr(en, "重载失败: ", "Reload failed: ")
-                       + (res.error.empty() ? desktop_ui_helpers::sanitize_http_error(hr.status_code, hr.body, en) : res.error));
-                on_ui_thread(weak_ui, [res = std::move(res), msg = std::move(msg)](auto& s) {
+                    : tr(en, "重载失败: ", "Reload failed: ") + res.error;
+                on_ui_thread(weak_ui, [&ws_ctx, res = std::move(res), msg = std::move(msg)](auto& s) {
                     desktop_ui_helpers::apply_reload_status_to_ui(*s, res);
                     desktop_ui_helpers::push_toast(*s, msg, res.restart_required ? "warn" : res.ok ? "success" : "error");
+                    desktop_ui_helpers::finish_config_apply(ws_ctx);
                 });
             });
         });
+        if (!posted) desktop_ui_helpers::finish_config_apply(ws_ctx);
     });
 
     desktop_ui_helpers::bind_secondary_callbacks(cb_ctx);

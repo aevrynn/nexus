@@ -56,7 +56,7 @@ export namespace cli::run_detail {
 
     inline auto make_listener(std::unique_ptr<relay::Server> server, config::InboundConfig const& entry) -> Listener {
         Listener listener{std::move(server), entry.port, convert_inbound(entry.type), entry.listen_ipv6};
-        if (entry.keyed && entry.plugin && entry.plugin->library == "builtin:shadowsocks")
+        if (entry.keyed && entry.plugin && entry.plugin->library == "module:shadowsocks")
             listener.plugin_label = "SS-2022";
         listener.host = entry.listen_host;
         listener.address = entry.listen_address;
@@ -89,8 +89,7 @@ export namespace cli::run_detail {
 
     inline auto reloadable_tcp(config::Config const& config) -> bool {
         if (std::ranges::any_of(config.endpoints, [](auto const& ep) {
-                return ep.is_system() &&
-                    (ep.kind == config::EndpointKind::ip_listener || ep.kind == config::EndpointKind::masque_server);
+                return ep.is_system() && ep.is_listener();
             })) return false;
         return std::ranges::none_of(config.inbounds, [](auto const& entry) {
             return !entry.unix_path.empty() || (entry.fixed_tcp && !entry.fixed_tcp->unix_path.empty()) || entry.fixed_udp || entry.quic_app || entry.masque || entry.tun ||
@@ -225,7 +224,7 @@ export namespace cli::run_detail {
             listener_resources = std::make_shared<relay::plugin::ListenerResources>();
         if (entry.plugin && !entry.admission && !entry.keyed) {
             using Traffic = relay::TrafficProtocol;
-            auto [tcp, udp] = entry.plugin->library == "builtin:snell"
+            auto [tcp, udp] = entry.plugin->library == "module:snell"
                 ? std::pair{Traffic::snell, Traffic::snell_udp} : std::pair{Traffic::plugin, Traffic::plugin_udp};
             if (auto ok = server.set_plugin(*entry.plugin, listener_resources.get(), tcp, udp); !ok)
                 return std::unexpected(entry.name + " inbound: " + ok.error());
@@ -245,7 +244,7 @@ export namespace cli::run_detail {
         if (entry.keyed) {
             if (!entry.plugin) return std::unexpected(entry.name + " missing listener descriptor");
             using Traffic = relay::TrafficProtocol;
-            auto bundled = entry.plugin->library == "builtin:shadowsocks";
+            auto bundled = entry.plugin->library == "module:shadowsocks";
             auto prepared = server.prepare_keyed_inbound(*entry.plugin, *entry.keyed,
                 bundled ? Traffic::shadowsocks : Traffic::plugin,
                 bundled ? Traffic::shadowsocks_uot : Traffic::plugin_udp);
@@ -289,9 +288,9 @@ export namespace cli::run_detail {
             // Traffic labels are presentation metadata. The module and role
             // determine the factory for bundled and explicit declarations.
             using Traffic = relay::TrafficProtocol;
-            auto labels = library == "builtin:anytls" ? std::pair{Traffic::anytls, Traffic::anytls_uot}
-                        : library == "builtin:trojan" ? std::pair{Traffic::trojan, Traffic::trojan_udp}
-                        : library == "builtin:vless" ? std::pair{cfg.grpc ? Traffic::grpc_vless : Traffic::vless, Traffic::xudp}
+            auto labels = library == "module:anytls" ? std::pair{Traffic::anytls, Traffic::anytls_uot}
+                        : library == "module:trojan" ? std::pair{Traffic::trojan, Traffic::trojan_udp}
+                        : library == "module:vless" ? std::pair{cfg.grpc ? Traffic::grpc_vless : Traffic::vless, Traffic::xudp}
                                                 : std::pair{Traffic::plugin, Traffic::plugin_udp};
             auto prepared = server.prepare_admission(*entry.plugin, cfg,
                                                       labels.first, labels.second, listener_resources.get());

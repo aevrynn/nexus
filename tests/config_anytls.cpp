@@ -34,12 +34,12 @@ auto main() -> int {
         defaults->inbounds.size() != 1 || defaults->tcp_proxy_outbounds.size() != 1) return 1;
     auto const& in = defaults->inbounds.front();
     if (in.type != config::Inbound::admission || !in.admission || !in.listen_ipv6 || !in.plugin ||
-        in.plugin->library != "builtin:anytls" || in.admission->users.size() != 1 ||
+        in.plugin->library != "module:anytls" || in.admission->users.size() != 1 ||
         in.admission->users.front().name != "alice" ||
         in.admission->users.front().password_file != "/tmp/password") return 2;
     auto const& out = defaults->tcp_proxy_outbounds.front().config;
     if (out.protocol != config::TcpProxyProtocol::plugin || !out.udp || !out.tls || !out.plugin ||
-        out.plugin->library != "builtin:anytls" || !out.plugin->host || !out.plugin->options.empty() ||
+        out.plugin->library != "module:anytls" || !out.plugin->host || !out.plugin->options.empty() ||
         out.plugin->structured_options ||
         out.plugin->host->password_file != "/tmp/password" || out.tls->server_name != "remote.test") return 3;
     for (auto flag : {"#true", "#false"}) {
@@ -103,7 +103,7 @@ tls {{ server-name "remote.test"; ca-file "/tmp/ca"; verify #true; {} }}
         return 16;
 
     auto alias = config::parse_kdl(R"(
-libraries { library "custom" builtin="anytls"; }
+libraries { - "custom" module="anytls"; }
 inbounds {
     custom "in" {
         listen host="::1" port=8443

@@ -202,6 +202,18 @@ Linux x86_64 glibc Release 沿用上表的构建参数。数值单位为字节�
 - epoll 和 io_uring 均确认 18 个插件按需加载。SSMAPI 检查覆盖缺库、显式挂载、Bearer、CORS、目录操作和缓存恢复。网络专项覆盖轮换保留配额、流量清零及旧缓存拒绝。[发布验收](https://github.com/aevrynn/nexus/actions/runs/53096377268/job/164422491905) · [网络专项](https://github.com/aevrynn/nexus/actions/runs/53096377268/job/164419332009)
 - 自动 CI 共 16 项通过，包括 Windows、Android ARM64 和 Linux。Apple 工作流跳过。Android 还需在真机上验证 VPN 授权、Tailscale 登录和切网。[跨平台 CI](https://github.com/aevrynn/nexus/actions/runs/53096377268)
 
+### Android ARM64 文件大小
+
+从 `4a6652a5` 的 `app-debug.apk` 读取 `lib/arm64-v8a/` 下未压缩的 ELF 字节数。该作业将 Release 配置的 Bionic 内核与插件装入调试 APK。上文保留 14 库时期的历史基线。[Android CI 与 APK 产物](https://github.com/aevrynn/nexus/actions/runs/53096377268/job/164419331993)
+
+| 文件 | 字节 |
+| --- | ---: |
+| `libnxd.so` | 8,665,072 |
+| `libnxd-tailscale.so` | 348,488 |
+| `libnxd-ssh.so` | 98,608 |
+| 全套插件（15 个） | 1,913,056 |
+| 内核与全套插件 | 10,578,128 |
+
 ## 设计优化与维护计划
 
 | 范围 | 已落实 | 后续核对 |
@@ -209,5 +221,53 @@ Linux x86_64 glibc Release 沿用上表的构建参数。数值单位为字节�
 | 统计与连接阶段 | [复用子流](../../src/relay/mux/mux_inbound.cppm)继承入口标签。[公共拨号](../../src/net/tls/io/connector.cppm)在解析、套接字、握手、协议和数据报操作处更新阶段 | SMUX、H2Mux 的身份、配额和统计一致。单次超时不取消其他查询。日志、控制面和指标中的超时阶段一致 |
 | 角色准备与生命周期 | [配置预检](../../src/app/runtime/validate_config.cppm)与实际装配共用 [QUIC](../../src/relay/quic/quic_application_profile.cppm) 和 [HTTP/3](../../src/relay/http3_datagrams/binding.cppm) 的角色绑定。候选持有自己的配置和监听资源 | 预检不监听、不拨号。中途失败要释放完整候选并保留旧代连接。保持按监听器隔离认证和重放状态，覆盖凭据原路径替换、删除和恢复 |
 | 目录、清单与边界 | [源码清单](../../plugins/plugins.list)、[平台文件](../../packaging/protocol-modules.list)、[静态注册](../../src/protocols/module_adapters.inc)和[运行目录](../../src/app/runtime/protocol_catalog.inc)由同一声明生成 | 新插件要能独立使用 SDK。检查短表、错误角色、同库多协议、依赖环、平台特性裁剪与直连零映射。新增公共能力前核对现有角色表、消费者、所有权与取消时机 |
-| 体积与性能 | 已记录[共享签名服务前后](#linux-ci-文件大小)的主程序、SSH 与整套库大小。传输复用以相同所有权和错误恢复语义为前提 | 保留热路径的同步完成和批量发送。继续跟踪 `nxc` 独立安装时的订阅、ACME、工作区和具名出站依赖。工具链或功能集变化时重建可比基线 |
+| 体积与性能 | 已记录[共享签名服务前后](#linux-ci-文件大小)的主程序、SSH 与整套库大小。传输复用以相同所有权和错误恢复语义为前提 | 保留热路径的同步完成和批量发送。合并 Linux 命令入口后分别跟踪程序与安装总大小。工具链或功能集变化时重建可比基线 |
 | 上游与平台 | 本轮[源码对照](upstream-parity-watch.md)记录了版本、迁移说明和互通边界 | 新一轮先固定 sing-box `testing` 分支头和对端摘要，再检查配置变更、弃用项和真实互通。单独跟踪 Windows 原生加载、Apple 扩展和 Android 真机生命周期 |
+
+### C ABI 与发行入口收尾
+
+#### 配置收敛与旧入口迁移
+
+- **配置工厂。** 会话握手、准入和密钥工厂使用各自的 v2 表。通用角色经 `nexus.configure` 接收 `nx_options_v1`。原文本工厂和 `NX_KDL_OPTIONS` 已移除，保留 Mesh 指纹所需的序列化。根表保留 v4 布局，旧配置槽位要求为空。[结构化工厂](../../include/nexus/protocol_plugin.h) · [选项 ABI](../../include/nexus/protocol_options.h)
+- **协议配置。** Tor 的出站和控制服务、DERP 的监听服务通过现有库别名选择，移除宿主专用投影。端点角色由配置类型派生，OpenVPN 与 OpenConnect 共用 TLS IP 配置并按应用隔离 DNS 租约。Mesh DNS 和证书引用采用通用角色，Tailscale 插件提供默认控制地址。[Tor 与 DERP 配置](../configuration/services.md) · [端点类型](../../src/app/config/endpoint_types.cppm)
+- **库声明。** `libraries` 内用 `-` 声明别名，`module` 按 ID 查找随包库或静态注册描述符，`path` 继续接收绝对路径。SDK 编辑器按同一语法生成配置。[库声明](../reference/protocol-plugins.md#使用) · [SDK 编辑器](../../tools/plugin-sdk/README.md)
+- **共享身份端点。** 旧 `nx_endpoint_v2` 和独立宿主适配器移除。数据面统一使用 `nx_ip_port_v1`，可选的 `nx_endpoint_control_v1` 支持控制快照、命令和逻辑出口。普通 IP 端点构建解除对 Mesh 驱动的依赖。[端点控制 ABI](../../include/nexus/protocol_endpoint.h) · [IP 宿主](../../src/relay/endpoints/plugin_ip.cppm)
+
+#### 有明确消费者的扩展
+
+- **SSH 整包密码操作。** OpenSSH ChaCha20-Poly1305 通过可选的 `seal_packet` 和 `open_prefix` 操作就地处理完整包，发送和接收各调用宿主一次。刷新密钥、分片和多路复用留在插件。AES-GCM 继续使用已有 AEAD。通用裸 ChaCha20 回调已无调用方，保留原槽位的布局。[SSH 密码 ABI](../../include/nexus/protocol_keyed.h) · [插件包处理](../../plugins/proxy/ssh/plugin_cipher.cppm)
+- **Mesh 外层直连 UDP。** 使用可选的批量表经 Mesh 宿主和 WireGuard 依赖协商。就绪即处理，批量发送只提交成功前缀。DERP 沿用原有中继路径。单包和不可批处理的套接字继续使用标量回调。[批量 ABI](../../include/nexus/protocol_udp_batch.h) · [WireGuard 依赖](../../include/nexus/protocol_wireguard.h) · [Mesh 宿主](../../src/app/runtime/mesh/mesh_device.cppm)
+- **按实际消费者扩展。** 控制面只读运行快照、具名用户目录及额外签名方案等出现对应消费者后再协商版本、表长和授权。Snell 继续持有自己的 Argon2 依赖。[控制面 ABI](../../include/nexus/protocol_control_http.h) · [签名 ABI](../../include/nexus/protocol_keyed.h)
+
+#### 热路径与产物体积
+
+- **共享发布与编码。** TCP 和 UDP 监听器共享宿主目录凭据视图。仅调整配额时复用插件认证索引，UDP 仍重新检查准入。缓存把 Base64 直接写入已预留的擦除缓冲。DERP 和 OpenConnect 共用定长十六进制解码，DERP 同时复用 Base64。[用户目录](../../src/relay/listener/listener_users.cppm) · [缓存](../../src/app/control_api/listener_user_cache.cpp) · [SDK 字节工具](../../include/nexus/bytes.cppm)
+- **裁剪链接依赖。** 分别记录 `nxd` 本体、`.text`、模块和安装总大小。只有在能力可选且实际解除链接引用时才拆分宿主密钥服务。[密钥服务表](../../src/protocols/plugin_keys.cppm)
+
+#### 合并 `nxd` 命令入口
+
+Linux 发行版使用现有组合入口，交付一个 `nxd` 和一套协议插件。默认保留原有管理和诊断命令，包括规则、订阅、工作区、配置转换、系统代理、服务管理、Dashboard、状态维护、密钥生成与证书续期。在线运维通过现有控制接口，配置检查由 `nxd check` 执行。ACME 和订阅监视各自按配置运行，`nxd run` 只初始化本次转发所需的能力。[命令入口](../../src/app/cli/main.cpp) · [管理命令](../../src/app/cli/management.cpp) · [运行职责](../decisions/0009-forwarding-core.md#最小运行条件)
+
+桌面端启动前用所选的 `nxd` 完成完整配置校验。在线重载复用控制接口，等待操作返回应用结果后更新界面。配置编辑、工作区同步和离线导入继续共享 C++ 配置库。Android 和嵌入式侧按自身平台特性构建。[桌面校验](../../desktop/src/core_supervisor.cpp) · [控制操作](../../desktop/src/gui/control_operation.cpp) · [配置边界](../architecture/config-boundary.md)
+
+- Linux 构建、安装包和补全统一到 `nxd`，模块加载只查找服务目录与随包目录。证书续期由 `nxd-acme.service` 调用 `nxd acme watch`。旧单元及自定义覆盖按升级说明迁移。[构建配置](../../mcpp/linux-glibc/mcpp.toml) · [升级说明](../../packaging/README.md#从旧命令和服务名迁移)
+- 插件 HTTP 回包先完成头部，再填入正文，避免插入 CORS 头时移动正文。[HTTP 回包](../../src/app/control_api/http_format.cppm)
+- 具名 HTTP 客户端和 `tools fetch` 共用出站上下文装配。普通出站链按已选成员及底层依赖准备插件，复杂 DNS 和端点图沿用完整装配。用同一发行配置比较 `nxd` 本体、`.text` 与安装总大小，以可比产物评估净变化。[出站装配](../../src/app/runtime/outbounds/outbound_config.cpp) · [既有 Linux 基线](#linux-ci-文件大小)
+
+#### 合并后的本地构建记录
+
+Linux x86_64 使用 Clang 23.1.6、glibc 2.44、`-O3`、Full LTO，编入 io_uring 和 epoll。文件大小按去符号后的 ELF 计，不含 GUI 和安装元数据。对照列来自 `4a6652a5` 的 CI，使用的 glibc 不同，差值表示两组实际产物的大小变化。
+
+| Linux 文件 | `4a6652a5` CI | 当前本地 | 变化（字节） |
+| --- | ---: | ---: | ---: |
+| `nxd` | 17,620,536 | 20,280,912 | +2,660,376 |
+| `nxc` | 14,534,184 | — | −14,534,184 |
+| 18 个插件 | 5,211,136 | 5,221,056 | +9,920 |
+| 程序及一套插件 | 37,365,856 | 25,501,968 | −11,863,888 |
+
+当前 Linux `nxd` 的 `.text` 为 17,102,229 字节，SSH 插件为 260,248 字节。Android ARM64 的 `nxd` 为 8,666,288 字节，15 个插件合计 1,917,744 字节。
+
+- Linux epoll 和 io_uring 通过 18 个插件的装载、角色和通信测试。io_uring 首轮在 Mesh 凭据轮换用例的进程启动阶段超时，随后连续五次独立运行和全套重试通过。新库声明通过外部路径、包内模块、静态注册和 SDK 编辑器生成的配置检查。管理命令、Debian 和 tar 包验收通过。[插件验收](../../tests/protocol_plugin_e2e.py) · [管理命令](../../tests/runtime_entry.py)
+- 本轮重新确认 sing-box `testing` 为 `6ce13cc0689d78a035b90d350103a7a5ac3f592c`，Xray `main` 为 `b1ed35bdafa1625a8764fe8df95009fc66df0841`，复用与记录一致的构建。新版内核通过两套上游回环用例，也通过 OpenSSH 的 ChaCha20-Poly1305、AES-GCM、并发、半关闭和断线重连。[上游版本和摘要](upstream-parity-watch.md#2026-12-31-插件订阅和切网) · [OpenSSH](../../tests/ssh_outbound_e2e.py)
+- Linux 桌面 Release 构建成功，16 项现有桌面测试通过，包含连接实际 `nxd` 的集成用例。[桌面集成](../../desktop/README.md)
+- Android ARM64 完成内核和 15 个插件的交叉构建。145 项 JVM 测试通过，调试 APK 内的内核、插件、摘要和对齐检查通过。在 QEMU 用户模式下，两个 Bionic Tailscale 端点分别通过原生配置和 `module` 加载，连到 Linux DERP，验证注册、网络映射、MagicDNS 和 UDP 双向收发。Android VPN 授权、真实账号登录和切网仍需真机验证。[APK 检查](../../tests/android_protocol_modules.py) · [Mesh 回环](../../tests/sdk_mesh.py)

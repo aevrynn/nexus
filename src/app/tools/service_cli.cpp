@@ -23,12 +23,7 @@ namespace {
     auto default_binary_path() -> std::string {
         std::error_code ec;
         auto self = std::filesystem::read_symlink("/proc/self/exe", ec);
-        if (!ec && !self.empty()) {
-#ifdef NEXUS_SPLIT_TOOLS
-            self.replace_filename(cli::runtime_binary);
-#endif
-            return self.string();
-        }
+        if (!ec && !self.empty()) return self.string();
         return "/usr/bin/nxd";
     }
 }

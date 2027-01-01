@@ -47,12 +47,13 @@ namespace snell {
                 return {message.data(), message.size()};
             }
         };
-        constexpr nx_keyed_v1 keyed{
+        constexpr nx_keyed_v2 keyed{
             .version = NX_KEYED_ABI,
-            .size = sizeof(nx_keyed_v1),
+            .size = sizeof(nx_keyed_v2),
             .modes = NX_PACKET_STREAM,
             .configure = [](nx_key_services_v1 const* services, std::uint32_t role, std::uint32_t mode,
-                            nx_options_v1 const* options, void* listeners) noexcept -> void* {
+                            nx_options_v1 const* options, void* listeners, nx_key_view const*, std::size_t count) noexcept -> void* {
+                if (count) return nullptr;
                 try { return configure(services, role, mode, options, listeners); }
                 catch (...) { return nullptr; }
             }
@@ -64,7 +65,7 @@ namespace snell {
         constexpr nx_protocol_v4 api{
             .version = NX_PROTOCOL_ABI,
             .size = sizeof(nx_protocol_v4),
-            .capabilities = NX_INBOUND | NX_OUTBOUND | NX_DATAGRAMS | NX_LOCAL_SERVICE | NX_KDL_OPTIONS,
+            .capabilities = NX_INBOUND | NX_OUTBOUND | NX_DATAGRAMS | NX_LOCAL_SERVICE,
             .release = [](void* cfg) { delete static_cast<Config*>(cfg); },
             .handshake = [](void* p, nx_destination* dst, Byte* buffer, std::size_t cap,
                             std::size_t received, std::size_t* count) noexcept {

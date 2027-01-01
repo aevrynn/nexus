@@ -108,7 +108,7 @@ namespace {
         listener.users.push_back({"alice", pass_path.string()});
         listener.fallback = config::FallbackTarget{"127.0.0.1", def_port};
         listener.fallback_for_alpn.emplace_back("h2", config::FallbackTarget{"127.0.0.1", h2_port});
-        if (auto ok = (*srv)->prepare_admission({.library = "builtin:trojan"}, listener,
+        if (auto ok = (*srv)->prepare_admission({.library = "module:trojan"}, listener,
                 relay::TrafficProtocol::trojan, relay::TrafficProtocol::trojan_udp, nullptr); !ok) {
             std::println("prepare_admission failed: {}", ok.error());
             return 18;
@@ -250,7 +250,7 @@ namespace {
         auto srv = relay::Server::create_shared(ctx);
         if (!srv) return 38;
         config::PluginSpec listener{
-            .library = "builtin:shadowtls",
+            .library = "module:shadowtls",
             .structured_options = config::PluginSpec::parse_options(std::format(R"(
 authentication {{ user "u1" password-file="{}"; }}
 handshake host="127.0.0.1" port={}
@@ -275,7 +275,7 @@ wildcard-sni "all"
             .protocol = config::TcpProxyProtocol::plugin,
             .tls = config::TcpProxyTls{.server_name = "alt.example", .ca_file = alt_cert.string(),
                                        .fingerprint = config::TlsFingerprint::chrome},
-            .plugin = config::PluginSpec{.library = "builtin:shadowtls",
+            .plugin = config::PluginSpec{.library = "module:shadowtls",
                 .structured_options = config::PluginSpec::parse_options(std::format(
                     "authentication {{ password-file \"{}\"; }}\nstrict-tls13 #true\n", pass_path.string())).value()},
             .host = "127.0.0.1",

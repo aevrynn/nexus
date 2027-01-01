@@ -2,6 +2,7 @@
 #define NEXUS_PROTOCOL_IP_H
 #include "protocol_keyed.h"
 #include "protocol_options.h"
+#include "protocol_udp_batch.h"
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -101,7 +102,8 @@ typedef struct nx_ip_io_v1 {
 #define NX_IP_HAS_CLIENT_CERT 32u
 struct nx_tls_memory_v1;
 /* One worker, one generation. The host and its context remain valid through
-   destroy(). All calls are on that worker. No callback may throw or wait.
+   destroy(). All calls are on that worker except wake for a configured
+   endpoint identity (protocol_endpoint.h). No callback may throw or wait.
    publish returns zero on acceptance. emit_ip and send_ip return an accepted
    packet count, zero on temporary backpressure or stale revision, negative
    on fatal failure. Neither side may reenter the opposite packet callback.
@@ -129,12 +131,6 @@ typedef struct nx_ip_host_v1 {
 /* Optional packet transport for plugins with multiple physical UDP peers.
    The host resolves all destinations using the assigned bootstrap resolver,
    binds/protects the sockets and supplies one address per destination. */
-typedef struct nx_ip_datagram {
-    nx_socket_address peer;
-    const uint8_t *data;
-    size_t length;
-} nx_ip_datagram;
-
 typedef struct nx_ip_udp_v1 {
     uint32_t version, size;
     /* Borrowed immutable destinations live as long as configuration. */
@@ -151,7 +147,9 @@ typedef struct nx_ip_udp_v1 {
     uint32_t receive_capacity; /* 1..65536 bytes for one outer datagram */
 } nx_ip_udp_v1;
 
-/* prepare runs once without network I/O. The descriptor's release owns
+/* prepare runs once without network I/O. A port with nexus.endpoint-control
+   uses nexus.configure instead and leaves prepare and udp NULL.
+   The descriptor's release owns
    the returned configuration. flags describes the requested NX_IP_* mode.
    Begin I/O from the first poll or udp.connected, never from create.
    Stop closes admission before cancelling outstanding operations. All
@@ -171,9 +169,13 @@ typedef struct nx_ip_port_v1 {
     const nx_ip_udp_v1 *udp;
 } nx_ip_port_v1;
 
+NX_SDK_INLINE int nx_ip_worker_valid(const nx_ip_port_v1 *p) {
+    return p && p->version == NX_IP_PORT_ABI && p->size >= sizeof(*p) &&
+           p->create && p->stop && p->destroy && p->send_ip && p->poll;
+}
+
 NX_SDK_INLINE int nx_ip_port_valid(const nx_ip_port_v1 *p) {
-    if (!p || p->version != NX_IP_PORT_ABI || p->size < sizeof(*p) ||
-        !p->prepare || !p->create || !p->stop || !p->destroy || !p->send_ip || !p->poll) return 0;
+    if (!nx_ip_worker_valid(p) || !p->prepare) return 0;
     const nx_ip_udp_v1 *u = p->udp;
     return !u || (u->version == NX_IP_UDP_ABI && u->size >= sizeof(*u) &&
         u->destinations && u->connected && u->receive && u->output && u->valid && u->complete &&

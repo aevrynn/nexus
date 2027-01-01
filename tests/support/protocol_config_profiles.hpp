@@ -65,12 +65,12 @@ namespace {
         explicit ProfileOptions(config::PluginSpec const& spec) {
             if (!spec.structured_options || !projection.assign(spec)) return;
             source = *projection.get();
-            if (spec.library == "builtin:wireguard") {
+            if (spec.library == "module:wireguard") {
                 source.read_file = [](void*, std::size_t, nx_option_text* bytes) {
                     *bytes = {"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=", 44};
                     return 0;
                 };
-            } else if (spec.library == "builtin:tuic") {
+            } else if (spec.library == "module:tuic") {
                 source.read_file = [](void*, std::size_t i, nx_option_text* bytes) {
                     *bytes = i == 0 ? nx_option_text{"11111111-1111-1111-1111-111111111111", 36} :
                                       nx_option_text{"fixture", 7};
@@ -88,7 +88,7 @@ namespace {
     auto shadow_settings(config::PluginSpec const& spec, shadowtls::Configuration& cfg)
         -> std::expected<void, std::string> {
         ProfileOptions options(spec);
-        if (spec.library != "builtin:shadowtls" || !nx_options_valid(&options.source))
+        if (spec.library != "module:shadowtls" || !nx_options_valid(&options.source))
             return std::unexpected("binding");
         if (auto ok = cfg.parse(options.source); !ok) return std::unexpected(std::string(ok.error()));
         return {};
@@ -100,14 +100,14 @@ namespace {
         nx_quic_settings settings{};
         auto* raw = tuic_plugin::prepare(relay::plugin::key_services()->host, role, &options.source, &settings);
         std::unique_ptr<tuic_plugin::Profile> profile(static_cast<tuic_plugin::Profile*>(raw));
-        return spec.library == "builtin:tuic" && profile && profile->server == (role == NX_INBOUND) &&
+        return spec.library == "module:tuic" && profile && profile->server == (role == NX_INBOUND) &&
                profile->over_stream == over_stream && bool(settings.flags & NX_QUIC_ZERO_RTT) == early &&
                settings.congestion == congestion;
     }
 
     auto masque_settings(config::Http3TunnelPlan const& carrier) -> std::unique_ptr<plugin::masque::Config> {
         auto const& spec = carrier.application;
-        if (spec.library != "builtin:masque" || spec.protocol != "masque") return {};
+        if (spec.library != "module:masque" || spec.protocol != "masque") return {};
         ProfileOptions options(spec);
         nx_quic_settings settings{};
         auto* raw = plugin::masque::prepare(relay::plugin::key_services()->host, NX_OUTBOUND, false,
@@ -116,7 +116,7 @@ namespace {
     }
 
     auto wireguard_settings(config::WireGuardEndpoint const& carrier, std::chrono::seconds keepalive) -> bool {
-        if (carrier.application.library != "builtin:wireguard") return false;
+        if (carrier.application.library != "module:wireguard") return false;
         ProfileOptions options(carrier.application);
         auto* raw = wireguard::config::prepare(relay::plugin::key_services(), &options.source, 0);
         std::unique_ptr<wireguard::Profile> profile(static_cast<wireguard::Profile*>(raw));

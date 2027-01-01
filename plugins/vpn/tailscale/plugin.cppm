@@ -143,8 +143,10 @@ namespace tailscale {
         auto* dependency=keys->host->dependency(descriptor(),"wireguard",NX_ENDPOINT);
         auto* api=static_cast<PortApi const*>(nx_protocol_extension(dependency,NX_WIREGUARD_EXTENSION,NX_WIREGUARD_PORT_ABI));
         if (!nx_wireguard_valid(api)) return nullptr;
+        auto* batch=static_cast<nx_wireguard_batch_v1 const*>(
+            nx_protocol_extension(dependency,NX_WIREGUARD_BATCH_EXTENSION,NX_WIREGUARD_BATCH_ABI));
         ParseScope scope(*keys);
-        auto config=std::make_unique<Config>(Services{*keys,*api},flags);
+        auto config=std::make_unique<Config>(Services{*keys,*api,nx_wireguard_batch_valid(batch) ? batch : nullptr},flags);
         if (!config->read(*options)) return nullptr;
         return config.release();
     }
@@ -153,7 +155,8 @@ namespace tailscale {
         for (auto const& entry:std::span(host.extensions,host.extension_count)) {
             if (!entry.name || !entry.table || std::strcmp(entry.name,NX_MESH_HOST_EXTENSION)) continue;
             auto* p=static_cast<nx_mesh_host_v1 const*>(entry.table);
-            if (p->version!=NX_MESH_HOST_ABI || p->size<sizeof(*p) || !p->send_udp || !p->receive_udp ||
+            if (p->version!=NX_MESH_HOST_ABI || p->size<offsetof(nx_mesh_host_v1,udp_batch) ||
+                !p->send_udp || !p->receive_udp ||
                 !p->signal || !p->pause_udp || !p->login || !p->metadata_changed || ((host.flags&NX_IP_SYSTEM) &&
                 (!p->underlay_revision || !p->reachable || !p->extra_routes))) return nullptr;
             auto* h=p->http;
@@ -205,7 +208,7 @@ namespace tailscale {
         static constexpr nx_extension extensions[]={{NX_IP_EXTENSION,&port},{NX_MESH_EXTENSION,&mesh}};
         static constexpr nx_requirement dependencies[]={{"wireguard",NX_ENDPOINT}};
         static constexpr nx_protocol_v4 api{
-            .version=NX_PROTOCOL_ABI,.size=sizeof(nx_protocol_v4),.capabilities=NX_ENDPOINT|NX_KDL_OPTIONS,
+            .version=NX_PROTOCOL_ABI,.size=sizeof(nx_protocol_v4),.capabilities=NX_ENDPOINT,
             .release=management::release,.extensions=extensions,.extension_count=std::size(extensions),
             .name="tailscale",.requires_modules=dependencies,.requirement_count=std::size(dependencies),
         };

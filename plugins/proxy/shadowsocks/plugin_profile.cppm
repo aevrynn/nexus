@@ -32,39 +32,37 @@ export namespace ss2022 {
 
         // Outbound keys are [user, outermost, ..., innermost]. Cache each
         // hop's successor digest once for both stream and packet headers.
-        [[nodiscard]] static auto create(nx_key_services_v1 const& services, std::uint32_t role,
-            std::uint32_t mode, std::string_view method, std::span<nx_key_view const> keys)
+        [[nodiscard]] static auto create(Crypto crypto, std::uint32_t role,
+            std::uint32_t mode, std::span<nx_key_view const> keys)
             -> Result<std::unique_ptr<Profile>> {
             if ((role != NX_OUTBOUND && role != NX_INBOUND) ||
                 (mode && mode != NX_PACKET_STREAM && mode != NX_PACKET_NATIVE))
                 return std::unexpected(Error::state);
-            auto crypto = Crypto::resolve(services, method);
-            if (!crypto) return std::unexpected(crypto.error());
             if (keys.empty() || keys.size() > 1 + max_identities ||
-                ((role == NX_INBOUND || crypto->chacha()) && keys.size() != 1))
+                ((role == NX_INBOUND || crypto.chacha()) && keys.size() != 1))
                 return std::unexpected(Error::invalid_key);
             for (std::size_t i = 0; i < keys.size(); ++i) {
                 auto item = keys[i];
-                if (!item.data || item.size != crypto->width()) return std::unexpected(Error::invalid_key);
+                if (!item.data || item.size != crypto.width()) return std::unexpected(Error::invalid_key);
                 for (auto previous : keys.first(i)) {
-                    if (services.equal(previous.data, item.data, item.size)) return std::unexpected(Error::conflict);
+                    if (crypto.api.equal(previous.data, item.data, item.size)) return std::unexpected(Error::conflict);
                 }
             }
             auto at = [&](std::size_t i) { return Bytes{keys[i].data, keys[i].size}; };
-            auto profile = std::unique_ptr<Profile>(new Profile(*crypto, role, mode, at(0)));
+            auto profile = std::unique_ptr<Profile>(new Profile(crypto, role, mode, at(0)));
             if (role == NX_OUTBOUND) {
                 profile->chain.reserve(keys.size() - 1);
                 for (std::size_t i = 1; i < keys.size(); ++i) {
-                    auto hash = crypto->identity(at(i + 1 == keys.size() ? 0 : i + 1));
+                    auto hash = crypto.identity(at(i + 1 == keys.size() ? 0 : i + 1));
                     if (!hash) return std::unexpected(hash.error());
-                    profile->chain.push_back({crypto->copy(at(i)), *hash});
+                    profile->chain.push_back({crypto.copy(at(i)), *hash});
                 }
             } else if (mode != NX_PACKET_NATIVE) {
-                auto hash = crypto->identity<32>(at(0));
+                auto hash = crypto.identity<32>(at(0));
                 if (!hash) return std::unexpected(hash.error());
                 profile->primary = Histories::shared().primary(*hash);
-            } else if (!crypto->chacha()) {
-                profile->identity_key = crypto->block_key(at(0), false);
+            } else if (!crypto.chacha()) {
+                profile->identity_key = crypto.block_key(at(0), false);
                 if (!profile->identity_key) return std::unexpected(Error::backend);
             }
             return profile;
@@ -101,12 +99,33 @@ export namespace ss2022 {
         }
     };
 
-    [[nodiscard]] inline auto prepare(nx_key_services_v1 const* services, std::uint32_t role, std::uint32_t mode,
-        char const* options, std::size_t length, nx_key_view const* keys, std::size_t count) noexcept -> void* try {
+    [[nodiscard]] inline auto configure(nx_key_services_v1 const* services, std::uint32_t role, std::uint32_t mode,
+        nx_options_v1 const* options, void* resource, nx_key_view const* keys, std::size_t count) noexcept -> void* try {
         if (!nx_key_services_base_valid(services) || services->host->record_abi != NX_RECORD_ABI ||
-            !options || !length || !keys || !count || count > max_identities + 1) return nullptr;
-        auto result = Profile::create(*services, role, mode, {options, length}, {keys, count});
-        return result ? result->release() : nullptr;
+            !nx_options_valid(options) || resource) return nullptr;
+        auto reject = [&](char const* field) -> void* {
+            nx_options_error(options, field);
+            return nullptr;
+        };
+        if (!keys || !count || count > max_identities + 1) return reject("host-key-file");
+        if (options->passwords || options->count != 1) return reject("method");
+        auto const& node = *options->nodes;
+        if (node.name.data ? std::string_view{node.name.data, node.name.size} != "method" : node.name.size != 0)
+            return reject("method");
+        if (node.tag.data || node.property_count || node.child_count || !node.arguments || node.argument_count != 1)
+            return reject("method");
+        auto const& value = *node.arguments;
+        if (value.kind != NX_OPTION_STRING || value.tag.data || value.file != NX_OPTION_NO_FILE ||
+            !value.text.data || !value.text.size) return reject("method");
+        auto method = std::string_view{value.text.data, value.text.size};
+        auto crypto = Crypto::resolve(*services, method);
+        if (!crypto) return reject("method");
+        auto result = Profile::create(*crypto, role, mode, {keys, count});
+        if (!result) {
+            if (result.error() == Error::invalid_key || result.error() == Error::conflict) return reject("host-key-file");
+            return nullptr;
+        }
+        return result->release();
     } catch (...) { return nullptr; }
 
     inline auto release(void* state) noexcept -> void { delete static_cast<Profile*>(state); }

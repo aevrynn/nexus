@@ -218,14 +218,9 @@ namespace provider::ws_detail {
         } else if (ep_type == "tailscale") {
             if (ctx.host.platform == "android" && ex.endpoint_system)
                 return provider_error("Android Tailscale requires a userspace endpoint on ", tag);
-            if (!ex.ts_control_url.empty() &&
-                (ex.ts_control_url.starts_with("https://") || ex.ts_control_url.starts_with("http://"))) {
-                os.quoted_line("    control-url ", ex.ts_control_url);
-                auto rest = std::string_view(ex.ts_control_url).substr(ex.ts_control_url.find("://") + 3);
-                rest = rest.substr(0, rest.find('/'));
-                if (auto hp = platform::split_host_port(rest, false)) ctx.note_protect_host(hp->host);
-                else ctx.note_protect_host(rest);
-            }
+            auto host = kdl_emit::emit_mesh_control_url(os, ex.ts_control_url, tag);
+            if (!host) return std::unexpected(std::move(host.error()));
+            if (!host->empty()) ctx.note_protect_host(*host);
             auto auth_key = !ex.ts_auth_key.empty() ? ex.ts_auth_key : n.password;
             if (!auth_key.empty()) {
                 auto af = ctx.write_hashed_secret("ts-authkey", auth_key);

@@ -201,12 +201,12 @@ namespace {
         auto stls_in = std::format(R"(handshake host="127.0.0.1" port={}; target host="127.0.0.1" port={};
                                      authentication {{ user "stls-user" password-file="{}"; }})",
                                    cover_port, *snell_port, stls_pass.generic_string());
-        require((*stls_srv)->set_plugin({.library = "builtin:shadowtls",
+        require((*stls_srv)->set_plugin({.library = "module:shadowtls",
             .structured_options = config::PluginSpec::parse_options(stls_in).value()}).has_value(), "prepare stls");
         auto stls_port = (*stls_srv)->start(0, relay::Inbound::plugin, 1, false);
         require(stls_port.has_value(), "start stls");
         auto auth = std::format(R"(authentication {{ password-file "{}"; }})", stls_pass.generic_string());
-        auto stls = proxy(*stls_port, {.library = "builtin:shadowtls",
+        auto stls = proxy(*stls_port, {.library = "module:shadowtls",
             .structured_options = config::PluginSpec::parse_options(auth).value()});
         stls.udp = false;
         stls.tls.emplace();

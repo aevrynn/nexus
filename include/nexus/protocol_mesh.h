@@ -83,7 +83,16 @@ typedef struct nx_mesh_host_v1 {
     /* Present the trusted application's interactive login address to
        the operator. Borrowed for one call, empty after authorization. */
     void (*login)(void *, nx_option_text url);
+    /* Optional direct UDP operations. Borrowed through worker destruction.
+       Relay traffic stays on its own authenticated channel. */
+    const nx_udp_batch_v1 *udp_batch;
 } nx_mesh_host_v1;
+
+NX_SDK_INLINE const nx_udp_batch_v1 *nx_mesh_udp_batch(const nx_mesh_host_v1 *host) {
+    return host && host->version == NX_MESH_HOST_ABI &&
+        host->size >= offsetof(nx_mesh_host_v1, udp_batch) + sizeof(host->udp_batch) &&
+        nx_udp_batch_valid(host->udp_batch) ? host->udp_batch : NULL;
+}
 
 #define NX_MESH_TLS 1u
 #define NX_MESH_PROBE 2u
@@ -151,6 +160,9 @@ typedef struct nx_mesh_event {
 #define NX_MESH_CERT_DOMAIN 6u
 #define NX_MESH_DNS_CANONICAL 7u
 #define NX_MESH_LOGIN_URL 8u
+/* Optional public default URL for display when control-url was omitted.
+   Never include credentials. Consumers ignore unknown value kinds. */
+#define NX_MESH_DEFAULT_CONTROL_URL 9u
 
 /* Metadata and answer values are borrowed for one callback. For a forward
    plan group indexes consecutive requests and fallback marks a default

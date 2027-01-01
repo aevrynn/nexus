@@ -217,8 +217,10 @@ namespace provider {
         for (std::size_t i = 0; i < doc->size(); ++i) {
             auto const& top = (*doc)[i];
             if (top.name == "libraries") {
-                for (auto const& entry : top.children)
+                for (auto const& entry : top.children) {
+                    if (entry.name != "-") continue;
                     if (auto name = outbound_name(entry); !name.empty()) libraries.insert(std::move(name));
+                }
             } else if (top.name == "outbounds") {
                 if (!outbounds_index) outbounds_index = i;
                 for (auto const& ch : top.children) scan_existing(ch);

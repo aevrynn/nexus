@@ -1,6 +1,6 @@
 # Nexus 文档
 
-从[本地 SOCKS5 示例](../README.md#在本机启动)开始，或直接查看[独立内核支持范围](planning/proxy-kernel-support-matrix.md)。Linux 独立内核用 `nxd version --json` 核对特性与 I/O 后端，管理命令见 [`nxc` 参考](reference/cli.md)。桌面应用 `nxui` 随包提供转发内核 `nxd`。
+从[本地 SOCKS5 示例](../README.md#在本机启动)开始，或直接查看[独立内核支持范围](planning/proxy-kernel-support-matrix.md)。Linux 独立内核用 `nxd version --json` 核对特性与 I/O 后端，管理命令见 [`nxd` 参考](reference/cli.md)。桌面应用 `nxui` 随包提供转发内核 `nxd`。
 
 ## 配置和运行
 

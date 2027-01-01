@@ -62,7 +62,7 @@ namespace vless_fixture {
                     static_cast<Credentials*>(ctx)->error.assign(name.data, name.size);
                 }};
             return keys->configure(relay::plugin::key_services(), server ? NX_INBOUND : NX_OUTBOUND,
-                                   NX_PACKET_STREAM, &options, batch);
+                                   NX_PACKET_STREAM, &options, batch, nullptr, 0);
         }
     };
 

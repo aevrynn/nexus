@@ -224,13 +224,13 @@ HTTP 的 `apiVersion` 仍为 `v1`。宿主的 `listener-users` 缓存使用 JSON
 
 ## 6. Web 控制台 (`dashboard-root`)
 
-省略 `dashboard-root` 时，控制面仅提供 API 和已启用的指标、计量接口。要托管 Web 控制台，先运行 `nxc dashboard export /srv/nexus-ui`，再为启用 `control-http` 的 `nxd` 配置静态目录。
+省略 `dashboard-root` 时，控制面仅提供 API 和已启用的指标、计量接口。要托管 Web 控制台，先运行 `nxd dashboard export /srv/nexus-ui`，再为启用 `control-http` 的 `nxd` 配置静态目录。
 
 ```kdl
 control http-listen="127.0.0.1:9090" bearer-token-file="/etc/nexus/control.token" dashboard-root="/srv/nexus-ui"
 ```
 
-- `nxc` 仅在导出时解压页面。父目录须已存在且可信，目标路径须尚未创建。升级时可导出到新目录，再修改配置并重启服务。也可以直接使用自行构建的 `web/dist`。
+- `nxd` 仅在导出时解压页面。父目录须已存在且可信，目标路径须尚未创建。升级时可导出到新目录，再修改配置并重启服务。也可以直接使用自行构建的 `web/dist`。
 - `nxd` 需要能够进入目录并读取文件。仅启用 `control-http-json` 的构建无法托管页面。旧值 `dashboard-root="embedded"` 会在配置校验时直接报错。
 - 静态文件无需 Bearer 令牌即可访问。请将密钥和配置放在目录之外。`/v1/*`、`/metrics` 和已启用的计量接口仍按各自的鉴权规则处理。
 - 静态目录仅接受 `GET` 与 `HEAD`，其他方法返回 `405`。无扩展名的前端路由回退至 `/index.html`。单个文件最大 4 MiB，禁止路径穿越、符号链接逃逸和点文件访问。

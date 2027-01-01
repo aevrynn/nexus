@@ -43,8 +43,9 @@ export namespace relay {
     [[nodiscard]] auto validate_http_stream(config::HttpInbound const&) -> std::expected<void, std::string>;
     struct IpPort;
     using IpPortHandle = std::shared_ptr<IpPort const>;
-    // A successful empty handle selects the shared multi-exit role.
-    [[nodiscard]] auto prepare_ip_port(config::NamedEndpoint const&, bool system = false)
+    // One map per configuration build keeps logical exits on the same identity.
+    [[nodiscard]] auto prepare_ip_port(config::NamedEndpoint const&, bool system = false,
+                                       plugin::EndpointProfiles* identities = nullptr)
         -> std::expected<IpPortHandle, std::string>;
     // One publication point for every ordinary TCP listener in a host.
     // Publication quiesces previous-generation acceptors before advancing generation.
@@ -335,9 +336,11 @@ export namespace relay {
         [[nodiscard]] static auto create() -> std::expected<std::unique_ptr<Server>, std::error_code>;
         [[nodiscard]] static auto create_routing_only() -> std::expected<std::unique_ptr<Server>, std::error_code>;
         [[nodiscard]] static auto create_shared(io::io_context& external_context) -> std::expected<std::unique_ptr<Server>, std::error_code>;
-        [[nodiscard]] auto share_outbounds(std::uint64_t config_generation = 0,
-            std::optional<std::size_t> service_outbound = {}) -> std::expected<SharedOutboundsHandle, std::string>;
+        [[nodiscard]] auto share_outbounds(std::uint64_t config_generation = 0)
+            -> std::expected<SharedOutboundsHandle, std::string>;
         auto reserve_outbounds(std::size_t count) -> void { if (can_mutate_outbounds()) outbounds.reserve(count); }
+        // Keep the configured index for an outbound not used by a utility client.
+        auto skip_outbound() -> void;
         [[nodiscard]] auto use_shared_outbounds(SharedOutboundsHandle shared) -> std::expected<void, std::string>;
         [[nodiscard]] auto shared_outbounds_handle() const noexcept -> SharedOutboundsHandle const& { return shared_outbounds; }
         [[nodiscard]] auto uses_shared_context() const noexcept -> bool { return shared_context; }
@@ -410,7 +413,7 @@ export namespace relay {
             config::EndpointL3Options const* endpoint = nullptr) -> std::expected<std::size_t, std::string>;
         [[nodiscard]] auto add_ip_port(IpPortHandle) -> std::expected<std::size_t, std::string>;
         [[nodiscard]] auto prepare_http_modern_inbound(config::HttpInbound const&) -> std::expected<void, std::string>;
-        [[nodiscard]] auto add_mesh(MeshLink, std::uint16_t mtu, EndpointMonitor monitor = {}, plugin::Handle runtime = {}) -> std::expected<std::size_t, std::string>;
+        [[nodiscard]] auto add_mesh(MeshLink, std::uint16_t mtu) -> std::expected<std::size_t, std::string>;
         // Workers: 1..16.
         auto set_udp_advertise(io::endpoint address) noexcept -> void { session_resources.udp_advertise = address; }
         auto set_fixed_unix_target(std::string_view path) -> bool;

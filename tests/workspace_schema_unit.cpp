@@ -101,14 +101,14 @@ namespace {
         auto [res, cfg] = compose_ok(ws, "n-h2");
         require(res.kdl.contains("protocol \"h2mux\""), "workspace emit must preserve h2mux");
         require(res.kdl.contains("protocol \"smux-v2\""), "workspace emit must preserve smux-v2");
-        auto const cfg_vless = proxied(cfg, "builtin:vless");
+        auto const cfg_vless = proxied(cfg, "module:vless");
         require(cfg_vless.size() == 2, "expected 2 vless outbounds");
         require(cfg_vless[0]->multiplex.has_value(), "n-h2 multiplex parsed");
         require(cfg_vless[0]->multiplex->protocol == config::MultiplexProtocol::h2mux,
                 "n-h2 parsed protocol must be h2mux");
         require(cfg_vless[1]->multiplex->protocol == config::MultiplexProtocol::smux_v2,
                 "n-s2 parsed protocol must be smux_v2");
-        auto const cfg_trojan = proxied(cfg, "builtin:trojan");
+        auto const cfg_trojan = proxied(cfg, "module:trojan");
         require(cfg_trojan.size() == 1 && cfg_trojan[0]->multiplex.has_value(),
                 "trojan multiplex parsed");
         require(cfg_trojan[0]->multiplex->protocol == config::MultiplexProtocol::h2mux,
@@ -242,13 +242,13 @@ namespace {
         require(res.kdl.contains("tls-fragment #true"), "vless fragment-only must emit tls-fragment #true");
         require(!res.kdl.contains("alpn"), "fixed H3 ALPN must not be emitted");
         require(has_warning(res, "tls.fragment unsupported on outbound"), "QUIC outbound must warn & skip tls-fragment");
-        auto const cfg_vless = proxied(cfg, "builtin:vless");
+        auto const cfg_vless = proxied(cfg, "module:vless");
         require(cfg_vless.size() == 1 && cfg_vless[0]->tls->tls_fragment.enabled &&
                 !cfg_vless[0]->tls->tls_fragment.record_fragment, "vless tls_fragment parsed");
-        auto const cfg_trojan = proxied(cfg, "builtin:trojan");
+        auto const cfg_trojan = proxied(cfg, "module:trojan");
         require(cfg_trojan.size() == 1 && cfg_trojan[0]->tls->tls_fragment.enabled &&
                 cfg_trojan[0]->tls->tls_fragment.record_fragment, "trojan tls_fragment + record_fragment parsed");
-        auto const cfg_anytls = proxied(cfg, "builtin:anytls");
+        auto const cfg_anytls = proxied(cfg, "module:anytls");
         require(cfg_anytls.size() == 1 && !cfg_anytls[0]->tls->tls_fragment.enabled &&
                 cfg_anytls[0]->tls->tls_fragment.record_fragment, "anytls record-fragment-only parsed");
 
@@ -283,11 +283,11 @@ namespace {
         auto [ech_res, ech_cfg] = compose_ok(ws_ech, "n-ech");
         require(ech_res.kdl.contains("ech-query-server-name \"public.example.net\""), "missing ech-query-server-name");
         require(has_warning(ech_res, "ignored invalid ech_query_server_name"), "IP ech_query_server_name must warn");
-        auto const ech_cfg_vless = proxied(ech_cfg, "builtin:vless");
+        auto const ech_cfg_vless = proxied(ech_cfg, "module:vless");
         require(ech_cfg_vless.size() == 1 && ech_cfg_vless[0]->tls->ech.dns &&
                 ech_cfg_vless[0]->tls->ech.query_server_name == "public.example.net",
                 "parsed ech.query_server_name mismatch");
-        auto const ech_cfg_trojan = proxied(ech_cfg, "builtin:trojan");
+        auto const ech_cfg_trojan = proxied(ech_cfg, "module:trojan");
         require(ech_cfg_trojan.size() == 1 && ech_cfg_trojan[0]->tls->ech.query_server_name.empty(),
                 "invalid IP ech_query_server_name must not be emitted");
 #endif
@@ -354,7 +354,7 @@ namespace {
         })";
         auto [res, cfg] = compose_ok(ws, "n-ws");
         require(has_warning(res, "ignored invalid early_data_header_name"), "forbidden Host header must warn");
-        auto const cfg_vless = proxied(cfg, "builtin:vless");
+        auto const cfg_vless = proxied(cfg, "module:vless");
         require(cfg_vless.size() == 4, "expected 4 vless outbounds");
         auto const& ws_t = cfg_vless[0]->transport;
         require(ws_t && ws_t->websocket && ws_t->max_early_data == 2048 &&

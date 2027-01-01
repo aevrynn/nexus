@@ -134,8 +134,8 @@ namespace {
             kOvWs, kSingleOvpn, {.subscription_id = "s_ov", .format = provider::ProviderFormat::ovpn});
         require(ov_ref.ok && ov_ref.added_nodes == 1, "C-M2 workspace .ovpn refresh ok");
         auto [ov_res, ov_cfg] = compose_ok(ov_ref.workspace_json);
-        auto const* ov = ov_cfg.endpoints.empty() ? nullptr : std::get_if<config::OpenVpnClientEndpoint>(&ov_cfg.endpoints[0].config);
-        require(ov != nullptr, "workspace emitted an OpenVPN client");
+        auto const* ov = ov_cfg.endpoints.empty() ? nullptr : std::get_if<config::TlsIpEndpoint>(&ov_cfg.endpoints[0].config);
+        require(ov && ov->application.library == "module:openvpn", "workspace emitted an OpenVPN client");
         endpoint_options::Profile projected(ov->application);
         require(projected.text("transport") == "udp" && projected.remote_count() == 1 &&
                 projected.remote_transport(0) == "tcp",
@@ -256,12 +256,13 @@ namespace {
         require(rt_cfg.endpoints.size() == 1 && rt_cfg.tcp_proxy_outbounds.size() == 1,
                 "M-12 restored workspace composes and parses cleanly");
         auto const& restored = rt_cfg.tcp_proxy_outbounds.front().config;
-        require(restored.plugin && restored.plugin->library == "builtin:trojan" && restored.plugin->host,
+        require(restored.plugin && restored.plugin->library == "module:trojan" && restored.plugin->host,
                 "M-12 restored stream still selects Trojan");
-        auto const& vpn = std::get<config::OpenVpnClientEndpoint>(rt_cfg.endpoints.front().config);
+        auto const& vpn = std::get<config::TlsIpEndpoint>(rt_cfg.endpoints.front().config);
         endpoint_options::Profile vpn_options(vpn.application);
         auto const& password = restored.plugin->host->password_file;
-        require(!password.empty() && vpn_options.child("authentication").text("password-file") == password &&
+        require(vpn.application.library == "module:openvpn" && !password.empty() &&
+                vpn_options.child("authentication").text("password-file") == password &&
                 std::filesystem::path(password).parent_path() == dst_sec,
                 "M-12 restored protocols share the same relocated password file");
 

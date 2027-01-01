@@ -15,7 +15,7 @@ Linux 和 Windows 客户端使用 Slint 1.19.1。macOS 也可以编译这套界�
 
 工作区、订阅、路由、规则集、出站遥测、小时流量账本和本机选项保存在私有 SQLite 数据库中。WebDAV 密码与同步口令保存在权限受限的独立凭据文件中，不写入数据库或便携备份。
 
-[配置合成](src/gui/workspace_recompose.cpp)、订阅导入、[分享与同步](src/gui/workspace_sync_flow.cpp)直接调用 [app-provider](../src/app/provider/) 的 C++ 接口，无需另装管理命令行工具 `nxc`。随包模式下，`nxd` 负责[完整配置检查](src/core_supervisor.cpp)和转发，配置合成成功后还会检查外部资源。
+[配置合成](src/gui/workspace_recompose.cpp)、订阅导入、[分享与同步](src/gui/workspace_sync_flow.cpp)直接调用 [app-provider](../src/app/provider/) 的 C++ 接口，无需另装 CLI。随包模式下，桌面端在启动或切换配置前调用 `nxd check` 检查完整配置和外部资源。在线重载等待 `nxd` 的控制接口报告应用结果，再更新界面状态。[配置校验](src/core_supervisor.cpp) · [重载结果](src/gui/control_operation.cpp)
 
 切换页面时，桌面端检查 SQLite 的 `data_version`。其他连接提交修改后才重新读取工作区，本进程内的编辑直接更新当前数据。读取失败时保留上次成功的内容，暂停写入工作区。修复数据库后重新打开出站页即可重试。新保存的本地出站会省略全部为默认值的协议扩展。导出和同步使用共享工作区格式。
 

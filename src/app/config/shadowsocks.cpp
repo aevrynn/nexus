@@ -14,7 +14,7 @@ namespace config {
         using namespace kdl;
         Node carrier{.name = node.name, .arguments = node.arguments};
         carrier.children.reserve(node.children.size() + 1);
-        carrier.children.push_back(Node{.name = "library", .arguments = {{std::string("builtin:shadowsocks"), {}}}});
+        carrier.children.push_back(Node{.name = "library", .arguments = {{std::string("module:shadowsocks"), {}}}});
         std::optional<std::string> method, primary;
         std::vector<std::string> identities;
         bool framed = false, native = false;

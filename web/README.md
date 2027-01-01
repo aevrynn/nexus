@@ -1,7 +1,7 @@
 # Nexus Web Console
 
 Lightweight control-plane dashboard built with **pnpm + TypeScript 7 + Vite 8 + Lit + `@elelcode/lit-router`** (Navigation API + URLPattern + View Transitions API).
-The management CLI bundles the console. Run `nxc dashboard export <new-directory>` to unpack it. The control plane serves static files without a Node.js runtime.
+The management CLI bundles the console. Run `nxd dashboard export <new-directory>` to unpack it. The control plane serves static files without a Node.js runtime.
 
 ## Features
 
@@ -23,7 +23,7 @@ pnpm run build   # Outputs static assets to web/dist/
 pnpm dev         # Local dev server proxying /v1, /metrics, /ssmapi -> http://127.0.0.1:9090
 ```
 
-## Packaging the console in `nxc`
+## Packaging the console in `nxd`
 
 Refresh the assets in `src/app/tools/` before building the management CLI.
 
@@ -39,7 +39,7 @@ python3 scripts/embed-web-dashboard.py
 Create a new directory under a trusted, existing parent. The command refuses to overwrite an existing path. For updates, export to a new location and switch `dashboard-root` to that directory.
 
 ```bash
-nxc dashboard export /srv/nexus-ui
+nxd dashboard export /srv/nexus-ui
 ```
 
 ```kdl
@@ -56,7 +56,7 @@ The console reads `GET /ssmapi/users` and `GET /ssmapi/stats`. The metering pane
 
 ```kdl
 libraries {
-    library "panel" builtin="ssmapi"
+    - "panel" module="ssmapi"
 }
 services {
     listener-users cache-path="/var/lib/nexus/listener-users-v2.json"

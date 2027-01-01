@@ -13,8 +13,8 @@ import plugin.vless.association;
 
 namespace nexus::vless {
     auto configure(nx_key_services_v1 const* services, std::uint32_t role, std::uint32_t mode,
-                   nx_options_v1 const* options, void* batch) noexcept -> void* try {
-        if (!nx_key_services_valid(services) || !nx_options_valid(options) ||
+                   nx_options_v1 const* options, void* batch, nx_key_view const*, std::size_t count) noexcept -> void* try {
+        if (!nx_key_services_valid(services) || !nx_options_valid(options) || count ||
             (role != NX_INBOUND && role != NX_OUTBOUND) || (mode && mode != NX_PACKET_STREAM)) return nullptr;
         auto profile = std::make_unique<Profile>(*services, role == NX_INBOUND, role == NX_INBOUND || mode == NX_PACKET_STREAM);
         if (!profile->load(*options, static_cast<Batch*>(batch))) return nullptr;
@@ -27,8 +27,8 @@ namespace nexus::vless {
         [](void* p) noexcept { delete static_cast<Batch*>(p); }
     };
 
-    constexpr nx_keyed_v1 keyed{
-        .version = NX_KEYED_ABI, .size = sizeof(nx_keyed_v1), .modes = NX_PACKET_STREAM, .configure = configure
+    constexpr nx_keyed_v2 keyed{
+        .version = NX_KEYED_ABI, .size = sizeof(nx_keyed_v2), .modes = NX_PACKET_STREAM, .configure = configure
     };
     constexpr nx_transport_v1 transport{
         NX_TRANSPORT_ABI, sizeof(nx_transport_v1),
@@ -65,7 +65,7 @@ namespace nexus::vless {
     };
     constexpr nx_protocol_v4 descriptor{
         .version = NX_PROTOCOL_ABI, .size = sizeof(nx_protocol_v4),
-        .capabilities = NX_INBOUND | NX_OUTBOUND | NX_DATAGRAMS | NX_KDL_OPTIONS,
+        .capabilities = NX_INBOUND | NX_OUTBOUND | NX_DATAGRAMS,
         .release = [](void* configuration) { delete static_cast<Profile*>(configuration); },
         .handshake = [](void* session, nx_destination* target, Byte* data, std::size_t size,
                         std::size_t received, std::size_t* count) noexcept -> int {

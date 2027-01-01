@@ -100,7 +100,14 @@ def verify_derp(core, root, cert, key, ctx):
 inbounds {{ socks5 "local" {{ listen host="{HOST}" port={socks}; authentication "none"; }} }}
 outbounds {{ direct "direct"; }}
 routing {{ final "direct"; }}
-services {{ derp-server listen-host="{HOST}" listen-port={port} cert-file="{cert}" key-file="{key}" stun-enabled=#false; }}
+libraries {{ - "mesh-relay" module="derp"; }}
+services {{
+    mesh-relay "edge" {{
+        options {{
+            derp-server listen-host="{HOST}" listen-port={port} cert-file="{cert}" key-file="{key}" stun-enabled=#false
+        }}
+    }}
+}}
 ''')
     with nexus_process(core, cfg), ExitStack() as stack:
         left = Peer(stack, ctx, port)
@@ -290,7 +297,7 @@ def endpoint(core, root, cert, ctx, public, secret, identity):
         library, kind = "", "tailscale"
         if identity == 2:
             image = json.dumps(str(core.with_name("nxd-tailscale.so")))
-            library, kind = f'libraries {{ library "external" path={image}; }}', "external"
+            library, kind = f'libraries {{ - "external" path={image}; }}', "external"
             fields = f'transport "mesh"\n    options {{ {fields} }}'
         cfg.write_text(f'''workers 1
 {library}

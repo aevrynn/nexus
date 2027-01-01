@@ -192,7 +192,7 @@ namespace derp {
 
         constexpr nx_protocol_v4 descriptor{
             .version = NX_PROTOCOL_ABI, .size = sizeof(nx_protocol_v4),
-            .capabilities = NX_SERVICE | NX_KDL_OPTIONS,
+            .capabilities = NX_SERVICE,
             .release = [](void* state) noexcept { delete static_cast<Service*>(state); },
             .service = &lifecycle, .name = "derp"
         };

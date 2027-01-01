@@ -243,7 +243,7 @@ namespace tls {
             return build_keys_object(std::move(entries));
         }
 
-        // Format 2: `nxc generate ech-keypair` text ("PrivateKey: ...\nEchConfigList: ...").
+        // Format 2: `nxd generate ech-keypair` text ("PrivateKey: ...\nEchConfigList: ...").
         if (text.find("PrivateKey:") != std::string_view::npos || text.find("EchConfigList:") != std::string_view::npos) {
             std::optional<std::array<std::uint8_t, 32>> pending_priv;
             struct CleanPending { std::optional<std::array<std::uint8_t, 32>>& p; ~CleanPending() { if (p) crypto::cleanse(*p); } } cp{pending_priv};

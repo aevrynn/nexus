@@ -8,8 +8,6 @@
 extern "C" {
 #endif
 
-#define NX_DATAGRAM_ABI 1u
-
 /* Unconnected UoT. All pointers borrow one frame. Family 0 is a domain,
    4 and 6 are binary IP addresses. Port is in host byte order. */
 typedef struct nx_uot_view {
@@ -76,27 +74,6 @@ NX_SDK_INLINE size_t nx_uot_write(const nx_uot_view *v, uint8_t *dst, size_t cap
     if (v->payload_size) memcpy(dst + pos, v->payload, v->payload_size);
     return size;
 }
-
-/* One complete raw IPv4 or IPv6 packet. The host owns both the views and
-   their bytes. Do not modify them or retain them after the callback. */
-typedef struct nx_datagram_view {
-    const uint8_t *data;
-    size_t length;
-} nx_datagram_view;
-
-/* Optional extension of the NX_ENDPOINT data path. The endpoint still
-   provides send for individual packets and receive_batch for ingress.
-   The version and size fields describe this table, not the enclosing ABI. */
-typedef struct nx_datagram_v1 {
-    uint32_t version, size;
-    /* Nonblocking. All packets belong to one worker and network revision.
-       count is positive, length is 1..MTU. Return the accepted prefix length
-       in [0,count]. Leave the rest untouched for retry. A stale revision or
-       a full queue accepts zero packets. A negative result means permanent
-       failure with no packets accepted. Never re-enter host packet I/O. */
-    int (*send_batch)(void *configuration, uint32_t worker_id, uint64_t revision,
-                      const nx_datagram_view *packets, size_t count);
-} nx_datagram_v1;
 
 #ifdef __cplusplus
 }

@@ -106,8 +106,10 @@ namespace config {
         }
     }
 
-    [[gnu::cold, clang::minsize]] auto parse_openvpn_client_endpoint(Node& node, OpenVpnClientEndpoint& out)
+    [[gnu::cold, clang::minsize]] auto parse_openvpn_client_endpoint(Node& node, TlsIpEndpoint& out)
         -> std::expected<void, std::string> {
+        out.application.library = "module:openvpn";
+        out.port = 1194;
         auto options = client_options(node, out, "OpenVPN", true);
         if (!options) return std::unexpected(std::move(options.error()));
         std::optional<bool> stream;
@@ -140,8 +142,10 @@ namespace config {
         return {};
     }
 
-    [[gnu::cold, clang::minsize]] auto parse_openconnect_endpoint(Node& node, OpenConnectEndpoint& out)
+    [[gnu::cold, clang::minsize]] auto parse_openconnect_endpoint(Node& node, TlsIpEndpoint& out)
         -> std::expected<void, std::string> {
+        out.application.library = "module:openconnect";
+        out.port = 443;
         auto options = client_options(node, out, "OpenConnect", false);
         if (!options) return std::unexpected(std::move(options.error()));
         for (auto const& field : *options) {

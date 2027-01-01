@@ -3,6 +3,7 @@ module;
 
 export module plugin.openconnect.types;
 import std;
+import plugin.sdk.bytes;
 
 export namespace openconnect {
     using Keys = nx_key_services_v1;
@@ -97,16 +98,7 @@ export namespace openconnect {
         return result;
     }
 
-    [[nodiscard]] inline auto decode_hex(std::string_view input, std::span<std::uint8_t> output) noexcept -> bool {
-        if (input.size() != output.size() * 2) return false;
-        for (auto& byte : output) {
-            auto const value = number<std::uint8_t>(input.substr(0, 2), 16);
-            if (!value) return false;
-            byte = *value;
-            input.remove_prefix(2);
-        }
-        return true;
-    }
+    using nexus::bytes::decode_hex_exact;
 
     inline auto append_hex(std::string& out, View input) -> void {
         constexpr std::string_view digits = "0123456789abcdef";

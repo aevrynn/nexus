@@ -61,25 +61,29 @@ namespace desktop_ui_helpers {
         return out;
     }
 
-    auto config_has_tun_inbound(std::string_view cfg_text) noexcept -> bool {
-        return cfg_text.contains("type=\"tun\"") || cfg_text.contains("type \"tun\"");
+    static auto check_launch_config(
+        std::filesystem::path const& path, desktop::CoreSupervisor const& supervisor,
+        std::string_view payload) -> std::expected<ControlConfigParsed, std::string> {
+        auto check = supervisor.validate_config(path);
+        if (!check.ok) return std::unexpected(std::move(check.message));
+        return parse_launch_config(payload);
     }
 
     auto validate_draft_config(
-        std::filesystem::path const& cfg_dir,
+        std::filesystem::path const& config_path,
         desktop::CoreSupervisor const& supervisor,
-        std::string const& payload,
-        bool is_en) -> desktop::ValidationResult {
+        std::string_view payload,
+        bool is_en) -> std::expected<ControlConfigParsed, std::string> {
         // Keep relative paths anchored at the live configuration directory.
         std::random_device random;
-        auto tmp = cfg_dir / std::format(".validate-{:08x}{:08x}.kdl", random(), random());
+        auto tmp = config_path.parent_path() / std::format(".validate-{:08x}{:08x}.kdl", random(), random());
         if (!desktop::write_private_file_exclusive(tmp, payload))
-            return {false, tr(is_en, "写入校验文件失败", "Validation write failed")};
+            return std::unexpected(tr(is_en, "写入校验文件失败", "Validation write failed"));
         struct Cleanup {
             std::filesystem::path const& path;
             ~Cleanup() { std::error_code ec; std::filesystem::remove(path, ec); }
         } cleanup{tmp};
-        return supervisor.validate_config(tmp);
+        return check_launch_config(tmp, supervisor, payload);
     }
 
     auto sanitize_http_error(int status_code, std::string_view body, bool en) -> std::string {
@@ -95,36 +99,21 @@ namespace desktop_ui_helpers {
     }
 
     auto prepare_config_before_start(
-        std::filesystem::path const& cfg_dir,
         std::filesystem::path const& config_path,
         desktop::CoreSupervisor const& supervisor,
-        std::string composed_text,
-        bool is_en) -> StartPrepResult {
-        StartPrepResult res{};
-        std::error_code ec;
-        if (composed_text.empty()) {
-            if (std::filesystem::exists(config_path, ec)) composed_text = read_file_text(config_path);
-            if (composed_text.empty()) {
-                res.error_message = tr(is_en, "请先添加出站", "Add an outbound first");
-                return res;
-            }
+        std::string_view composed_text,
+        bool is_en) -> std::expected<ControlConfigParsed, std::string> {
+        auto current = read_file_text(config_path);
+        // Even an unchanged file may refer to a missing plugin or rule set.
+        if (composed_text.empty() || current == composed_text) {
+            if (current.empty()) return std::unexpected(tr(is_en, "运行配置缺失", "Config missing"));
+            return check_launch_config(config_path, supervisor, current);
         }
-        bool needs_write = !std::filesystem::exists(config_path, ec) || read_file_text(config_path) != composed_text;
-        if (needs_write) {
-            auto val = validate_draft_config(cfg_dir, supervisor, composed_text, is_en);
-            if (!val.ok) {
-                res.error_message = std::move(val.message);
-                return res;
-            }
-            if (!desktop::os::write_file_atomic_0600(config_path, composed_text)) {
-                res.error_message = tr(is_en, "保存配置失败", "Config write failed");
-                return res;
-            }
-        }
-        res.control = parse_control_config(composed_text);
-        res.composed_text = std::move(composed_text);
-        res.ok = true;
-        return res;
+        auto settings = validate_draft_config(config_path, supervisor, composed_text, is_en);
+        if (!settings) return settings;
+        if (!desktop::os::write_file_atomic_0600(config_path, composed_text))
+            return std::unexpected(tr(is_en, "保存配置失败", "Config write failed"));
+        return settings;
     }
 
     static auto tun_status_to_ui_string(desktop::TunPrivilegeStatus st) noexcept -> std::string_view {
@@ -151,7 +140,8 @@ namespace desktop_ui_helpers {
         bool en,
         desktop::CoreStartOptions& out_opts,
         desktop::TunPrivilegeProbe& out_probe) -> desktop::ElevationResult {
-        out_opts = {};
+        out_opts.elevate_session = false;
+        out_opts.use_persistent_helper = false;
         out_probe = desktop::probe_tun_privilege(binary_path);
         if (out_probe.status == desktop::TunPrivilegeStatus::ready_root_or_admin) {
             return {true, false, {}};

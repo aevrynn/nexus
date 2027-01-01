@@ -149,7 +149,7 @@ namespace {
             expect(ok->tcp_proxy_outbounds[0].config.transport && !ok->tcp_proxy_outbounds[0].config.transport->websocket, "149C: trojan hu outbound");
             expect(ok->tcp_proxy_outbounds[1].config.transport && ok->tcp_proxy_outbounds[1].config.transport->websocket, "149C: anytls ws outbound");
             auto const& snell = ok->tcp_proxy_outbounds.at(2).config.plugin;
-            expect(snell && snell->library == "builtin:snell" && snell->options.empty() &&
+            expect(snell && snell->library == "module:snell" && snell->options.empty() &&
                    std::ranges::any_of(snell->structured_options.nodes(), [](auto const& node) {
                        return node.name == "version" && config::kdl::integer(node) == 6;
                    }), "149C: snell v6 outbound");

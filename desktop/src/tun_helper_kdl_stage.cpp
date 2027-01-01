@@ -37,7 +37,7 @@ namespace desktop {
 
         auto is_forbidden_elevated_block(std::string_view id) noexcept -> bool {
             return id == "services" || id == "certificate-providers" || id == "proxy-providers" ||
-                   id == "acme" || id == "derp-server" || id == "listener-users" || id == "control-http";
+                   id == "acme" || id == "listener-users" || id == "control-http";
         }
 
         auto is_secret_file_key(std::string_view k) noexcept -> bool {

@@ -2,7 +2,7 @@
 
 Nexus separates user-portable proxy configuration from platform-specific host runtime bindings so Desktop, Mobile, and headless CLI deployments can share one library format without mutating user profiles in place.
 
-The desktop GUI calls the [configuration library](../../src/app/provider/) directly. Linux packages ship `nxd` for `run`, `check` and `version`, and an optional `nxc` for management commands and `version`. The examples below use Linux executable names. Use `nxd` in place of `nxc` on macOS, Windows and combined development builds. See the [forwarding boundary](../decisions/0009-forwarding-core.md).
+The desktop GUI calls the [configuration library](../../src/app/provider/) directly. Linux packages ship `nxd` for forwarding, validation and management commands. See the [forwarding boundary](../decisions/0009-forwarding-core.md).
 
 ## 1. Portable settings and host bindings
 
@@ -18,7 +18,7 @@ Key architectural invariants:
 - A `node_list` refresh replaces the feed's outbounds and reconciles references. A `full_config` refresh also updates the feed's imported graph or raw KDL. Host settings remain local.
 - Custom profiles under `custom/<id>.kdl` are never mutated on disk to inject `device-fd`, control sockets, or runtime outbound modes.
 - Live `rule` / `global` / `direct` outbound-mode switching uses the Control API (`mode` command) rather than rewriting KDL files.
-- The [provider package](../../src/app/provider/) handles share URIs, `.ovpn` profiles and third-party subscription feeds. It produces native KDL for the [configuration parser](../../src/app/config/). `nxc convert-config` exposes this conversion for scripts.
+- The [provider package](../../src/app/provider/) handles share URIs, `.ovpn` profiles and third-party subscription feeds. It produces native KDL for the [configuration parser](../../src/app/config/). `nxd convert-config` exposes this conversion for scripts.
 
 ## 2. Core CLI Primitives
 
@@ -66,14 +66,14 @@ Merge semantics (strictly AST-level, zero regex rewriting):
 ```sh
 nxd check [--config|-c <file> | --config-dir|-C <dir>] [--host-override <file>] [--print-merged]
 ```
-The runtime merges host overrides, validates native KDL, loads rule files and compiles routes for each applicable inbound. Both `run` and `check` reject provider manifests. Expand `proxy-providers` and group `use` with [`nxc provider sync` or `watch`](../reference/cli.md#4-节点提供源-provider) first. On Linux, `--reload` checks the fingerprint of the published configuration against the input the service reads. Apply any override during publication so that both inputs match.
+The runtime merges host overrides, validates native KDL, loads rule files and compiles routes for each applicable inbound. Both `run` and `check` reject provider manifests. Expand `proxy-providers` and group `use` with [`nxd provider sync` or `watch`](../reference/cli.md#4-节点提供源-provider) first. On Linux, `--reload` checks the fingerprint of the published configuration against the input the service reads. Apply any override during publication so that both inputs match.
 
 - A successful check prints `configuration valid` by default.
 - With `--print-merged`: writes ONLY the validated merged KDL to `stdout` on exit `0` (enabling privileged TUN helpers with pinned runtime directories to stage `00-effective.kdl` without re-prompting for elevation; `desktop/src/tun_helper_kdl_stage.cpp` enforces a strict KDL staging sandbox rejecting privileged blocks at top/nested depth, raw/multi-line strings, line continuations, type annotations, `\r`/`\v`/`\f` newline/nesting bypasses, and secret/filesystem path directives outside pinned `secrets_dir`/`workdir`).
 
-### 2.4 Structured Node Import (`nxc convert-config --emit-nodes-json`)
+### 2.4 Structured Node Import (`nxd convert-config --emit-nodes-json`)
 ```sh
-nxc convert-config --emit-nodes-json \
+nxd convert-config --emit-nodes-json \
   [--from <format>] \
   [--secrets-dir <dir>] [--include <re>] [--exclude <re>] [--tag-prefix <p>] \
   [-o <output>] <input|->
@@ -147,7 +147,7 @@ Workspace operations do not start a management command when the native library i
 
 - **Optional CLI for scripts**
   ```sh
-  nxc workspace compose \
+  nxd workspace compose \
     --workspace <workspace.json> --host <host.json> --secrets-dir <dir> \
     [--emit-kdl <out.kdl>] [--json-result]
   ```
@@ -155,7 +155,7 @@ Workspace operations do not start a management command when the native library i
   ```json
   {"ok":true,"active_tag":"proxy","selector_tag":"proxy","selector_members":["HK-Edge","JP-Edge"],"warnings":[],"errors":[],"secret_files":["/path/to/secrets/vless-uuid-....secret"],"kdl":"..."}
   ```
-  For raw KDL, scripts can use `nxc workspace compose --host-override --raw-kdl <file.kdl> --host <host.json> [--secrets-dir <dir>] [--workspace <workspace.json>] [--untrusted] [--override-dns]`. Clients call the corresponding library function.
+  For raw KDL, scripts can use `nxd workspace compose --host-override --raw-kdl <file.kdl> --host <host.json> [--secrets-dir <dir>] [--workspace <workspace.json>] [--untrusted] [--override-dns]`. Clients call the corresponding library function.
 - **[Workspace C API](../../include/nexus/core_c_api.h)** implemented in [workspace_c_api.cpp](../../src/app/client/workspace_c_api.cpp)
   ```c
   int nexus_core_compose_workspace(
@@ -199,8 +199,8 @@ Command names in this section identify the scripting interface. GUI clients use 
 
 ### 6.1 Portable `nexus://share/v1/` Bundle
 - **Format**: `nexus://share/v1/<base64url-unpadded-json>` carrying a strict `schema_version: 2` bundle: `{"schema_version":2,"kind":"bundle","outbounds":[...],"groups":[...],"root_ids":["ob_1"]}`.
-- `nxc workspace export-share` transitively collects selected `outbounds[]` and `groups[]`, remaps IDs to portable identifiers, rewrites non-empty subscription filters to `"self"`, strips `subscription_id`, and rejects `raw_configs` (both direct and transitive).
-- `nxc workspace import-share` enforces `schema_version == 2`, decoded size `<= 256 KiB`, valid UTF-8, zero `raw_configs`, zero DAG/detour cycles, rejects privileged endpoint fields (`ts_state_dir`, `endpoint_system`, `endpoint_interface_name`), allocates fresh collision-free IDs, binds `"self"` to optional `--subscription-id`, and writes `--out-workspace` atomically with mode `0600`.
+- `nxd workspace export-share` transitively collects selected `outbounds[]` and `groups[]`, remaps IDs to portable identifiers, rewrites non-empty subscription filters to `"self"`, strips `subscription_id`, and rejects `raw_configs` (both direct and transitive).
+- `nxd workspace import-share` enforces `schema_version == 2`, decoded size `<= 256 KiB`, valid UTF-8, zero `raw_configs`, zero DAG/detour cycles, rejects privileged endpoint fields (`ts_state_dir`, `endpoint_system`, `endpoint_interface_name`), allocates fresh collision-free IDs, binds `"self"` to optional `--subscription-id`, and writes `--out-workspace` atomically with mode `0600`.
 
 ### 6.2 E2EE Sync Envelope (`nexus-sync-v1` / `nexus-workspace-v2.enc`)
 
@@ -209,12 +209,12 @@ All clients use a single encrypted payload. It contains `sync_bundle_version: 1`
 - **AAD**: `"nexus-sync-v1|" + kdf + "|" + N + "|" + r + "|" + p + "|" + aead + "|" + salt_b64 + "|" + nonce_b64 + "|" + revision + "|" + updated_at_ms`.
 - Sync encodes a Workspace v2 snapshot and managed secrets. Host settings, telemetry and WebDAV credentials remain local. The CLI accepts `--passphrase-file` or `--passphrase-env` and rejects a raw `--passphrase` argument. The Android bridge passes UTF-8 bytes directly to JNI and clears the temporary passphrase array in a `finally` block.
 
-### 6.3 UDP Protocol Probe Suite (`nxc tools udp-probe`)
+### 6.3 UDP Protocol Probe Suite (`nxd tools udp-probe`)
 
 Android calls the [UDP probe implementation](../../src/app/diagnostics/udp_probe.cpp) through JNI. The command-line entry uses the same protocol checks.
 
 ```sh
-nxc tools udp-probe --kind <ntp|dns|stun> [--target <host:port|ip:port>] [--socks5 <host:port>] [--timeout-ms 3000] [--attempts 2] [--json]
+nxd tools udp-probe --kind <ntp|dns|stun> [--target <host:port|ip:port>] [--socks5 <host:port>] [--timeout-ms 3000] [--attempts 2] [--json]
 ```
 Supports direct UDP (hostname or IP `--target`) and RFC 1928 SOCKS5 `UDP ASSOCIATE` (`0x03`, which requires a numeric IP `--target` `<ip:port>` and rejects hostname `--target`s) with strict protocol verifiers for NTP (48B mode-3 -> mode-4), DNS (random TXID A query -> matching TXID, `QR=1`, `RCODE=0`, `ANCOUNT>0`), and STUN (RFC 5389 Binding Request -> `0x0101` + matching magic/TXID + mapped `ip:port`).
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Full two-process Nexus E2E loopback test for:
-1. `nxc generate mldsa65`, `vless-enc`, `reality-keypair`
+1. `nxd generate mldsa65`, `vless-enc`, `reality-keypair`
 2. Zero-TLS VLESS Encryption (ML-KEM-768 PQ) + FinalMask TCP (HTTP header + fragment)
 3. TLS-layered VLESS Encryption + FinalMask TCP (tlshello)
 4. Trojan + TLS + FinalMask TCP (tlshello)
@@ -195,7 +195,7 @@ def main() -> int:
         )
         os.chmod(key, 0o600)
 
-        # 1. Test `nxc generate` PQ commands
+        # 1. Test `nxd generate` PQ commands
         dsa_out = subprocess.check_output([tools, "generate", "mldsa65"], text=True)
         dsa_seed = re.search(r"Seed:\s*(\S+)", dsa_out).group(1)
         dsa_verify = re.search(r"Verify:\s*(\S+)", dsa_out).group(1)

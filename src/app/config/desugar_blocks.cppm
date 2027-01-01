@@ -241,9 +241,9 @@ export namespace config::desugar_detail {
         bool default_seen = false;
         std::vector<Node> children;
         children.reserve(dns.children.size());
-        constexpr std::array<std::string_view, 13> server_types{
+        constexpr std::array<std::string_view, 14> server_types{
             "local", "hosts", "udp", "tcp", "tls", "https", "quic", "https3", "dhcp", "mdns",
-            "tailscale", "openvpn", "openconnect"
+            "mesh", "tailscale", "openvpn", "openconnect"
         };
         for (auto& child : dns.children) {
             if (child.name == "servers") {

@@ -1,27 +1,13 @@
 #!/usr/bin/env bash
-# Install standalone completions from the same definitions as the combined CLI.
+# Install completions for the combined CLI.
 set -euo pipefail
 
 src="$(cd "$(dirname "$0")" && pwd)"
-case "$1" in
-    nxd) role=runtime ;;
-    nxc) role=tools ;;
-    *) echo "unknown completion command: $1" >&2; exit 2 ;;
-esac
+[[ "$1" == nxd ]] || { echo "unknown completion command: $1" >&2; exit 2; }
 
 install_completion() {
     local input="$1" output="$2"
-    mkdir -p "$(dirname "$output")"
-    awk -v role="$role" '
-        /^[[:space:]]*# @nexus (runtime|tools|both)$/ {
-            skip = ($3 != "both" && $3 != role)
-            next
-        }
-        skip { next }
-        role == "tools" { gsub(/nxd/, "nxc") }
-        { print }
-    ' "$src/$input" > "$output"
-    chmod 0644 "$output"
+    install -Dm0644 "$src/$input" "$output"
 }
 
 if [[ "${3:-}" == --archive ]]; then

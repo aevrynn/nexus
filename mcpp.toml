@@ -91,8 +91,6 @@ profile-linux-base = [
     "ssmapi", "reverse-tunnel", "bridge", "tor", "dns-dhcp", "dns-mdns",
     "openvpn", "openconnect",
 ]
-# Share the libraries, but keep the management table out of the forwarding entry.
-split-tools = { implies = ["management"], defines = ["NEXUS_RUNTIME_ONLY", "NEXUS_SPLIT_TOOLS"] }
 # The root always enables its defaults. Exclude the same sources when a
 # direct build explicitly selects the runtime or client profile.
 runtime-only = { defines = ["NEXUS_RUNTIME_ONLY"], sources = [
@@ -155,7 +153,6 @@ http-client = { implies = ["tls", "net-core/http1-tls-client"], defines = ["NEXU
     "src/app/tools/rule_fetch.cpp", "!src/app/tools/rule_fetch_disabled.cpp",
     "src/app/tools/fetch/tools_fetch_types.cppm", "src/app/tools/fetch/tools_fetch_h2_disabled.cppm",
     "src/app/tools/fetch/tools_fetch_h3_disabled.cppm", "src/app/tools/fetch/tools_fetch.cpp",
-    "!src/app/tools/fetch/tools_fetch_disabled.cpp",
 ] }
 http-client-h2 = { implies = ["http-client", "http2-client"], sources = [
     "src/app/runtime/http/rule_fetch_h2.cppm", "src/app/runtime/http/rule_fetch_h2.cpp",
@@ -180,8 +177,7 @@ wireguard = ["crypto", "protocols/wireguard"]
 # The host feature works with external mesh ports. The bundled plugin
 # requires the WireGuard transport and can also be selected statically.
 tailscale = ["mesh-endpoint", "wireguard", "protocols/tailscale"]
-ip-port = { implies = ["relay-runtime/plugin-ip", "relay-runtime/mesh-outbound"], sources = [
-    "src/app/runtime/endpoints/plugin_endpoint.cppm",
+ip-port = { implies = ["relay-runtime/plugin-ip"], sources = [
     "src/app/runtime/dns/vpn_dns_bridge.cpp", "!src/app/runtime/dns/vpn_dns_bridge_disabled.cpp",
 ] }
 ip-tls-memory = ["ip-port", "tls", "relay-runtime/ip-tls-memory"]
@@ -190,7 +186,7 @@ endpoint-system-tun = { implies = ["ip-port"], sources = [
     "src/app/runtime/endpoints/endpoint_system_tun.cpp",
     "!src/app/runtime/endpoints/endpoint_system_tun_disabled.cppm",
 ] }
-mesh-endpoint = { implies = ["ip-port", "tls", "http2-client"], sources = [
+mesh-endpoint = { implies = ["ip-port", "relay-runtime/mesh-outbound", "tls", "http2-client"], sources = [
     "src/app/runtime/mesh/mesh_workers.cppm", "src/app/runtime/mesh/mesh_link.cppm",
     "src/app/runtime/mesh/mesh_channels.cppm", "src/app/runtime/mesh/mesh_http.cppm",
     "src/app/runtime/mesh/mesh_device.cppm", "src/app/runtime/mesh/mesh_management.cppm",
@@ -328,9 +324,7 @@ bridge = { sources = [
     "src/app/runtime/services/svc_bridge_posix.cpp", "src/app/runtime/services/svc_bridge_windows.cpp",
 ] }
 service-control = { sources = ["src/app/runtime/services/svc_control.cpp"] }
-tor = { implies = ["relay-runtime/tor", "service-control"], sources = [
-    "src/app/runtime/services/tor_config.cppm", "src/app/runtime/services/svc_tor.cpp",
-] }
+tor = ["protocols/tor", "service-control"]
 android-sidecar = ["net-core/android-sidecar"]
 
 [feature-deps.management]
@@ -535,19 +529,9 @@ kind = "lib"
 kind = "entry"
 main = "src/app/cli/main.cpp"
 
-[targets.nexus-tools-cli]
-kind = "entry"
-main = "src/app/cli/tools_main.cpp"
-required_features = ["split-tools"]
-
 [targets.nxd]
 kind = "bin"
 main = "src/app/cli/main.cpp"
-
-[targets.nxc]
-kind = "bin"
-main = "src/app/cli/tools_main.cpp"
-required_features = ["split-tools"]
 
 [test]
 discover = [

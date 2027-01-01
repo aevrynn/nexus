@@ -2,7 +2,7 @@
 
 本文档说明 Nexus 规则集（`routing { rulesets { ... } }` 与 `dns { rulesets { ... } }`）的 3 种加载类型、9 种外部格式、独立 KDL 2.0 规则集、全部 40+ 谓词词汇表，以及 BEVE / NXMM / SRS 离线编译与互转规范，与 `src/app/config/rule_set_parse.cppm` 及 `src/net/rules/` 当前源码 100% 一致。
 
-> **相关参考**：[主配置总纲](spec.md) · [`dns` 与 `routing` 详表](dns-and-routing.md) · [规则集二进制格式架构](../architecture/rule-set-format.md) · [CLI `nxc rule`](../reference/cli.md)
+> **相关参考**：[主配置总纲](spec.md) · [`dns` 与 `routing` 详表](dns-and-routing.md) · [规则集二进制格式架构](../architecture/rule-set-format.md) · [CLI `nxd rule`](../reference/cli.md)
 
 ---
 
@@ -97,21 +97,21 @@ or {
 
 ## 4. 离线校验与格式转换
 
-`nxc rule convert` 依次接受输入格式、输出格式、输入路径和输出路径。输出路径使用 `-` 时写入标准输出。以下示例使用 Linux 的工具包，macOS、Windows 和组合开发版将 `nxc` 换为 `nxd`。覆盖已有文件需显式传入 `--overwrite`。
+`nxd rule convert` 依次接受输入格式、输出格式、输入路径和输出路径。输出路径使用 `-` 时写入标准输出。以下示例使用 Linux 的工具包，macOS、Windows 和组合开发版将 `nxd` 换为 `nxd`。覆盖已有文件需显式传入 `--overwrite`。
 
 ```bash
 # 规范化 KDL 时经由 BEVE 往返，输入和输出格式必须不同
-nxc rule convert kdl beve rules.kdl - | nxc rule convert beve kdl - -
+nxd rule convert kdl beve rules.kdl - | nxd rule convert beve kdl - -
 
 # 在 KDL 和 BEVE 之间往返转换
-nxc rule convert kdl beve rules.kdl rules.beve
-nxc rule convert beve kdl rules.beve rules-roundtrip.kdl
+nxd rule convert kdl beve rules.kdl rules.beve
+nxd rule convert beve kdl rules.beve rules-roundtrip.kdl
 
 # 将 SRS 转换为只读 NXMM 索引，需要启用 srs 特性
-nxc rule convert srs nxmm geosite.srs geosite.nxmm
+nxd rule convert srs nxmm geosite.srs geosite.nxmm
 
 # 将外部规则集转换为 KDL
-nxc rule convert srs kdl geoip.srs geoip.kdl
-nxc rule convert classical kdl classical.txt classical.kdl
-nxc rule convert adguard kdl adguard.txt adguard.kdl
+nxd rule convert srs kdl geoip.srs geoip.kdl
+nxd rule convert classical kdl classical.txt classical.kdl
+nxd rule convert adguard kdl adguard.txt adguard.kdl
 ```

@@ -143,7 +143,7 @@ namespace config {
         for (auto& child : node.children) {
             if (child.name == "plugin") {
                 auto name = argument(child);
-                if (!name || !valid_name(*name) || !child.properties.empty() || (out.tor && *name == "tor") ||
+                if (!name || !valid_name(*name) || !child.properties.empty() ||
                     std::ranges::find(out.plugins, *name, &PluginService::name) != out.plugins.end())
                     return error("invalid or duplicate service plugin name");
                 PluginService service{.name = *name};
@@ -328,34 +328,6 @@ namespace config {
                 cfg.mtu = static_cast<std::uint16_t>(mtu);
                 if (child.properties.size() != expected) return error("unsupported bridge property");
                 out.bridge = std::move(cfg);
-            } else if (child.name == "tor") {
-                if (out.tor || child.tag || !child.arguments.empty() || !child.children.empty() ||
-                    std::ranges::find(out.plugins, child.name, &PluginService::name) != out.plugins.end())
-                    return error("invalid or duplicate tor service");
-                TorServiceConfig cfg{};
-                static constexpr std::string_view names[] = {
-                    "socks-host", "control-host", "control-password", "cookie-hex",
-                    "socks-port", "control-port", "isolate-streams", "allow-remote-socks"};
-                static constexpr PropertyIndex index{names};
-                Value const* fields[std::size(names)];
-                auto valid = index.collect(child, fields);
-                std::uint64_t sp = cfg.socks_port, cp = cfg.control_port;
-                if (!read_service_fields(fields,
-                    {&cfg.socks_host, &cfg.control_host, &cfg.control_password, &cfg.cookie_hex},
-                    {&sp, &cp}, {&cfg.isolate_streams, &cfg.allow_remote_socks})) return error("invalid tor property");
-                if (!sp || sp > 65535 || !cp || cp > 65535 || !valid)
-                    return error("invalid tor service configuration");
-                cfg.socks_port = static_cast<std::uint16_t>(sp);
-                cfg.control_port = static_cast<std::uint16_t>(cp);
-                out.tor = std::move(cfg);
-            } else if (child.name == "derp-server") {
-                if (std::ranges::find(out.plugins, child.name, &PluginService::name) != out.plugins.end())
-                    return error("duplicate service: ", child.name);
-                // The bundled spelling is shorthand for a service role with
-                // this complete node as its structured options document.
-                g::KdlDocument options;
-                options.push_back(std::move(child));
-                out.plugins.push_back({"derp-server", {.library = "builtin:derp", .structured_options = std::move(options)}});
             } else {
                 return error("unsupported service node: ", child.name);
             }

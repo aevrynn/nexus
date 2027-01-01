@@ -14,15 +14,34 @@ namespace tor {
     }
     auto view(std::string_view value) noexcept -> nx_option_text { return {value.data(), value.size()}; }
 
-    auto prepare_outbound(nx_host_v1 const*, char const* options, std::size_t size,
-                          nx_passwords_v1 const* passwords) noexcept -> void* {
-        if (passwords || (!options && size)) return nullptr;
-        auto mode = text({options, size});
-        auto isolation = socks::Isolation::per_stream;
-        if (mode == "shared") isolation = socks::Isolation::shared;
-        else if (!mode.empty() && mode != "isolate") return nullptr;
+    auto prepare_outbound(nx_host_v1 const*, nx_options_v1 const* options) noexcept -> void* try {
+        if (!nx_options_valid(options)) return nullptr;
+        auto reject = [&](char const* field) -> void* {
+            nx_options_error(options, field);
+            return nullptr;
+        };
+        if (options->passwords) return reject("options");
+        if (!nx_options_has_server(options)) return reject("server");
+        auto host = text(options->server_host);
+        if (host.contains('\0') || host.find_first_of("\r\n") != host.npos) return reject("server");
+        std::optional<bool> isolate, remote;
+        for (auto const& node : std::span{options->nodes, options->count}) {
+            if (!node.name.data) return reject("options");
+            auto name = text(node.name);
+            if (name != "isolate-streams" && name != "allow-remote-socks") return reject("options");
+            auto& setting = name == "isolate-streams" ? isolate : remote;
+            if (setting || node.tag.data || node.argument_count != 1 || !node.arguments ||
+                node.property_count || node.child_count || node.arguments->tag.data ||
+                node.arguments->kind != NX_OPTION_BOOL || node.arguments->boolean > 1 ||
+                node.arguments->file != NX_OPTION_NO_FILE)
+                return reject(name == "isolate-streams" ? "isolate-streams" : "allow-remote-socks");
+            setting = node.arguments->boolean != 0;
+        }
+        if (!remote.value_or(false) && host != "127.0.0.1" && host != "::1" && host != "localhost")
+            return reject("allow-remote-socks");
+        auto isolation = isolate.value_or(true) ? socks::Isolation::per_stream : socks::Isolation::shared;
         return std::make_unique<Configuration>(std::in_place_type<socks::Policy>, isolation).release();
-    }
+    } catch (...) { return nullptr; }
 
     auto setup_step(void const* configuration, std::uint64_t* scratch, nx_destination const* target,
                     std::uint8_t* buffer, std::size_t capacity, std::size_t received, std::size_t* count) noexcept
@@ -62,8 +81,9 @@ namespace tor {
                 !node.arguments || node.property_count || node.child_count || field == Field::options)
                 return std::unexpected(field);
             auto const& argument = *node.arguments;
-            if (argument.tag.data || argument.file != NX_OPTION_NO_FILE) return std::unexpected(field);
+            if (argument.tag.data) return std::unexpected(field);
             if (field == Field::port) {
+                if (argument.file != NX_OPTION_NO_FILE) return std::unexpected(field);
                 std::uint64_t number;
                 if (argument.kind == NX_OPTION_UINT) number = argument.u64;
                 else if (argument.kind == NX_OPTION_INT && argument.i64 > 0)
@@ -74,24 +94,41 @@ namespace tor {
             } else {
                 if (argument.kind != NX_OPTION_STRING || !argument.text.data || !argument.text.size)
                     return std::unexpected(field);
-                if (field == Field::host) result.host = text(argument.text);
-                else if (field == Field::password) result.password = text(argument.text);
-                else result.cookie = text(argument.text);
+                if (field == Field::host) {
+                    if (argument.file != NX_OPTION_NO_FILE) return std::unexpected(field);
+                    result.host = text(argument.text);
+                    continue;
+                }
+                if (!result.password.empty() || !result.cookie.empty()) return std::unexpected(field);
+                nx_option_text file{};
+                if (nx_options_file(&options, &argument, &file) || !file.data || !file.size)
+                    return std::unexpected(field);
+                if (field == Field::cookie) result.cookie = text(file);
+                else {
+                    result.password = text(file);
+                    if (result.password.ends_with('\n')) {
+                        result.password.remove_suffix(1);
+                        if (result.password.ends_with('\r')) result.password.remove_suffix(1);
+                    }
+                    if (result.password.empty()) return std::unexpected(field);
+                }
             }
         }
         if (auto ok = result.validate(); !ok) return std::unexpected(ok.error());
         return result;
     }
 
-    auto prepare_service(nx_options_v1 const* options, void** configuration) noexcept -> int {
+    auto prepare_service(nx_options_v1 const* options, void** configuration) noexcept -> int try {
         if (!configuration) return -1;
         *configuration = nullptr;
-        if (!nx_options_valid(options) || options->passwords) return nx_options_error(options, "options");
+        if (!nx_options_valid(options)) return -1;
         auto settings = parse_settings(*options);
         if (!settings) return nx_options_error(options, control::name(settings.error()));
+        if (options->passwords && (options->passwords->count != 1 ||
+            (settings->password.empty() && settings->cookie.empty()))) return nx_options_error(options, "options");
         *configuration = std::make_unique<Configuration>(std::in_place_type<control::Service>, *settings).release();
         return NX_READY;
-    }
+    } catch (...) { return -1; }
 
     auto start(void* configuration, void*, nx_service_emit) noexcept -> int {
         auto service = std::get_if<control::Service>(static_cast<Configuration*>(configuration));
@@ -148,8 +185,8 @@ namespace tor {
         return NX_READ_PREFIX;
     }
 
-    constexpr nx_setup_v1 setup{
-        NX_SETUP_ABI, sizeof(nx_setup_v1), socks::words, NX_SETUP_REMOTE_DOMAIN, prepare_outbound, setup_step
+    constexpr nx_setup_v2 setup{
+        NX_SETUP_ABI, sizeof(nx_setup_v2), socks::words, NX_SETUP_REMOTE_DOMAIN, prepare_outbound, setup_step
     };
     constexpr nx_service_v1 lifecycle{NX_SERVICE_ABI, sizeof(nx_service_v1), start, nullptr, stop};
     constexpr nx_control_v1 commands{

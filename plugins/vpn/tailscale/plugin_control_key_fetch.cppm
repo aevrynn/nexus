@@ -6,7 +6,7 @@ import plugin.tailscale.control;
 export namespace tailscale::control_key_fetch {
     using Clock = std::chrono::steady_clock;
 
-    inline constexpr std::string_view default_control_url = "https://controlplane.tailscale.com";
+#include "control_defaults.inc"
     inline constexpr std::uint16_t default_capability_version = 148;
     inline constexpr std::size_t max_key_response_bytes = 64 << 10;
     inline constexpr std::size_t max_url_bytes = 2048;

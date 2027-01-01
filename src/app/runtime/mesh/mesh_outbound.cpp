@@ -287,14 +287,21 @@ namespace cli::mesh_outbound {
         mesh_endpoint::set_metadata_change_hook(fn);
     }
 
-    auto endpoint_status(std::string_view endpoint_tag) noexcept -> EndpointStatus {
+    auto endpoint_status(std::string_view endpoint_tag, std::string* default_url) noexcept -> EndpointStatus {
         auto binding=lookup(endpoint_tag);
         if (!binding) return {};
         EndpointStatus out{.registered=true};
+        struct Sink { EndpointStatus& out; std::string* fallback; } sink{out,default_url};
         nx_mesh_status status{};
-        binding->mesh->status(binding->configuration,&status,[](void* c,nx_mesh_value const* value) {
-            if (value->kind==NX_MESH_LOGIN_URL) static_cast<EndpointStatus*>(c)->auth_url=view(value->text);
-        },&out);
+        binding->mesh->status(binding->configuration,&status,[](void* c,nx_mesh_value const* value) noexcept {
+            if (!value || !value->text.data) return;
+            auto& target=*static_cast<Sink*>(c);
+            try {
+                if (value->kind==NX_MESH_LOGIN_URL) target.out.auth_url=view(value->text);
+                else if (value->kind==NX_MESH_DEFAULT_CONTROL_URL && target.fallback)
+                    *target.fallback=view(value->text);
+            } catch (...) { /* Reporting cannot interrupt the endpoint. */ }
+        },&sink);
         out.control_connected=status.connected;
         out.needs_login=status.needs_login;
         out.home_derp=status.region;

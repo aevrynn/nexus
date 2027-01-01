@@ -43,8 +43,7 @@ def mcpp_inputs(record, target):
     if last["status"] != "ok":
         raise RuntimeError("no successful mcpp build")
     result = json.loads(Path(last["result"]).read_text(encoding="utf-8"))["data"]
-    hosts = {"nxd", "nxc"} if target == "linux" else {"nxd"}
-    if not any(item["name"] in hosts and item["kind"] == "bin" for item in result["artifacts"]):
+    if not any(item["name"] == "nxd" and item["kind"] == "bin" for item in result["artifacts"]):
         raise RuntimeError("no protocol host in the mcpp build")
     database = result.get("compileDatabase")
     cxx = None

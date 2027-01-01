@@ -92,8 +92,7 @@ export namespace relay::quic_app {
                 nx_protocol_extension(api, NX_QUIC_PROFILE_EXTENSION, NX_QUIC_PROFILE_ABI));
             auto* tunnel = static_cast<nx_quic_tunnel_v1 const*>(
                 nx_protocol_extension(api, NX_QUIC_TUNNEL_EXTENSION, NX_QUIC_TUNNEL_ABI));
-            if (!nx_quic_application_valid(application) || !nx_quic_profile_valid(factory, tunnel) ||
-                !api->release || !(api->capabilities & NX_KDL_OPTIONS))
+            if (!nx_quic_application_valid(application) || !nx_quic_profile_valid(factory, tunnel) || !api->release)
                 return std::unexpected("incompatible QUIC application descriptor");
             auto binding = std::make_unique<Binding>();
             binding->api = api;

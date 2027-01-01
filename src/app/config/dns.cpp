@@ -173,8 +173,8 @@ namespace config {
                         return error("invalid DNS dhcp/mdns server properties");
                     server_entry.kind = (*type=="dhcp") ? DnsServerKind::dhcp : DnsServerKind::mdns;
                     if (iface) server_entry.interface_name = *iface;
-                } else if (*type=="tailscale" || *type=="openvpn" || *type=="openconnect" || *type=="plugin") {
-                    server_entry.kind = *type=="tailscale" ? DnsServerKind::tailscale :
+                } else if (*type=="mesh" || *type=="tailscale" || *type=="openvpn" || *type=="openconnect" || *type=="plugin") {
+                    server_entry.kind = (*type=="mesh" || *type=="tailscale") ? DnsServerKind::mesh :
                                         *type=="openvpn" ? DnsServerKind::openvpn :
                                         *type=="openconnect" ? DnsServerKind::openconnect : DnsServerKind::plugin;
                     auto ep=text_property(child,"endpoint");

@@ -171,9 +171,8 @@ namespace provider::detail {
         auto emit_ts_endpoint(kdl_emit::Writer& os, ParsedProxy const& p,
                               DetailSecretWriter& write_secret, std::string_view fallback_ca)
             -> std::expected<void, std::string> {
-            if (!p.ts_control_url.empty() &&
-                (p.ts_control_url.starts_with("https://") || p.ts_control_url.starts_with("http://")))
-                os.quoted_line("    control-url ", p.ts_control_url);
+            if (auto host = kdl_emit::emit_mesh_control_url(os, p.ts_control_url, p.tag); !host)
+                return std::unexpected(std::move(host.error()));
             if (!p.ts_auth_key.empty()) {
                 auto af = write_secret(p.tag + "-ts-authkey", p.ts_auth_key);
                 if (!af) return std::unexpected(af.error());

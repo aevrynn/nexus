@@ -449,6 +449,23 @@ export namespace provider::kdl_emit {
         return {};
     }
 
+    // Omission selects the module default. An invalid custom URL must never
+    // redirect the supplied authentication key to that default.
+    inline auto emit_mesh_control_url(Writer& os, std::string_view url, std::string_view tag)
+        -> std::expected<std::string_view, std::string> {
+        if (url.empty()) return std::string_view{};
+        bool http = url.starts_with("http://");
+        if (!http && detail::lower_ascii(url.substr(0, 8)) != "https://")
+            return provider_error("invalid control-url on ", tag);
+        auto authority = url.substr(http ? 7 : 8);
+        authority = authority.substr(0, authority.find('/'));
+        if (authority.empty() || authority.contains('@') || url.find_first_of("?#") != url.npos)
+            return provider_error("invalid control-url on ", tag);
+        os.quoted_line("    control-url ", url);
+        if (auto hp = platform::split_host_port(authority)) return hp->host;
+        return authority;
+    }
+
     struct L3CommonParams {
         bool system = false;
         std::string_view interface_name{};

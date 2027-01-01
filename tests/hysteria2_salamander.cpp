@@ -39,7 +39,7 @@ quic {{ salamander-password-file "{0}"; }}
 )",path));
     if (!block || !std::ranges::equal(block->files(),std::array<std::string_view,2>{path,path})) return 16;
     auto binding = qa::Binding::load(
-        {.library="builtin:hysteria2",.structured_options=std::move(*block)},false,nullptr);
+        {.library="module:hysteria2",.structured_options=std::move(*block)},false,nullptr);
     if (!binding || (*binding)->settings.prefix != salt.size()) return 14;
     auto transform = [&](std::span<std::uint8_t> bytes) {
         std::vector<std::uint8_t> data(salt.begin(),salt.end());

@@ -47,6 +47,10 @@ export namespace relay::udp_runtime {
             std::unique_ptr<Group> group;
             std::unique_ptr<Listener> listener;
         };
+        struct DynamicRevision {
+            std::uint64_t admission = 0;
+            std::uint64_t credentials = 0;
+        };
         struct Generation {
             std::unique_ptr<udp_io::io_context> owned_context;
             platform::SocketBinding binding;
@@ -61,7 +65,7 @@ export namespace relay::udp_runtime {
             std::vector<DynamicBase> dynamic_bases;
             std::atomic_bool dynamic_stopped{false};
             std::vector<DynamicActive> dynamic_active;
-            std::vector<std::uint64_t> dynamic_revisions;
+            std::vector<DynamicRevision> dynamic_revisions;
             std::vector<std::pair<std::unique_ptr<Listener>,std::unique_ptr<Group>>> retired_dynamic;
             std::optional<detail::UdpDnsConfig> started_dns_config;
             dns::TlsQueryMaintenance dns_tls_maintenance;
@@ -105,10 +109,10 @@ export namespace relay::udp_runtime {
             if (!g.started_dns_config || g.dynamic_bases.empty()) return true;
             reap_retired(g);
             if (g.dynamic_revisions.size() != g.dynamic_bases.size())
-                g.dynamic_revisions.assign(g.dynamic_bases.size(), 0);
+                g.dynamic_revisions.assign(g.dynamic_bases.size(), DynamicRevision{});
             bool changed = g.dynamic_stopped.load(std::memory_order_acquire);
             for (std::size_t i = 0; i < g.dynamic_bases.size(); ++i)
-                if (g.dynamic_revisions[i] != g.dynamic_bases[i].users->revision()) { changed = true; break; }
+                if (g.dynamic_revisions[i].admission != g.dynamic_bases[i].users->revision()) { changed = true; break; }
             // Per-flow quota and close requests are checked by the live
             // listener. Idle control polls need only inspect directory epochs.
             if (!changed) return g.retired_dynamic.empty();
@@ -129,27 +133,31 @@ export namespace relay::udp_runtime {
             reap_retired(g);
             if (g.ingress->generation() > g.generation) {
                 for (std::size_t i = 0; i < g.dynamic_bases.size(); ++i)
-                    g.dynamic_revisions[i] = g.dynamic_bases[i].users->revision();
+                    g.dynamic_revisions[i].admission = g.dynamic_bases[i].users->revision();
                 return g.retired_dynamic.empty();
             }
-            if (restart) std::ranges::fill(g.dynamic_revisions, 0);
+            if (restart) for (auto& revision : g.dynamic_revisions) revision.admission = 0;
             containers::FlatHashSet<void const*> active;
             bool synced = true;
             for (std::size_t i = 0; i < g.dynamic_bases.size(); ++i) {
                 auto const& base = g.dynamic_bases[i];
                 auto revision = base.users->revision();
-                if (revision == g.dynamic_revisions[i]) continue;
-                auto snapshot = base.users->snapshot();
-                if (!plugin::publish_users(*base.directory, *snapshot, base.key_len)) {
-                    synced = false;
-                    continue;
+                auto& published = g.dynamic_revisions[i];
+                if (revision == published.admission) continue;
+                auto snapshot = base.users->credentials(base.key_len);
+                if (snapshot->revision != published.credentials) {
+                    if (!plugin::publish_users(*base.directory, snapshot->users)) {
+                        synced = false;
+                        continue;
+                    }
+                    published.credentials = snapshot->revision;
                 }
                 active.clear();
                 active.reserve(g.dynamic_active.size());
                 for (auto const& a : g.dynamic_active)
                     if (std::ranges::contains(a.group->endpoints, base.listen)) active.insert(a.entry.get());
                 bool complete = true;
-                for (auto const& entry : *snapshot) {
+                for (auto const& entry : *snapshot->accounts) {
                     if (entry->key_len != base.key_len || !entry->admits() || active.contains(entry.get())) continue;
                     auto owner = g.ingress->replay(base.binding, entry->key_span());
                     auto* state = g.registry.acquire(base.policy, g.binding, {std::move(owner), g.generation});
@@ -198,7 +206,7 @@ export namespace relay::udp_runtime {
                     }
                     active.insert(entry.get());
                 }
-                if (complete) g.dynamic_revisions[i] = revision;
+                if (complete) published.admission = revision;
                 else synced = false;
             }
             return synced && g.retired_dynamic.empty();

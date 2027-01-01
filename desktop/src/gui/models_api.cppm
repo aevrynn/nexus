@@ -31,27 +31,18 @@ namespace desktop_ui_helpers {
     };
 
     auto format_logs_snapshot(std::deque<desktop::LogEntrySnapshot> const& entries) -> std::string;
-    auto config_has_tun_inbound(std::string_view cfg_text) noexcept -> bool;
     auto validate_draft_config(
-        std::filesystem::path const& cfg_dir,
+        std::filesystem::path const& config_path,
         desktop::CoreSupervisor const& supervisor,
-        std::string const& payload,
-        bool is_en) -> desktop::ValidationResult;
-
-    struct StartPrepResult {
-        bool ok = false;
-        std::string composed_text;
-        std::string error_message;
-        ControlConfigParsed control;
-    };
+        std::string_view payload,
+        bool is_en) -> std::expected<ControlConfigParsed, std::string>;
 
     auto sanitize_http_error(int status_code, std::string_view body, bool en) -> std::string;
     auto prepare_config_before_start(
-        std::filesystem::path const& cfg_dir,
         std::filesystem::path const& config_path,
         desktop::CoreSupervisor const& supervisor,
-        std::string composed_text,
-        bool is_en) -> StartPrepResult;
+        std::string_view composed_text,
+        bool is_en) -> std::expected<ControlConfigParsed, std::string>;
     auto apply_tun_probe_to_ui(nexus_ui::AppWindow& ui, desktop::TunPrivilegeProbe const& p) -> void;
     auto resolve_tun_elevation_for_start(
         std::filesystem::path const& binary_path,

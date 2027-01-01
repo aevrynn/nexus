@@ -359,15 +359,15 @@ namespace {
         auto options = config::PluginSpec::parse_options("version 6\n");
         require(options.has_value());
         snell.config.plugin.emplace(config::PluginSpec{
-            .library = "builtin:snell", .structured_options = std::move(*options)});
+            .library = "module:snell", .structured_options = std::move(*options)});
         cfg.physical_index.emplace(snell.name, 2);
         config::MeshEndpoint ts{}; ts.hostname = "corp-host"; ts.l3.interface_name = "ts0";
-        cfg.endpoints.push_back(config::NamedEndpoint{"corp-net", config::EndpointKind::mesh, ts});
+        cfg.endpoints.push_back(config::NamedEndpoint{"corp-net", ts});
         config::IpListenerEndpoint ov{};
-        ov.application.library = "builtin:openvpn";
+        ov.application.library = "module:openvpn";
         ov.listen_port = 1194;
         ov.addresses = {"10.8.0.1/24"};
-        cfg.endpoints.push_back(config::NamedEndpoint{"srv-vpn", config::EndpointKind::ip_listener, ov});
+        cfg.endpoints.push_back(config::NamedEndpoint{"srv-vpn", ov});
 
         auto m_snell = cli::run_detail::resolve_outbound_member_meta(cfg, "edge-fast");
         require(m_snell.type == "snell" && m_snell.kind == "outbound" && m_snell.version == 6);

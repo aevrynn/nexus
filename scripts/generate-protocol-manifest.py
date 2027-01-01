@@ -15,6 +15,7 @@ from protocol_toolchain import DEPENDENCIES, PLATFORMS, PLUGINS, ROOT
 
 HOST = ROOT / "src/protocols"
 EDITOR = ROOT / "tools/plugin-sdk/editor.js"
+ANDROID_WORKSPACE = ROOT / "android/core-bridge/src/main/kotlin/org/nexus/android/bridge/workspace"
 ROLES = ("inbound", "outbound", "endpoint", "service")
 NOTICE = "// Generated from plugins/plugins.toml by scripts/generate-protocol-manifest.py."
 
@@ -132,7 +133,10 @@ def generate():
     app_features = read(ROOT / "mcpp.toml")["features"]
     sources, platforms, adapters, types = {}, {}, {}, []
     for module, entry in modules.items():
-        fields(entry, ("family", "feature", "platforms", "type"), ("dependencies",))
+        required = ("family", "feature", "platforms", "type")
+        if module == "tailscale":
+            required += ("default_control_url",)
+        fields(entry, required, ("dependencies",))
         if not re.fullmatch("[a-z][a-z0-9]{0,254}", module) or entry["family"] not in ("proxy", "vpn", "service"):
             raise ValueError(f"invalid module directory for {module}")
         path = entry["family"] + "/" + module
@@ -183,9 +187,9 @@ def generate():
                     raise ValueError(f"{name}: unknown {role} features {sorted(missing)}")
                 if role not in implicit:
                     groups[role].append(name)
-            # A service can be invoked solely through a declared library.
-            # Other implicit roles need an explicit role to create them.
-            alias_service = entry["family"] == "service" and implicit == gates.keys() == {"service"}
+            # A library alias can select a service and its other roles
+            # independently without reserving a native KDL spelling.
+            alias_service = entry["family"] == "service" and "service" in gates and implicit == gates.keys()
             if not alias_service and not implicit < gates.keys():
                 raise ValueError(f"{name}: expected an explicit role or an alias-only service")
             types.append((module, name, selector, gates))
@@ -193,7 +197,16 @@ def generate():
     def ordered(rows):
         return "".join(rows[key] + "\n" for key in sorted(rows))
 
+    # Emit the authority only for its consumers. The host can load another
+    # mesh implementation and never supplies a control URL on its behalf.
+    control = modules["tailscale"]["default_control_url"]
+    if not isinstance(control, str) or not re.fullmatch(r"https://[A-Za-z0-9.-]+", control):
+        raise ValueError("invalid default Tailscale control URL")
     return {
+        PLUGINS / "vpn/tailscale/control_defaults.inc":
+            f'{NOTICE}\n    inline constexpr std::string_view default_control_url = "{control}";\n',
+        ANDROID_WORKSPACE / "TailscaleDefaults.kt":
+            f'{NOTICE}\npackage org.nexus.android.bridge.workspace\n\nconst val TAILSCALE_CONTROL_URL = "{control}"\n',
         PLUGINS / "plugins.list": ordered(sources),
         ROOT / "packaging/protocol-modules.list": ordered(platforms),
         HOST / "module_adapters.inc": NOTICE + "\n" + ordered(adapters),

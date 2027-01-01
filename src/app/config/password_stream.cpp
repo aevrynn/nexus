@@ -55,7 +55,7 @@ namespace config {
         if (!tag || !kdl::valid_name(*tag) || node.properties.size()!=1 || !type || *type!=kind) return error("invalid ", label, " inbound");
         result.type = Inbound::admission;
         auto& config = result.admission.emplace();
-        if (!external) result.plugin.emplace().library = std::format("builtin:{}", kind);
+        if (!external) result.plugin.emplace().library = std::format("module:{}", kind);
         bool listen=false,auth=false,tls=false;
         for (auto const& child:node.children) {
             if (external && PluginSpec::is_field(child.name)) continue;
@@ -131,7 +131,7 @@ namespace config {
         Node& node, std::string_view kind, TcpProxyOutbound& result) -> std::expected<void, std::string> {
         Node carrier{.name = node.name, .arguments = node.arguments};
         carrier.children.reserve(node.children.size() + 1);
-        carrier.children.push_back(Node{.name = "library", .arguments = {{std::format("builtin:{}", kind), {}}}});
+        carrier.children.push_back(Node{.name = "library", .arguments = {{std::format("module:{}", kind), {}}}});
         Node options{.name = "options"};
         bool authentication = false;
         for (auto& child : node.children) {

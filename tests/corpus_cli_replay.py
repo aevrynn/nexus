@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Fast end-to-end adversarial corpus replay against the `nxd` and `nxc` commands.
+"""Fast end-to-end adversarial corpus replay against the `nxd` commands.
 
 Feeds malformed/hostile KDL 2.0 configs, external subscriptions (URI/Base64/Clash/sing-box/OVPN),
-and rule-set inputs into `nxd check`, `nxc convert-config`, and `nxc rule convert`, verifying
+and rule-set inputs into `nxd check`, `nxd convert-config`, and `nxd rule convert`, verifying
 zero crashes (no negative signal exit codes), zero hangs, and strict rejection of invalid inputs.
 """
 import subprocess
@@ -26,7 +26,7 @@ def run_cli(binary: Path, args: list[str], stdin_bytes: bytes | None = None) -> 
 
 def main() -> int:
     if len(sys.argv) not in (2, 3):
-        print(f"usage: {sys.argv[0]} <nxd> [nxc]", file=sys.stderr)
+        print(f"usage: {sys.argv[0]} <nxd> [management-binary]", file=sys.stderr)
         return 2
     binary = Path(sys.argv[1]).resolve(strict=True)
     tools = Path(sys.argv[2]).resolve(strict=True) if len(sys.argv) == 3 else binary

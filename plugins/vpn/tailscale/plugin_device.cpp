@@ -67,7 +67,12 @@ namespace tailscale {
                 return d.mesh_.receive_udp(d.host_.context,ep,out,n,received);
             },
         };
-        port_.reset(services_.port.create(services_.keys.host,key.data(),&callbacks));
+        // The socket already belongs to this worker. Forward its borrowed
+        // operations once so direct traffic needs no per-packet trampoline.
+        auto* udp=nx_mesh_udp_batch(&mesh_);
+        port_.reset(udp && services_.batch ?
+            services_.batch->create(services_.keys.host,key.data(),&callbacks,udp) :
+            services_.port.create(services_.keys.host,key.data(),&callbacks));
     }
     auto Device::open() -> bool {
         return port_ && (!options_.discover_paths || paths_.public_key()) &&

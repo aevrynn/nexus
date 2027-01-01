@@ -185,7 +185,7 @@ services { acme directory-url="https://acme.example/dir" email="a@b.c" state-dir
         if (!parsed || parsed->inbounds.size() != 2 || !parsed->inbounds.back().http ||
             !parsed->inbounds.back().listen_ipv6 || !std::ranges::contains(parsed->log_protected_paths, std::string("/tmp/ech.key"))) return failed();
         auto const& listener = *parsed->inbounds.back().http;
-        if (!listener.plugin || listener.plugin->library != "builtin:naive" || listener.certificate_provider != "acme" || !listener.certificate_file.empty() || !listener.private_key_file.empty() ||
+        if (!listener.plugin || listener.plugin->library != "module:naive" || listener.certificate_provider != "acme" || !listener.certificate_file.empty() || !listener.private_key_file.empty() ||
             listener.ech_key_file != "/tmp/ech.key" || listener.alpn.size() != 1 || listener.alpn.front() != "h2" ||
             listener.listen.tcp_keepalive != true) return failed();
         for (auto field : {"certificate-file \"/tmp/cert\"", "private-key-file \"/tmp/key\"", "cert-hot-reload #true"})

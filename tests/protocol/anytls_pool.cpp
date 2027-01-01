@@ -15,7 +15,7 @@ namespace {
         relay::plugin::Options options;
         auto block = config::PluginSpec::parse_options(input);
         require(block.has_value());
-        auto assigned = options.assign(config::PluginSpec{.library = "builtin:anytls",
+        auto assigned = options.assign(config::PluginSpec{.library = "module:anytls",
                                                           .structured_options = std::move(*block)});
         require(assigned.has_value());
         std::array<std::string_view, 1> passwords{"password"};

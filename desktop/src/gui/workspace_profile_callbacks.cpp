@@ -97,7 +97,7 @@ namespace desktop_ui_helpers {
             refresh_outbound_library(ctx);
         });
 
-        // 1ms live PUT /v1/groups/{tag} hot-switch on BOTH TUN and Non-TUN (optimistic UI + rollback on HTTP failure)!
+        // A pending configuration change can replace the active selector.
         ws.on_select_outbound([&ctx](slint::SharedString id_s) {
             bool const en = is_en_ui(ctx.ui);
             if (!require_writable_db(ctx)) return;
@@ -124,7 +124,8 @@ namespace desktop_ui_helpers {
 
             auto live_tag = desktop::resolve_live_switch_tag(ctx.doc, ob_id);
             auto decision = desktop::decide_live_group_switch(
-                ctx.supervisor.running(), ctx.running_selector_tag, ctx.running_selector_members, live_tag);
+                !ctx.applying_config && !ctx.host_transition_busy.load(std::memory_order_acquire) && ctx.supervisor.running(),
+                ctx.running_selector_tag, ctx.running_selector_members, live_tag);
             if (decision.can_live_switch) {
                 if (ctx.cached_groups) {
                     auto optimistic = *ctx.cached_groups;

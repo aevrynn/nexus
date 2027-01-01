@@ -1,14 +1,17 @@
 namespace {
 auto check_protocol_registration() -> void {
     static int instance;
+    static constexpr nx_configure_v1 factory{NX_CONFIGURE_ABI, sizeof(nx_configure_v1),
+        [](nx_host_v1 const*, uint32_t, nx_options_v1 const*) -> void* { return &instance; }};
+    static constexpr nx_extension extensions[]{{NX_CONFIGURE_EXTENSION, &factory}};
     static const nx_protocol_v4 local{
         .version = NX_PROTOCOL_ABI, .size = sizeof(nx_protocol_v4), .capabilities = NX_INBOUND,
-        .configure = [](nx_host_v1 const*, uint32_t, char const*, size_t) -> void* { return &instance; },
         .release = [](void*) { ++instance; },
         .open = [](void const*) -> void* { return &instance; },
         .close = [](void*) {},
         .handshake = [](void*, nx_destination*, uint8_t*, size_t, size_t, size_t*) { return -1; },
         .name = "local",
+        .extensions = extensions, .extension_count = std::size(extensions),
     };
     require(nexus_core_register_protocol(nullptr) != 0);
     require(nexus_core_register_protocol(&local) == 0);
@@ -57,7 +60,7 @@ auto check_protocol_registration() -> void {
     auto dir = make_temp_dir("nexus-static-plugin");
     auto file = dir / "local.kdl";
     auto check = [&](char const* name) {
-        std::ofstream(file) << R"(libraries { library "demo" builtin=")" << name << R"("; }
+        std::ofstream(file) << R"(libraries { - "demo" module=")" << name << R"("; }
 inbounds { demo "in" { listen host="127.0.0.1" port=1080; }; }
 outbounds { direct; }
 routing { final "direct"; }

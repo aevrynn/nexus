@@ -2,7 +2,7 @@
 
 Linux 发布包需要 glibc 2.39 或更高版本。部署前运行 `getconf GNU_LIBC_VERSION` 核对宿主机版本。
 
-`nexus` 包安装 `/usr/bin/nxd`、`/usr/lib/nexus/` 下的 18 个[协议模块](../../packaging/README.md#随包协议模块)和官方 systemd 单元 `nxd.service`。系统服务可独立运行。需要通过终端管理订阅、生成凭据或访问本地控制面时，另装 `nexus-tools` 包，使用其中的 `/usr/bin/nxc`。桌面包 `nexus-desktop` 提供 `nxui` 和私有内核 `nxd`。安装方式见[发行打包说明](../../packaging/README.md)，命令参数见 [CLI 参考](../reference/cli.md)。
+`nexus` 包安装 `/usr/bin/nxd`、`/usr/lib/nexus/` 下的 18 个[协议模块](../../packaging/README.md#随包协议模块)和官方 systemd 单元 `nxd.service`。管理命令也由 `nxd` 提供。
 
 ## 1. 标准目录布局与多实例隔离
 
@@ -21,23 +21,23 @@ Linux 发布包需要 glibc 2.39 或更高版本。部署前运行 `getconf GNU_
 
 单实例使用 `/etc/nexus/config.kdl`，例如执行 `systemctl start nxd.service`。模板实例 `nxd@office.service` 读取 `/etc/nexus/office.kdl`。两者都使用系统账号 `nexus`。
 
-使用 `systemctl stop nxd.service` 或 `nxc service stop` 停止系统服务。前台运行时可按 Ctrl+C 或发送 `SIGTERM`。Nexus 停止接入新连接，按 `shutdown-grace-ms` 排空现有会话，再撤销自己安装的转发规则、DNS 与策略路由并关闭设备。默认排空时间为零，最大为 30 秒。随包单元的 `TimeoutStopSec=45s` 给网络清理留出余量，进程退出后立即继续。
+使用 `systemctl stop nxd.service` 或 `nxd service stop` 停止系统服务。前台运行时可按 Ctrl+C 或发送 `SIGTERM`。Nexus 停止接入新连接，按 `shutdown-grace-ms` 排空现有会话，再撤销自己安装的转发规则、DNS 与策略路由并关闭设备。默认排空时间为零，最大为 30 秒。随包单元的 `TimeoutStopSec=45s` 给网络清理留出余量，进程退出后立即继续。
 
 排查停机残留时，在启动前和停止后分别运行 `ip -4 rule`、`ip -6 rule`、`ip -4 route show table all` 和 `ip -6 route show table all`。核对物理出口和自定义路由，并确认 TUN 已从 `resolvectl status` 消失。Nexus 保留运行期间由其他程序改动的对象。若日志提示清理无法确认，先查 `journalctl -u nxd.service -b`，不要清空整张路由表。
 
 - **前台单进程运行**：`nxd run` 以前台单进程模式运行，不自行 daemonize；默认随附单元直接执行 `/usr/bin/nxd run --config /etc/nexus/config.kdl`（或 `%i.kdl`，自定义相对路径部署时亦可按需追加 `-D <dir>`），确保信号、退出码与资源回收可由 `systemd` 直接追踪。
 - **启动前静态校验**：通过 `nxd check --config <file>`（或 `--config-dir <dir>`）在启动或重载前验证 KDL 2.0 语法、组件引用、DAG 环、凭据权限与编译特性，防止将坏配置带入运行态。
-- 官方单元重载时先执行 `/usr/bin/nxd check`，通过后执行 `/bin/kill -HUP $MAINPID`。也可用 `nxc control /run/nexus/control.sock reload` 或 `POST /v1/reload` 请求重载。收到 `pending` 后用操作 ID 查询最终结果。需要重启的变更会保留当前运行实例，详见[主配置规范 §5](../configuration/spec.md#5-热重载与重启边界矩阵)。
-- 可通过 `nxc control /run/nexus/control.sock status`、`connections`、`diagnostics`、HTTP 控制面 `/v1/*` 和 OpenMetrics `/metrics` 查看运行状态。启用 `--traffic-stats` 后发送 `SIGUSR1` 可向 `stderr` 输出即时流量快照。
+- 官方单元重载时先执行 `/usr/bin/nxd check`，通过后执行 `/bin/kill -HUP $MAINPID`。也可用 `nxd control /run/nexus/control.sock reload` 或 `POST /v1/reload` 请求重载。收到 `pending` 后用操作 ID 查询最终结果。需要重启的变更会保留当前运行实例，详见[主配置规范 §5](../configuration/spec.md#5-热重载与重启边界矩阵)。
+- 可通过 `nxd control /run/nexus/control.sock status`、`connections`、`diagnostics`、HTTP 控制面 `/v1/*` 和 OpenMetrics `/metrics` 查看运行状态。启用 `--traffic-stats` 后发送 `SIGUSR1` 可向 `stderr` 输出即时流量快照。
 - **最小权限与默认单元能力**：随附的 `nxd.service` / `nxd@.service` 通过 `/usr/lib/sysusers.d/nexus.conf` 使用静态低权系统用户 `User=nexus` / `Group=nexus`（确保 `/etc/nexus/secrets/` 下 `0600` 凭据文件与运行期 `euid` 属主一致）、`ProtectSystem=strict`、`ProtectKernelTunables=no`（允许按需调整 `rp_filter`）并默认授予 `AmbientCapabilities=CAP_NET_BIND_SERVICE CAP_NET_ADMIN`（及 `CapabilityBoundingSet` 同步收紧）以同时覆盖低端口监听、TUN、策略路由与 nftables `auto-redirect`，配套安装 polkit 规则 `50-nexus.rules` 以支持非 root 控制 `systemd-resolved`，且不启用会隔离宿主网络命名空间的 `PrivateNetwork`；仅运行普通高端口代理时可在 drop-in 中进一步清空上述 capabilities。
 
 ## 3. CLI 服务管理与 Shell 补全
 
-用 `nxc service` 的 `install`、`uninstall`、`start`、`stop`、`restart`、`status` 子命令管理本机服务。服务包和工具包分别安装各自的 Bash、Zsh 与 Fish 补全。
+用 `nxd service` 的 `install`、`uninstall`、`start`、`stop`、`restart`、`status` 子命令管理本机服务。服务包安装 Bash、Zsh 与 Fish 补全。
 
 ### 用订阅生成服务配置
 
-把含 `proxy-providers` 或策略组 `use` 的清单与服务配置分开保存。首次用 `nxc provider sync -c manifest.kdl -o config.kdl` 生成原生配置，检查后让服务直接读取该文件。清单中的 `cache-dir` 也可能保存生成的凭据，应为服务账号保留读取权限。
+把含 `proxy-providers` 或策略组 `use` 的清单与服务配置分开保存。首次用 `nxd provider sync -c manifest.kdl -o config.kdl` 生成原生配置，检查后让服务直接读取该文件。清单中的 `cache-dir` 也可能保存生成的凭据，应为服务账号保留读取权限。
 
 服务启动后，可用 [`provider sync` 或 `watch` 的 `--reload` 选项](../reference/cli.md#4-节点提供源-provider)请求应用更新。源清单中应声明服务使用的本机套接字，例如 `control socket="/run/nexus/control.sock"`。以服务的有效 UID 执行工具，确保原有输出是普通文件，且该账号可在输出目录中创建锁文件和原子替换输出。默认由 root 管理的 `/etc/nexus` 若不允许服务账号写入，可由管理员发布配置后执行 `systemctl reload nxd.service`。
 
@@ -45,11 +45,11 @@ Linux 发布包需要 glibc 2.39 或更高版本。部署前运行 `getconf GNU_
 
 ## 4. Arch Linux 本机迁移与回退
 
-以下示例适用于提供 `run0` 的 systemd 256 及以上版本。只在系统授权窗口或本机终端输入密码。发行包已安装服务单元和系统用户定义，无需再执行 `nxc service install`。
+以下示例适用于提供 `run0` 的 systemd 256 及以上版本。只在系统授权窗口或本机终端输入密码。发行包已安装服务单元和系统用户定义，无需再执行 `nxd service install`。
 
 ### 安装与预检
 
-先[核对安装包与发布提交](../../packaging/README.md#安装升级和回退)。以下命令只安装服务包。若要执行后续的 `nxc` 命令，可在安装命令末尾追加同版本的 `./nexus-tools-0.1.0-1-x86_64.pkg.tar.zst`。升级时替换为实际文件名，保留上一版安装包和配置副本。
+先[核对安装包与发布提交](../../packaging/README.md#安装升级和回退)。以下命令安装服务包和随包管理命令。
 
 ```sh
 run0 pacman -U ./nexus-0.1.0-1-x86_64.pkg.tar.zst
@@ -60,9 +60,9 @@ run0 install -d -o root -g nexus -m 0755 /etc/nexus/rules
 run0 install -d -o nexus -g nexus -m 0700 /etc/nexus/secrets
 ```
 
-顶层目录允许普通用户列出文件名。无内联凭据且允许本地用户查看的主配置和规则可使用 `0644`。含敏感信息时可用 `root:nexus`、`0640`。凭据文件权限由管理员设置，服务账号需有读取权限。`nxc generate` 将结果写到标准输出，重定向创建文件时由 shell 和 `umask` 决定权限。配置里的远程规则、缓存及状态目录应独立于旧服务。不要把旧服务的缓存数据库作为 Nexus 状态文件。
+顶层目录允许普通用户列出文件名。无内联凭据且允许本地用户查看的主配置和规则可使用 `0644`。含敏感信息时可用 `root:nexus`、`0640`。凭据文件权限由管理员设置，服务账号需有读取权限。`nxd generate` 将结果写到标准输出，重定向创建文件时由 shell 和 `umask` 决定权限。配置里的远程规则、缓存及状态目录应独立于旧服务。不要把旧服务的缓存数据库作为 Nexus 状态文件。
 
-从 sing-box 迁移时，逐项核对入站、出站链、DNS、路由顺序和控制面。`nxc convert-config` 只能辅助导入，无法自动复现整套系统路由。特别注意以下几项。
+从 sing-box 迁移时，逐项核对入站、出站链、DNS、路由顺序和控制面。`nxd convert-config` 只能辅助导入，无法自动复现整套系统路由。特别注意以下几项。
 
 - 当 `dns.listen` 绑定本机 TUN 的 IPv4 或 IPv6 地址时，Nexus 会等接口完成地址配置再启动 DNS 监听。此顺序也适用于自行管理系统 DNS 的部署。
 - 开启 `host-dns "resolved"` 前确认 `systemd-resolved` 正在运行，并将 `dns.listen` 绑定到本机 TUN 地址的 53 端口。分别检查 UDP/53 和 TCP/53。若需劫持转发中的 TCP DNS 请求，还要设置 `dns-hijack-tcp #true`。
@@ -96,8 +96,8 @@ After=sing-box.service
 run0 systemctl stop sing-box.service
 run0 systemctl start nxd.service
 systemctl is-active nxd.service
-# 已安装 nexus-tools 包时可再查询控制面
-run0 -u nexus -D / -- /usr/bin/nxc control /run/nexus/control.sock status
+# 查询本地控制面
+run0 -u nexus -D / -- /usr/bin/nxd control /run/nexus/control.sock status
 ip link show nexus0
 resolvectl status nexus0
 resolvectl query example.com

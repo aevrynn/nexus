@@ -3,50 +3,13 @@ export module config.endpoint_types;
 import std;
 import platform.socket_options;
 import config.extra_types;
+import config.dns_extra_types;
 
 export namespace config {
+    // Transport roles. Native KDL names select the application at parse time.
     enum class EndpointKind : std::uint8_t {
-        wireguard,
-        mesh,
-        openvpn_client,
-        ip_listener,
-        openconnect,
-        masque_client,
-        masque_server,
-        plugin,
+        datagram_ip, mesh, tls_ip, ip_listener, http3_client, http3_server, plugin,
     };
-
-    [[nodiscard]] constexpr auto endpoint_kind_name(EndpointKind k) noexcept -> std::string_view {
-        switch (k) {
-        case EndpointKind::plugin: return "plugin";
-        case EndpointKind::wireguard: return "wireguard";
-        case EndpointKind::mesh: return "tailscale";
-        case EndpointKind::openvpn_client: return "openvpn-client";
-        case EndpointKind::ip_listener: return "openvpn-server";
-        case EndpointKind::openconnect: return "openconnect";
-        case EndpointKind::masque_client: return "masque-client";
-        case EndpointKind::masque_server: return "masque-server";
-        }
-        return "wireguard";
-    }
-
-    [[nodiscard]] constexpr auto parse_endpoint_kind(std::string_view s) noexcept -> std::optional<EndpointKind> {
-        if (s == "plugin") return EndpointKind::plugin;
-        if (s == "wireguard") return EndpointKind::wireguard;
-        if (s == "tailscale") return EndpointKind::mesh;
-        if (s == "openvpn-client") return EndpointKind::openvpn_client;
-        if (s == "openvpn-server") return EndpointKind::ip_listener;
-        if (s == "openconnect") return EndpointKind::openconnect;
-        if (s == "masque-client") return EndpointKind::masque_client;
-        if (s == "masque-server") return EndpointKind::masque_server;
-        return {};
-    }
-
-    [[nodiscard]] constexpr auto is_routable_endpoint(EndpointKind k) noexcept -> bool {
-        return k == EndpointKind::plugin || k == EndpointKind::wireguard || k == EndpointKind::mesh ||
-               k == EndpointKind::openvpn_client || k == EndpointKind::openconnect ||
-               k == EndpointKind::masque_client;
-    }
 
     struct EndpointL3Options {
         bool system = false;
@@ -67,8 +30,9 @@ export namespace config {
     };
 
     struct WireGuardEndpoint {
+        static constexpr auto kind = EndpointKind::datagram_ip;
         EndpointL3Options l3{.mtu = 1420};
-        PluginSpec application{.library = "builtin:wireguard"};
+        PluginSpec application{.library = "module:wireguard"};
         std::string host;
         std::uint16_t port = 51820;
         std::vector<std::string> addresses;
@@ -86,6 +50,7 @@ export namespace config {
     }
 
     struct MeshEndpoint {
+        static constexpr auto kind = EndpointKind::mesh;
         EndpointL3Options l3{.mtu = 1280};
         PluginSpec spec;
         std::string control_url;
@@ -111,10 +76,11 @@ export namespace config {
     // The first dial target supplies static metadata and the TLS name.
     // The complete ordered list remains in application.structured_options.
     struct TlsIpEndpoint {
+        static constexpr auto kind = EndpointKind::tls_ip;
         EndpointL3Options l3{.mtu = 1400};
         PluginSpec application;
         std::string host;
-        std::uint16_t port;
+        std::uint16_t port = 0;
         std::string server_name, ca_file;
         std::vector<std::array<std::uint8_t, 32>> certificate_sha256;
         TlsKeyExchange key_exchange = TlsKeyExchange::x25519;
@@ -126,17 +92,18 @@ export namespace config {
         platform::TcpSocketOptions tcp_options;
         OutboundTlsFragment tls_fragment{};
         std::vector<std::string> alpn;
-        TlsIpEndpoint(std::string library, std::uint16_t default_port)
-            : application{.library = std::move(library)}, port(default_port) {}
+        // The two native KDL forms share a host transport but own distinct
+        // lease registries. No unknown application can inherit either lease.
+        [[nodiscard]] auto dns_kind() const noexcept -> std::optional<DnsServerKind> {
+            if (application.library == "module:openvpn") return DnsServerKind::openvpn;
+            if (application.library == "module:openconnect") return DnsServerKind::openconnect;
+            return {};
+        }
         auto operator==(TlsIpEndpoint const&) const -> bool = default;
     };
 
-    struct OpenVpnClientEndpoint : TlsIpEndpoint {
-        OpenVpnClientEndpoint() : TlsIpEndpoint("builtin:openvpn", 1194) {}
-        auto operator==(OpenVpnClientEndpoint const&) const -> bool = default;
-    };
-
     struct IpListenerEndpoint {
+        static constexpr auto kind = EndpointKind::ip_listener;
         EndpointL3Options l3{.mtu = 1400};
         PluginSpec application;
         std::string listen_host;
@@ -147,11 +114,6 @@ export namespace config {
         std::string certificate_file, private_key_file, client_ca_file;
         ClientCertVerify verify_client_certificate = ClientCertVerify::require;
         auto operator==(IpListenerEndpoint const&) const -> bool = default;
-    };
-
-    struct OpenConnectEndpoint : TlsIpEndpoint {
-        OpenConnectEndpoint() : TlsIpEndpoint("builtin:openconnect", 443) {}
-        auto operator==(OpenConnectEndpoint const&) const -> bool = default;
     };
 
     // The host configures the outer transport. Application headers, wire
@@ -175,12 +137,14 @@ export namespace config {
     };
 
     struct Http3ClientEndpoint : Http3TunnelPlan {
+        static constexpr auto kind = EndpointKind::http3_client;
         EndpointL3Options l3{.mtu = 1280};
         std::vector<std::string> local_addresses, advertise_routes;
         auto operator==(Http3ClientEndpoint const&) const -> bool = default;
     };
 
     struct Http3ServerEndpoint {
+        static constexpr auto kind = EndpointKind::http3_server;
         EndpointL3Options l3{.mtu = 1280};
         std::string listen_host;
         std::array<std::uint8_t, 16> listen_address{};
@@ -195,6 +159,7 @@ export namespace config {
     };
 
     struct PluginEndpoint {
+        static constexpr auto kind = EndpointKind::plugin;
         EndpointL3Options l3;
         PluginSpec spec;
         std::string exit_parent, exit_node;
@@ -212,24 +177,40 @@ export namespace config {
     using EndpointVariant = std::variant<
         WireGuardEndpoint,
         MeshEndpoint,
-        OpenVpnClientEndpoint,
+        TlsIpEndpoint,
         IpListenerEndpoint,
-        OpenConnectEndpoint,
         Http3ClientEndpoint,
         Http3ServerEndpoint,
         PluginEndpoint>;
 
     struct NamedEndpoint {
         std::string name;
-        EndpointKind kind = EndpointKind::wireguard;
         EndpointVariant config;
 
-        [[nodiscard]] auto type_name(this NamedEndpoint const& self) noexcept -> std::string_view {
-            if (auto const* mesh = std::get_if<MeshEndpoint>(&self.config);
-                mesh && !mesh->spec.library.empty() && mesh->spec.library != "builtin:tailscale") return "plugin";
-            if (auto const* listener = std::get_if<IpListenerEndpoint>(&self.config);
-                listener && listener->application.library != "builtin:openvpn") return "ip-listener";
-            return endpoint_kind_name(self.kind);
+        [[nodiscard]] auto kind() const noexcept -> EndpointKind {
+            return std::visit([](auto const& endpoint) { return endpoint.kind; }, config);
+        }
+        [[nodiscard]] auto type_name() const noexcept -> std::string_view {
+            switch (kind()) {
+            case EndpointKind::datagram_ip: return "wireguard";
+            case EndpointKind::mesh: {
+                auto const& library = std::get<MeshEndpoint>(config).spec.library;
+                return library.empty() || library == "module:tailscale" ? "tailscale" : "plugin";
+            }
+            case EndpointKind::tls_ip: {
+                auto source = std::get<TlsIpEndpoint>(config).dns_kind();
+                if (source == DnsServerKind::openvpn) return "openvpn-client";
+                if (source == DnsServerKind::openconnect) return "openconnect";
+                return "plugin";
+            }
+            case EndpointKind::ip_listener:
+                return std::get<IpListenerEndpoint>(config).application.library == "module:openvpn" ?
+                    "openvpn-server" : "ip-listener";
+            case EndpointKind::http3_client: return "masque-client";
+            case EndpointKind::http3_server: return "masque-server";
+            case EndpointKind::plugin: return "plugin";
+            }
+            std::unreachable();
         }
 
         [[nodiscard]] auto is_exit_view() const noexcept -> bool {
@@ -237,12 +218,20 @@ export namespace config {
             auto const* mesh = std::get_if<MeshEndpoint>(&config);
             return mesh && !mesh->exit_parent.empty();
         }
+        [[nodiscard]] auto is_listener() const noexcept -> bool {
+            return kind() == EndpointKind::ip_listener || kind() == EndpointKind::http3_server;
+        }
         [[nodiscard]] auto is_routable() const noexcept -> bool {
-            return is_routable_endpoint(kind) && !(kind == EndpointKind::mesh && is_system());
+            return !is_listener() && !(kind() == EndpointKind::mesh && is_system());
         }
         [[nodiscard]] auto is_ip_port() const noexcept -> bool {
-            return kind == EndpointKind::plugin || kind == EndpointKind::wireguard ||
-                   kind == EndpointKind::openvpn_client || kind == EndpointKind::openconnect;
+            return kind() == EndpointKind::plugin || kind() == EndpointKind::datagram_ip || kind() == EndpointKind::tls_ip;
+        }
+        [[nodiscard]] auto supplies_dns(DnsServerKind source) const noexcept -> bool {
+            if (is_exit_view()) return false;
+            if (auto tls = std::get_if<TlsIpEndpoint>(&config)) return tls->dns_kind() == source;
+            return (kind() == EndpointKind::mesh && source == DnsServerKind::mesh) ||
+                   (kind() == EndpointKind::plugin && source == DnsServerKind::plugin);
         }
         [[nodiscard]] auto l3() const noexcept -> EndpointL3Options const& {
             return std::visit([](auto const& c) noexcept -> EndpointL3Options const& { return c.l3; }, config);
@@ -262,11 +251,8 @@ export namespace config {
         }
     };
 
-    enum class CertificateProviderKind : std::uint8_t { tailscale };
-
     struct CertificateProviderConfig {
         std::string name;
-        CertificateProviderKind kind = CertificateProviderKind::tailscale;
         std::string endpoint_tag;
         auto operator==(CertificateProviderConfig const&) const -> bool = default;
     };

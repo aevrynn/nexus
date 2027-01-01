@@ -319,9 +319,12 @@ export namespace config {
     [[nodiscard]] auto resolve_workers_spec(std::string_view spec, std::optional<unsigned> max_cap, unsigned host_parallelism,
         std::optional<unsigned> auto_parallelism = {}) -> std::expected<unsigned, std::string>;
     void attach_source_monitor(Config&, std::shared_ptr<platform::network::Monitor>&);
-    // Project the local control endpoint without resolving providers or loading routing resources.
-    [[nodiscard]] auto parse_control_http(std::string_view input)
-        -> std::expected<std::optional<ControlHttpConfig>, std::string>;
+    // Project launch settings without resolving providers or loading routing resources.
+    struct LaunchSettings {
+        std::optional<ControlHttpConfig> control_http;
+        bool tun_inbound = false;
+    };
+    [[nodiscard]] auto parse_launch_settings(std::string_view input) -> std::expected<LaunchSettings, std::string>;
     [[nodiscard, gnu::cold, clang::minsize]] auto parse_kdl(std::string_view input, ReloadIdentities* identities = nullptr) -> std::expected<Config, std::string>;
 #ifdef NEXUS_CONFIG_PROVIDER
     // Management callers resolve subscriptions using the statically available

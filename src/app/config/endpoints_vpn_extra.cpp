@@ -94,7 +94,7 @@ namespace config {
             out.application = std::move(*spec);
             return {};
         }
-        out.application.library = "builtin:openvpn";
+        out.application.library = "module:openvpn";
         // A static projection for the endpoint list. The module computes
         // actual gateway addresses and validates all pool constraints.
         for (auto const& option : options) if (option.name == "address")

@@ -1,45 +1,39 @@
 // Independent loopback protocol. The reversible byte mask makes both codec
 // directions observable to the Python peer. It provides no confidentiality.
 module;
-#include <nexus/protocol_plugin.h>
+#include <nexus/protocol_endpoint.h>
 export module fixture.protocol;
 import std;
 
 import fixture.endpoint;
 
 namespace fixture::probe {
-    // The generic factory receives a normalized KDL document. Accept only
-    // a single literal field for this fixture, with no extra arguments.
-    auto matches_mode(Text value, bool server) noexcept -> bool {
-        constexpr Text separators = " \t\r\n";
-        auto trim = [&] {
-            auto first = value.find_first_not_of(separators);
-            value.remove_prefix(first == Text::npos ? value.size() : first);
-        };
-        trim();
-        if (!value.starts_with("mode")) return false;
-        value.remove_prefix(4);
-        if (value.find_first_of(separators) != 0) return false;
-        trim();
-        Text token = server ? "server" : "client";
-        bool quoted = value.starts_with('"');
-        if (quoted) value.remove_prefix(1);
-        if (!value.starts_with(token)) return false;
-        value.remove_prefix(token.size());
-        if (quoted) {
-            if (!value.starts_with('"')) return false;
-            value.remove_prefix(1);
-        }
-        trim();
-        if (value.starts_with(';')) value.remove_prefix(1);
-        trim();
-        return value.empty();
+    // Scalar input arrives as one unnamed string. Typed modes take exactly
+    // one named field, with no annotation, extra arguments or child nodes.
+    auto read_mode(nx_options_v1 const* options, bool named) noexcept -> std::optional<Text> {
+        if (!nx_options_valid(options) || options->count != 1) return {};
+        auto const& node = *options->nodes;
+        if (node.tag.data || node.argument_count != 1 || !node.arguments ||
+            node.property_count || node.child_count) return {};
+        if (named) {
+            if (!node.name.data || Text{node.name.data, node.name.size} != "mode") return {};
+        } else if (node.name.size) return {};
+        auto const& value = *node.arguments;
+        if (value.kind != NX_OPTION_STRING || value.tag.data || value.file != NX_OPTION_NO_FILE ||
+            !value.text.data) return {};
+        return Text{value.text.data, value.text.size};
     }
+
     template<Mode mode>
-    auto configure(nx_host_v1 const* host, std::uint32_t role, char const* data, std::size_t size) noexcept -> void* {
+    auto configure(nx_host_v1 const* host, std::uint32_t role, nx_options_v1 const* options) noexcept -> void* {
         if (!host || host->version != NX_HOST_ABI || host->size < offsetof(nx_host_v1, record_abi) +
-            sizeof(host->record_abi) || !host->monotonic_ms || !host->secure_random || (!data && size)) return nullptr;
-        auto input = size ? Text{data, size} : Text{};
+            sizeof(host->record_abi) || !host->monotonic_ms || !host->secure_random) return nullptr;
+        auto input = read_mode(options, role == NX_ENDPOINT || mode == Mode::framed ||
+                               mode == Mode::block || mode == Mode::records);
+        if (!input) {
+            nx_options_error(options, "mode");
+            return nullptr;
+        }
         bool server = role == NX_INBOUND;
         try {
             auto result = std::make_unique<Config>();
@@ -47,12 +41,10 @@ namespace fixture::probe {
             result->role = role;
             result->host = host;
             if (role == NX_ENDPOINT) {
-                if (input != "mesh" && input != "login") return nullptr;
-                result->endpoint = std::make_unique<Endpoint>(input == "mesh");
+                if (*input != "mesh" && *input != "login") return nullptr;
+                result->endpoint = std::make_unique<Endpoint>(*input == "mesh");
             } else if (server || role == NX_OUTBOUND) {
-                if constexpr (mode == Mode::framed || mode == Mode::block || mode == Mode::records) {
-                    if (!matches_mode(input, server)) return nullptr;
-                } else if (input != (server ? "server" : "client")) return nullptr;
+                if (*input != (server ? "server" : "client")) return nullptr;
                 if constexpr (mode == Mode::records) {
                     if (host->record_abi != NX_RECORD_ABI) return nullptr;
                 }
@@ -221,22 +213,30 @@ namespace fixture::probe {
     };
 
     template<Mode mode>
+    inline constexpr nx_configure_v1 factory{NX_CONFIGURE_ABI, sizeof(nx_configure_v1), configure<mode>};
+    template<Mode mode>
+    inline constexpr nx_extension factory_entry{NX_CONFIGURE_EXTENSION, &factory<mode>};
+    template<nx_endpoint_control_v1 const& control>
+    inline constexpr nx_extension endpoint_entries[3]{
+        factory_entry<Mode::stream>, {NX_IP_EXTENSION, &port}, {NX_ENDPOINT_CONTROL_EXTENSION, &control}
+    };
+
+    template<Mode mode>
     constexpr auto stream(char const* name) -> nx_protocol_v4 {
         constexpr bool typed = mode == Mode::framed || mode == Mode::records || mode == Mode::block;
-        constexpr bool factory = mode == Mode::transport || mode == Mode::prefix ||
-                                 mode == Mode::wait || mode == Mode::late;
+        constexpr bool connected_stream = mode == Mode::transport || mode == Mode::prefix ||
+                                          mode == Mode::wait || mode == Mode::late;
         constexpr auto roles = mode == Mode::framed || mode == Mode::records ? NX_OUTBOUND :
             mode == Mode::auth || mode == Mode::prefix || mode == Mode::wait || mode == Mode::late ? NX_INBOUND :
             NX_INBOUND | NX_OUTBOUND;
         nx_protocol_v4 api{
             .version = NX_PROTOCOL_ABI, .size = sizeof(nx_protocol_v4),
-            .capabilities = roles | (typed ? NX_KDL_OPTIONS : 0u) |
+            .capabilities = roles |
                 (mode == Mode::auth ? NX_HOST_AUTH : 0u) | (mode == Mode::inplace ? NX_DECODE_IN_PLACE : 0u) |
                 (roles == NX_INBOUND || mode == Mode::records ? 0u : NX_DATAGRAMS),
-            .configure = configure<mode>,
             .release = [](void* raw) noexcept { delete static_cast<Config*>(raw); },
-            .open = factory ? nullptr : open,
-            .close = factory ? nullptr : close,
+            .open = connected_stream ? nullptr : open,
+            .close = connected_stream ? nullptr : close,
             .handshake = handshake,
             .encode = mode == Mode::prefix || typed ? nullptr : transform,
             .decode = mode == Mode::prefix || mode == Mode::records || mode == Mode::framed ? nullptr :
@@ -248,14 +248,13 @@ namespace fixture::probe {
                 *n = 1;
                 return NX_READY;
             },
-            .endpoint = nullptr,
             .handshake_capacity = mode == Mode::prefix ? 1u : 7u,
             .handshake_limit = 7, .result_capacity = 1,
             .stream = mode == Mode::block ? &block_codec : mode == Mode::framed ? &direct_codec : nullptr,
-            .datagram = nullptr, .select_protocol = nullptr, .lifecycle = nullptr, .service = nullptr,
+            .select_protocol = nullptr, .lifecycle = nullptr, .service = nullptr,
             .records = mode == Mode::records ? &records : nullptr, .resource = nullptr,
-            .transport = factory ? &transport : nullptr,
-            .extensions = nullptr, .extension_count = 0,
+            .transport = connected_stream ? &transport : nullptr,
+            .extensions = &factory_entry<mode>, .extension_count = 1,
             .name = name, .requires_modules = nullptr, .requirement_count = 0
         };
         if constexpr (mode == Mode::prefix) api.result = nullptr;
@@ -269,7 +268,8 @@ namespace fixture::probe {
     constexpr auto basic_endpoint = [] {
         auto api = stream<Mode::stream>("basic");
         api.capabilities = NX_ENDPOINT;
-        api.endpoint = &basic;
+        api.extensions = endpoint_entries<basic>;
+        api.extension_count = std::size(endpoint_entries<basic>);
         return api;
     }();
 
@@ -289,8 +289,8 @@ namespace fixture::probe {
     constexpr auto descriptor = [] {
         auto api = stream<Mode::stream>("fixture");
         api.capabilities |= NX_ENDPOINT;
-        api.endpoint = &mesh;
-        api.datagram = &datagrams;
+        api.extensions = endpoint_entries<mesh>;
+        api.extension_count = std::size(endpoint_entries<mesh>);
         api.select_protocol = select;
 #ifdef BAD_ABI
         --api.version;

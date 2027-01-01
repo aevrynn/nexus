@@ -4,7 +4,7 @@ namespace panel_fixture {
     inline auto services(std::string cache = {}) -> config::ServicesConfig {
         config::ServicesConfig config;
         config.listener_users.emplace().cache_path = std::move(cache);
-        config.plugins.push_back({.name = "accounts", .spec = {.library = "builtin:ssmapi"},
+        config.plugins.push_back({.name = "accounts", .spec = {.library = "module:ssmapi"},
                                   .control_http = {"/server/v1", "/ssmapi"}, .users = true});
         return config;
     }

@@ -16,7 +16,7 @@ async def verify_services(binary, root, build, reject, running):
 workers 1
 log {{ privacy "verbose"; }}
 shutdown-grace-ms 200
-libraries {{ library "local" path={json.dumps(str(lib))}; }}
+libraries {{ - "local" path={json.dumps(str(lib))}; }}
 inbounds {{
     local "entry" {{
         listen host="127.0.0.1" port={port}
@@ -47,9 +47,9 @@ services {{
 workers 1
 log {{ privacy "verbose"; }}
 libraries {{
-    library "first" path="{directory}"
-    library "second" path="{symlink}"
-    library "third" path="{hardlink}"
+    - "first" path="{directory}"
+    - "second" path="{symlink}"
+    - "third" path="{hardlink}"
 }}
 inbounds {{
     first.test-service "one" {{ listen host="127.0.0.1" port={port}; }}

@@ -14,6 +14,7 @@ import relay.plugin_keys;
 import net.udp_flow_dispatch;
 import plugin.shadowsocks.wire;
 import plugin.shadowsocks.crypto;
+import plugin.shadowsocks.directory;
 import plugin.shadowsocks.profile;
 import plugin.shadowsocks.client;
 import plugin.shadowsocks.listener;

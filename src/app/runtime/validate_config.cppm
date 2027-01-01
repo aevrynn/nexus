@@ -147,16 +147,11 @@ export namespace cli {
             std::vector<relay::plugin::Handle> listeners;
             for (auto const& ep : cfg->endpoints) {
                 if (ep.is_ip_port()) {
-                    auto port = relay::prepare_ip_port(ep, ep.is_system());
+                    auto port = relay::prepare_ip_port(ep, ep.is_system(), &profiles);
                     if (!port) return std::unexpected(ep.name + ": " + port.error());
-                    if (!*port) {
-                        auto const& plugin = std::get<config::PluginEndpoint>(ep.config);
-                        if (auto loaded = profiles.load(ep.name, plugin); !loaded)
-                            return std::unexpected(ep.name + ": " + loaded.error());
-                    }
                     continue;
                 }
-                if (ep.kind == config::EndpointKind::ip_listener) {
+                if (ep.kind() == config::EndpointKind::ip_listener) {
 #ifdef MCPP_FEATURE_IP_LISTENER
                     auto ok = relay::endpoints::validate_ip_listener(std::get<config::IpListenerEndpoint>(ep.config));
                     if (!ok) return std::unexpected(ep.name + ": " + ok.error());

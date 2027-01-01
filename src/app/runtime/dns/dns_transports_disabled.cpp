@@ -41,7 +41,7 @@ namespace cli {
         case config::DnsServerKind::local_bridge: return prepare_local_bridge_dns_transport(server);
         case config::DnsServerKind::hosts:
             return std::unexpected("DNS hosts transport requires dns-tls build feature");
-        case config::DnsServerKind::tailscale:
+        case config::DnsServerKind::mesh:
         case config::DnsServerKind::plugin:
         case config::DnsServerKind::openvpn:
         case config::DnsServerKind::openconnect:

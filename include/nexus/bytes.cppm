@@ -15,6 +15,23 @@ export namespace nexus::bytes {
         ~Wipe() { cleanse(bytes); }
     };
 
+    // Require exactly two hexadecimal digits per byte. Erase partial output
+    // on failure. Input and output are disjoint.
+    [[nodiscard]] inline auto decode_hex_exact(std::string_view input, std::span<std::uint8_t> output)
+        noexcept -> bool {
+        if (input.size() % 2 || input.size() / 2 != output.size()) return false;
+        for (std::size_t i = 0; i < output.size(); ++i) {
+            auto const* first = input.data() + 2 * i;
+            auto const* last = first + 2;
+            auto [end, error] = std::from_chars(first, last, output[i], 16);
+            if (error != std::errc{} || end != last) {
+                cleanse(output.first(i + 1));
+                return false;
+            }
+        }
+        return true;
+    }
+
     inline constexpr std::string_view alphabet =
         "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 

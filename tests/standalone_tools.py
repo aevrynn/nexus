@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify an isolated Linux nxc using one packaged protocol and loopback peers."""
+"""Verify nxd management commands using one packaged protocol and loopback peers."""
 
 import argparse
 import asyncio
@@ -93,10 +93,10 @@ class Peers:
 
 
 async def check(root, binary, module, layout, peers, cert):
-    # Stage only nxc, then install only the selected protocol. Never start nxd
-    # or consult the user's configuration, control socket or executable path.
+    # Stage nxd and the selected protocol. The commands run without a daemon
+    # or access to the user's configuration and executable path.
     prefix = root / layout / "usr"
-    exe = prefix / "bin/nxc"
+    exe = prefix / "bin/nxd"
     exe.parent.mkdir(parents=True)
     shutil.copy2(binary, exe)
     work = prefix / "work"
@@ -104,12 +104,8 @@ async def check(root, binary, module, layout, peers, cert):
     if layout == "archive":
         dest = exe.with_name(MODULE)
     else:
-        dest = prefix / layout / "nexus-tools" / MODULE
+        dest = prefix / layout / "nexus" / MODULE
         dest.parent.mkdir(parents=True)
-        # A co-installed service must not supply a missing tools module.
-        service = prefix / layout / "nexus" / MODULE
-        service.parent.mkdir()
-        shutil.copy2(module, service)
 
     async def call(*args, missing=False, hits=()):
         peers.requests.clear()
@@ -180,34 +176,32 @@ proxy-providers {{ http "p" {{ url "https://{HOST}:{peers.https}/feed"; http-cli
                                    "--secrets-dir", work / "secrets", "--json-result"))
     assert result["ok"] and "trojan" in result["kdl"] and PASSWORD not in result["kdl"], result
 
-    if layout != "archive":
-        service.unlink()
     shutil.copy2(module, dest)
     for tag in ("edge", "group"):
         result = json.loads(await call(*fetch, tag, hits=(peers.http, b"/fetch")))
         assert result["status"] == 200 and result["body_preview"] == "loopback-ok", result
     summary = await call(*provider, hits=(peers.https, b"/feed"))
     assert b"provider=p type=http proxies=1" in summary, summary
-    print(f"Verified standalone nxc ({layout}): isolated workspace, direct, Trojan, selector and HTTPS provider")
+    print(f"Verified nxd commands ({layout}): isolated workspace, direct, Trojan, selector and HTTPS provider")
 
 
 async def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("nxc", type=Path)
+    parser.add_argument("nxd", type=Path)
     parser.add_argument("--layout", choices=("archive", "package", "both"),
                         help="Stage an archive, installed package or both (default: match source layout)")
     args = parser.parse_args()
-    binary = args.nxc.resolve(strict=True)
+    binary = args.nxd.resolve(strict=True)
     candidates = []
     if binary.parent.name == "bin":
         for lib in ("lib", "lib64"):
-            candidates.append((lib, binary.parent.parent / lib / "nexus-tools" / MODULE))
+            candidates.append((lib, binary.parent.parent / lib / "nexus" / MODULE))
     candidates.append(("archive", binary.with_name(MODULE)))
     for shape, module in candidates:
         if module.is_file():
             break
     else:
-        parser.error(f"{MODULE} missing from the nxc distribution")
+        parser.error(f"{MODULE} missing from the nxd distribution")
     layouts = {None: (shape,), "archive": ("archive",), "package": ("lib",),
                "both": ("archive", "lib", "lib64")}[args.layout]
 

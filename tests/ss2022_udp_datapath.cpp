@@ -5,6 +5,7 @@ import relay.plugin_keys;
 import net.udp_flow_sessions;
 import plugin.shadowsocks.wire;
 import plugin.shadowsocks.crypto;
+import plugin.shadowsocks.directory;
 import plugin.shadowsocks.profile;
 import plugin.shadowsocks.client;
 import plugin.shadowsocks.listener;
@@ -339,7 +340,8 @@ namespace {
         services.unique_id = [](std::uint64_t* id) { *id = next_client++; return 0; };
         Bytes key(size,0x35), address{1,127,0,0,1,1,187}, payload{1,2,3};
         std::array views{ss::view(key)};
-        auto cfg = ss::Profile::create(services, NX_OUTBOUND, NX_PACKET_NATIVE, method, views);
+        auto crypto = ss::Crypto::resolve(services, method).value();
+        auto cfg = ss::Profile::create(crypto, NX_OUTBOUND, NX_PACKET_NATIVE, views);
         require(cfg.has_value(), "cache test profile");
         std::unique_ptr<void, decltype(&ss::destroy_packets)> client(ss::packets.open(cfg->get()), ss::destroy_packets);
         auto start = [&](Bytes input) {

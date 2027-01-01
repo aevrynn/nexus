@@ -1,4 +1,5 @@
 #pragma once
+#include "../../include/nexus/protocol_keyed.h"
 #include "ssh_key_fixture.hpp"
 
 namespace ssh_rekey_test {
@@ -28,7 +29,7 @@ namespace ssh_rekey_test {
         ssh::PrivateKey key_ = ssh_test::key_from_vector(1);
         nx_multiplex_v1 const* api_{};
         Object configuration_{nullptr, nullptr}, worker_{nullptr, nullptr}, session_{nullptr, nullptr};
-        ssh::PacketPadding padding_{*services_.keys};
+        ssh::PacketPadding padding_{*services_.keys, nx_key_openssh_chacha20_poly1305(services_.keys)};
         ssh::PacketCipher tx_{padding_}, rx_{padding_};
         ssh::Fingerprint session_id_{};
         std::string client_banner_;
@@ -126,10 +127,12 @@ namespace ssh_rekey_test {
 
         [[nodiscard]] auto receive(this MockSshServer& self, Message type) -> Buffer {
             auto wire = self.wire();
-            require(wire.size() >= 4 && self.rx_.length(std::span(wire).first<4>()) == wire.size(),
-                    "server decodes exact SSH length");
-            auto packet = self.rx_.open(wire);
-            require(packet && !packet->empty() && packet->front() == std::to_underlying(type),
+            require(wire.size() >= 4, "server received a full SSH header");
+            std::size_t length{};
+            auto prefix = self.rx_.open_prefix(std::span(wire).first<4>(), length);
+            require(prefix && prefix->empty() && length == wire.size(), "server decodes exact SSH length");
+            auto packet = self.rx_.open_prefix(wire, length);
+            require(packet && length == wire.size() && !packet->empty() && packet->front() == std::to_underlying(type),
                     "server received the expected authenticated message");
             return Buffer(std::from_range, *packet);
         }

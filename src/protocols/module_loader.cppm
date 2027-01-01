@@ -88,13 +88,8 @@ namespace relay {
 #endif
 
 #ifdef MCPP_FEATURE_PROTOCOL_MODULES
-        struct Program {
-            std::filesystem::path directory;
-            bool tools = false;
-        };
-
-        auto program() -> Program const& {
-            static auto const self = []() -> Program {
+        auto program_directory() -> Path const& {
+            static auto const self = []() -> Path {
 #ifdef NEXUS_PROTOCOL_WINDOWS
                 std::wstring buffer(256, L'\0');
                 for (;;) {
@@ -102,8 +97,7 @@ namespace relay {
                     if (!length) return {};
                     if (length < buffer.size()) {
                         buffer.resize(length);
-                        auto exe = std::filesystem::path(buffer);
-                        return {exe.parent_path(), exe.filename() == L"nxc.exe"};
+                        return Path(buffer).parent_path();
                     }
                     if (buffer.size() >= 32768) return {};
                     buffer.resize(buffer.size() * 2);
@@ -112,14 +106,14 @@ namespace relay {
                 std::error_code ec;
                 auto exe = std::filesystem::read_symlink("/proc/self/exe", ec);
                 if (ec || !exe.is_absolute()) return {};
-                return {exe.parent_path(), exe.filename() == "nxc"};
+                return exe.parent_path();
 #endif
             }();
             return self;
         }
 
         auto locate(std::string const& name) -> std::filesystem::path {
-            auto const& [parent, tools] = program();
+            auto const& parent = program_directory();
             if (parent.empty()) return {};
 #if defined(NEXUS_PROTOCOL_WINDOWS)
             return parent / (std::string("nxd-") + name + ".dll");
@@ -134,8 +128,7 @@ namespace relay {
             // existing module: never hide a broken installation with another copy.
             if (parent.filename() == "bin") {
                 for (auto lib : {"lib", "lib64"}) {
-                    // Independently installed nxc and nxd may be different builds.
-                    auto candidate = parent.parent_path() / lib / (tools ? "nexus-tools" : "nexus") / file;
+                    auto candidate = parent.parent_path() / lib / "nexus" / file;
                     std::error_code ec;
                     auto status = std::filesystem::symlink_status(candidate, ec);
                     if (status.type() == std::filesystem::file_type::not_found) continue;
@@ -147,15 +140,12 @@ namespace relay {
 #endif
         }
 
-        auto recovery() -> char const* {
-            return program().tools ? " (install the matching module and retry nxc)"
-                                   : " (install the matching module and restart nxd)";
-        }
 #endif
 
         auto binding_error(std::string_view name, std::string const& error) -> std::string {
 #ifdef MCPP_FEATURE_PROTOCOL_MODULES
-            return "incompatible protocol module " + locate(std::string(name)).filename().string() + ": " + error + recovery();
+            return "incompatible protocol module " + locate(std::string(name)).filename().string() + ": " + error +
+                " (install the matching module and restart nxd)";
 #else
             return "incompatible protocol module " + std::string(name) + ": " + error;
 #endif
@@ -233,7 +223,7 @@ namespace relay {
             if (path.empty()) return std::unexpected("cannot locate executable for protocol module");
             return file_descriptor(path);
 #else
-            return std::unexpected("unknown built-in plugin: " + std::string(name));
+            return std::unexpected("unknown protocol module: " + std::string(name));
 #endif
         }
 
@@ -431,11 +421,12 @@ namespace relay {
     auto plugin_descriptor(std::string const& library, std::string_view protocol, std::uint32_t required) -> ModuleDescriptor {
         if (!protocol.empty() && !nx_protocol_id_valid(protocol.data(), protocol.size()))
             return std::unexpected("invalid plugin protocol name");
-        if (library.starts_with("builtin:")) {
-            auto name = std::string_view(library).substr(8);
+        constexpr std::string_view module_prefix = "module:";
+        if (library.starts_with(module_prefix)) {
+            auto name = std::string_view(library).substr(module_prefix.size());
             auto* entry = bindings::find(name);
             if (entry || registered(name)) return select_installed(name, entry, protocol, required);
-            return std::unexpected("unknown built-in plugin: " + std::string(name));
+            return std::unexpected("unknown protocol module: " + std::string(name));
         }
 #if defined(NEXUS_PROTOCOL_PLUGINS) || defined(NEXUS_PROTOCOL_WINDOWS)
         if (library.contains('\0')) return std::unexpected("plugin needs an absolute path");

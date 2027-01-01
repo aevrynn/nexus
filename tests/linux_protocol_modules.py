@@ -152,8 +152,15 @@ outbounds {{
     naive = secure("naive", f'protocol "h2"; authentication username="test" password-file="{secret}"')
     masque = secure("masque", f'authority "localhost"; authentication {{ bearer-file "{secret}"; }}')
     tor = """
-services { tor socks-host="127.0.0.1" socks-port=9050 control-host="127.0.0.1" control-port=9051 isolate-streams=#true; }
-outbounds { direct "upstream"; }
+libraries { - "onion" module="tor"; }
+outbounds {
+    direct "direct"
+    onion "upstream" {
+        server host="127.0.0.1" port=9050
+        options { isolate-streams #true; }
+    }
+}
+services { onion "local-control" { options { control-host "127.0.0.1"; control-port 9051; }; }; }
 """
 
     for module, outbound in (("ssh", ssh), ("shadowtls", shadow), ("anytls", anytls),
@@ -253,9 +260,9 @@ async def verify_setup_module(binary, root, reject, running, client_config):
         async with asyncio.timeout(12), await asyncio.start_server(peer, HOST, 0) as listener:
             port = free_port(socket.SOCK_STREAM)
             text = client_config(port, listener.sockets[0].getsockname()[1], library).replace('udp #true', 'udp #false')
-            await reject(binary, cfg, text, "plugin rejected configuration", "check")
-            mode = "isolate" if isolate else "shared"
-            cfg.write_text(text.replace('options "client"', f'options "{mode}"'))
+            await reject(binary, cfg, text, "invalid plugin option: options", "check")
+            mode = "#true" if isolate else "#false"
+            cfg.write_text(text.replace('options "client"', f'options {{ isolate-streams {mode}; }}'))
             async with running(binary, cfg, port):
                 for _ in range(2):
                     reader, writer = await asyncio.open_connection(HOST, port)
@@ -444,7 +451,12 @@ log {{ privacy "verbose"; }}
 inbounds {{ socks5 "local" {{ listen host="{HOST}" port={port}; authentication "none"; }} }}
 outbounds {{ direct "direct"; }}
 routing {{ final "direct"; }}
-services {{ derp-server listen-host="{HOST}" listen-port=0 stun-enabled=#false; }}
+libraries {{ - "mesh-relay" module="derp"; }}
+services {{
+    mesh-relay "edge" {{
+        options {{ derp-server listen-host="{HOST}" listen-port=0 stun-enabled=#false; }}
+    }}
+}}
 """
     await verify(binary, "derp", derp, port)
     await verify_control_service(binary, root, reject, running, loaded, control, api_port, control_headers)

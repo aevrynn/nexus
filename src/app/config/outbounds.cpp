@@ -117,7 +117,7 @@ namespace config {
             if (auto ok = ech(entry.config); !ok) return ok;
             if (auto ok = bootstrap(entry.config, "MASQUE"); !ok) return ok;
         }
-        // Server endpoints and system Tailscale reserve names without becoming route targets.
+        // Listeners and system mesh endpoints reserve names without becoming route targets.
         std::unordered_set<std::string_view> non_routable;
         for (auto& ep : config.endpoints) {
             if (!ep.is_routable() &&
@@ -126,10 +126,10 @@ namespace config {
             auto ok = std::visit([&](auto& value) -> std::expected<void, std::string> {
                 using T = std::remove_cvref_t<decltype(value)>;
                 if constexpr (requires { value.bootstrap_resolver; value.bootstrap_index; value.host; }) {
-                    if (auto b = bootstrap(value, endpoint_kind_name(ep.kind)); !b) return b;
+                    if (auto b = bootstrap(value, ep.type_name()); !b) return b;
                 } else if constexpr (std::same_as<T, MeshEndpoint> || std::same_as<T, PluginEndpoint>) {
                     if (value.bootstrap_resolver) {
-                        auto kind = endpoint_kind_name(ep.kind);
+                        auto kind = ep.type_name();
                         if (!config.dns) return error(kind, " domain-resolver requires DNS");
                         value.bootstrap_index = config.dns->resolver_index(*value.bootstrap_resolver);
                         if (!value.bootstrap_index)

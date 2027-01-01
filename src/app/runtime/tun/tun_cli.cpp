@@ -151,7 +151,7 @@ namespace cli::tun_enabled {
 
     auto Runtime::configure_endpoint(config::NamedEndpoint const& ep, config::Config const& cfg)
         -> std::expected<void, std::string> {
-        if (ep.kind != config::EndpointKind::masque_client || !ep.is_system()) return {};
+        if (ep.kind() != config::EndpointKind::http3_client || !ep.is_system()) return {};
         auto const& m = std::get<config::Http3ClientEndpoint>(ep.config);
         std::optional<std::string> lower_host;
         if (m.detour_index && *m.detour_index == 1)
@@ -177,15 +177,15 @@ namespace cli::tun_enabled {
                     if (!dep.is_routable()) continue;
                     if (base == target_idx) {
                         next_detour = dep.detour_index();
-                        if (dep.kind == config::EndpointKind::wireguard ||
-                            dep.kind == config::EndpointKind::mesh ||
-                            dep.kind == config::EndpointKind::masque_client) {
+                        if (dep.kind() == config::EndpointKind::datagram_ip ||
+                            dep.kind() == config::EndpointKind::mesh ||
+                            dep.kind() == config::EndpointKind::http3_client) {
                             reject_reason = "MASQUE system TUN endpoint cannot detour via " +
-                                std::string(config::endpoint_kind_name(dep.kind)) +
+                                std::string(dep.type_name()) +
                                 " endpoint '" + dep.name + "' (physical transport peer unavailable)";
                             return true;
                         }
-                        if ((dep.kind == config::EndpointKind::openvpn_client || dep.kind == config::EndpointKind::openconnect) &&
+                        if (dep.kind() == config::EndpointKind::tls_ip &&
                             next_detour && *next_detour >= 2) {
                             reject_reason = "MASQUE system TUN endpoint cannot detour via chained VPN endpoint '" +
                                 dep.name + "' (physical transport peer unavailable)";

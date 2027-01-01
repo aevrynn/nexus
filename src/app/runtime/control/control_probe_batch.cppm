@@ -1,4 +1,4 @@
-// Batch policy is local to nxc. Only individual probe tickets cross the control transport.
+// Batch policy is local to nxd. Only individual probe tickets cross the control transport.
 export module cli.control_probe_batch;
 import std;
 import capy;

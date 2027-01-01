@@ -1,4 +1,4 @@
-// Pure URL/argument parser and result formatters for `nxc tools fetch`.
+// Pure URL/argument parser and result formatters for `nxd tools fetch`.
 export module cli.tools_fetch;
 import std;
 import cli.commands;
@@ -217,5 +217,5 @@ export namespace cli::fetch {
     }
 
     [[nodiscard]] auto run_fetch(FetchOptions const& opts) -> std::expected<FetchResult, std::string>;
-    auto tools_fetch_main(int argc, char** argv) -> int;
+    [[gnu::cold]] auto tools_fetch_main(int argc, char** argv) -> int;
 }

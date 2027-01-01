@@ -91,7 +91,7 @@ namespace {
                 throw std::runtime_error("incompatible TUIC fixture");
 
             relay::plugin::Options listener;
-            config::PluginSpec spec{.library="builtin:tuic"};
+            config::PluginSpec spec{.library="module:tuic"};
             spec.structured_options = config::PluginSpec::parse_options(
                 R"(authentication { user "u" uuid-file="/uuid" password-file="/pass"; })").value();
             if (!listener.assign(spec)) throw std::runtime_error("invalid TUIC inbound fixture");

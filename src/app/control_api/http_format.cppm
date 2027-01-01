@@ -201,11 +201,31 @@ export namespace control_api::http_detail {
         return out;
     }
 
-    inline auto build_http_response(int status, std::string_view reason, std::string_view content_type,
-        std::string_view body) -> std::string {
-        return std::format(
-            "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n{}",
-            status, reason, content_type, body.size(), body);
+    auto build_http_response(int status, std::string_view reason, std::string_view content_type,
+        std::string_view body, std::string_view origin = {}) -> std::string {
+        constexpr std::string_view version = "HTTP/1.1 ";
+        constexpr std::string_view type_header = "\r\nContent-Type: ";
+        constexpr std::string_view length_header = "\r\nContent-Length: ";
+        constexpr std::string_view connection_headers = "\r\nConnection: close\r\nCache-Control: no-store\r\n";
+        constexpr std::string_view cors_header = "Access-Control-Allow-Origin: ";
+        constexpr std::string_view cors_vary = "\r\nVary: Origin\r\n";
+        std::array<char, std::numeric_limits<int>::digits10 + 2> status_buffer;
+        std::array<char, std::numeric_limits<std::size_t>::digits10 + 1> length_buffer;
+        auto status_end = std::to_chars(status_buffer.data(), status_buffer.data() + status_buffer.size(), status).ptr;
+        auto length_end = std::to_chars(length_buffer.data(), length_buffer.data() + length_buffer.size(), body.size()).ptr;
+        std::string_view status_text(status_buffer.data(), status_end);
+        std::string_view length_text(length_buffer.data(), length_end);
+        auto cors_size = origin.empty() ? 0u : cors_header.size() + origin.size() + cors_vary.size();
+        std::string response;
+        response.reserve(version.size() + status_text.size() + 1 + reason.size() + type_header.size() +
+            content_type.size() + length_header.size() + length_text.size() + connection_headers.size() +
+            cors_size + 2 + body.size());
+        response.append(version).append(status_text).append(" ").append(reason);
+        response.append(type_header).append(content_type).append(length_header).append(length_text);
+        response.append(connection_headers);
+        if (!origin.empty()) response.append(cors_header).append(origin).append(cors_vary);
+        response.append("\r\n").append(body);
+        return response;
     }
 
     inline auto json_error(int status, std::string_view reason, std::string_view code, std::string_view msg) -> std::string {

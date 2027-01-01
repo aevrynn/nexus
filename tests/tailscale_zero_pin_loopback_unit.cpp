@@ -357,14 +357,14 @@ auto main() -> int {
     require(cert_scope.prepare(cfg->certificate_providers).has_value(), "prepare certificate-provider scope");
     auto resolved_cred = cli::resolve_certificate_provider("ts-cert");
     require(resolved_cred != nullptr, "resolve ts-cert credential");
-    auto cert_handle = cli::init_tailscale_certificate_provider(cfg->certificate_providers[0], logs, resolved_cred);
+    auto cert_handle = cli::init_mesh_certificate_provider(cfg->certificate_providers[0], logs, resolved_cred);
     require(cert_handle.has_value(), cert_handle ? "" : cert_handle.error());
-    auto domains = cli::tailscale_cert_provider_domains(*cert_handle);
+    auto domains = cli::mesh_cert_provider_domains(*cert_handle);
     require(domains.size() == 1 && domains[0] == "node-a.tailnet-a.ts.net", "discovered CertDomains from MapResponse");
 
     std::promise<std::expected<void, std::string>> dns01_prom;
     auto dns01_fut = dns01_prom.get_future();
-    cli::tailscale_cert_provider_set_dns01(*cert_handle, "node-a.tailnet-a.ts.net", "wave4b2-acme-txt",
+    cli::mesh_cert_provider_set_dns01(*cert_handle, "node-a.tailnet-a.ts.net", "wave4b2-acme-txt",
         Clock::now() + std::chrono::seconds(8),
         [p = std::move(dns01_prom)](std::expected<void, std::string> r) mutable { p.set_value(std::move(r)); });
     auto dns01 = dns01_fut.get();
@@ -378,17 +378,17 @@ auto main() -> int {
     }
 
     auto now_epoch = static_cast<std::int64_t>(std::time(nullptr));
-    auto installed = cli::tailscale_cert_provider_install_pem(*cert_handle, "node-a.tailnet-a.ts.net",
+    auto installed = cli::mesh_cert_provider_install_pem(*cert_handle, "node-a.tailnet-a.ts.net",
         env.cert_pem, env.key_pem, now_epoch - 60, now_epoch + 86400);
-    require(installed.has_value() && cli::tailscale_cert_provider_generation(*cert_handle) == 1,
+    require(installed.has_value() && cli::mesh_cert_provider_generation(*cert_handle) == 1,
             installed ? "cert generation bumped" : installed.error());
 
     // Fresh providers reuse the authorized certificate held by the endpoint.
     {
         auto fresh_cred = std::make_shared<tls::AtomicServerCredential>();
-        auto fresh_h = cli::init_tailscale_certificate_provider(cfg->certificate_providers[0], logs, fresh_cred);
+        auto fresh_h = cli::init_mesh_certificate_provider(cfg->certificate_providers[0], logs, fresh_cred);
         require(fresh_h.has_value() && fresh_cred->generation() >= 1 &&
-                cli::tailscale_cert_provider_generation(*fresh_h) >= 1,
+                cli::mesh_cert_provider_generation(*fresh_h) >= 1,
                 "fresh provider reuses endpoint credential");
     }
 

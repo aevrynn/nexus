@@ -2,7 +2,7 @@
 """Pure-Python Debian (.deb) packager and package contract verifier.
 
 Used as a fallback when dpkg-deb is unavailable (e.g., Arch/macOS build hosts)
-and to verify the service, optional management tools and desktop packages.
+and to verify the service and desktop packages.
 Produces standard Debian format 2.0 `ar` archives containing `debian-binary`,
 `control.tar.gz`, and `data.tar.xz` with root:root ownership.
 """
@@ -159,9 +159,9 @@ def list_deb_files(deb_path: Path) -> tuple[str, list[str]]:
     return control_txt, sorted(files)
 
 
-def verify_debs(core_deb: Path | None, desktop_deb: Path | None, tools_deb: Path | None = None) -> None:
-    packages = {"nexus": core_deb, "nexus-tools": tools_deb, "nexus-desktop": desktop_deb}
-    programs = {"nexus": "nxd", "nexus-tools": "nxc", "nexus-desktop": "nxui"}
+def verify_debs(core_deb: Path | None, desktop_deb: Path | None) -> None:
+    packages = {"nexus": core_deb, "nexus-desktop": desktop_deb}
+    programs = {"nexus": "nxd", "nexus-desktop": "nxui"}
     root = Path(__file__).resolve().parents[2]
     manifest = root / "packaging/protocol-modules.list"
     modules = [f"nxd-{name}.so" for name, *targets in map(str.split, manifest.read_text().splitlines()) if "linux" in targets]
@@ -173,9 +173,9 @@ def verify_debs(core_deb: Path | None, desktop_deb: Path | None, tools_deb: Path
             "/usr/lib/sysusers.d/nexus.conf",
             "/usr/lib/systemd/system/nxd.service",
             "/usr/lib/systemd/system/nxd@.service",
+            "/usr/lib/systemd/system/nxd-acme.service",
             "/usr/share/polkit-1/rules.d/50-nexus.rules",
         },
-        "nexus-tools": {"/usr/lib/systemd/system/nxc-acme.service"},
         "nexus-desktop": {
             "/usr/lib/nexus-desktop/nxd",
             "/usr/share/applications/nexus-desktop.desktop",
@@ -202,7 +202,7 @@ def verify_debs(core_deb: Path | None, desktop_deb: Path | None, tools_deb: Path
         missing = sorted(required[name] - paths)
         if missing:
             raise RuntimeError(f"{deb.name} missing required files: {missing}")
-        excluded = set(programs.values()) | set(packages)
+        excluded = set(programs.values()) | set(packages) | {"nxc", "nexus-tools"}
         forbidden = {f"/usr/bin/{other}" for other in excluded if other != program} & paths
         if name != "nexus-desktop":
             forbidden.update(paths & {"/usr/lib/nexus-desktop/nxd"})
@@ -226,13 +226,12 @@ def main() -> int:
     p_build.add_argument("out_deb", type=Path)
     p_verify = sub.add_parser("verify")
     p_verify.add_argument("--core", type=Path)
-    p_verify.add_argument("--tools", type=Path)
     p_verify.add_argument("--desktop", type=Path)
     args = parser.parse_args()
     if args.cmd == "build":
         build_deb(args.stage_dir, args.out_deb)
     else:
-        verify_debs(args.core, args.desktop, args.tools)
+        verify_debs(args.core, args.desktop)
     return 0
 
 

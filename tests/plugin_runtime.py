@@ -82,7 +82,7 @@ async def verify_runtime(binary, root: Path, build, config, client_config, runni
     compile_worker(mesh, "mesh_runtime")
     cert, key = root / "tls.crt", root / "tls.key"
     endpoint = f'''workers 1
-libraries {{ library "fixture" path="{mesh}"; }}
+libraries {{ - "fixture" path="{mesh}"; }}
 inbounds {{ socks5 "local" {{ listen host="127.0.0.1" port={listener}; authentication "none"; }} }}
 outbounds {{ direct "direct"; reference "west" endpoint="mesh" exit-node="west"; }}
 endpoints {{

@@ -63,8 +63,8 @@ namespace {
         expect(!nx_protocol_resource(&provider, NX_RESOURCE_BATCH));
         struct Extension { uint32_t version, size, value; };
         constexpr Extension old{1, sizeof(Extension), 32}, current{2, sizeof(Extension), 64}, short_table{1, 4, 0};
-        nx_setup_v1 setup{NX_SETUP_ABI, sizeof(nx_setup_v1), 1, 0,
-            [](const nx_host_v1*, const char*, size_t, const nx_passwords_v1*) -> void* { return nullptr; },
+        nx_setup_v2 setup{NX_SETUP_ABI, sizeof(nx_setup_v2), 1, 0,
+            [](const nx_host_v1*, const nx_options_v1*) -> void* { return nullptr; },
             [](const void*, uint64_t*, const nx_destination*, uint8_t*, size_t, size_t, size_t*) { return NX_READY; }};
         nx_extension table_entry{NX_SETUP_EXTENSION, &setup};
         provider.extensions = &table_entry;

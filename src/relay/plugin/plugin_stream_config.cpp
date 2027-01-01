@@ -64,7 +64,7 @@ namespace relay::plugin {
 
     namespace {
         auto configure_stream(Profile& profile, std::uint32_t role, std::uint32_t mode,
-                              nx_keyed_v1 const* keyed) -> std::expected<void, std::string> {
+                              nx_keyed_v2 const* keyed) -> std::expected<void, std::string> {
             auto api = profile.api;
             auto cfg = profile.configuration;
             if (keyed) {
@@ -127,37 +127,21 @@ namespace relay::plugin {
             }
             return {};
         }
-
-        auto load_keys(nx_keyed_v1 const& keyed, std::uint32_t role, std::uint32_t mode,
-                       config::PluginSpec const& spec) -> std::expected<void*, std::string> {
-            if (spec.structured_options || !keyed.prepare || !spec.host || spec.host->key_files.empty())
-                return std::unexpected("this stream requires host-key-file and a method");
-            auto const& files = spec.host->key_files;
-            std::vector<std::vector<std::uint8_t>> storage(files.size());
-            utility::scope_exit wipe{[&]() noexcept {
-                for (auto& bytes : storage) utility::secure_zero(bytes.data(), bytes.size());
-            }};
-            std::vector<KeyView> keys;
-            keys.reserve(files.size());
-            for (std::size_t i = 0; i < files.size(); ++i) {
-                auto size = decode_key(files[i], storage[i]);
-                if (!size) return std::unexpected("host-key-file: " + size.error());
-                keys.push_back({storage[i].data(), *size});
-            }
-            return keyed.prepare(key_services(), role, mode, spec.options.data(), spec.options.size(),
-                                 keys.data(), keys.size());
-        }
     }
 
-    auto prepare_filter(Profile& profile, std::uint32_t role, std::uint32_t mode,
-                        config::PluginSpec const& spec, ListenerResources* shared,
-                        std::span<KeyView const> keys, ConfigurationBatch* batch) -> std::expected<void, std::string> {
+    static auto prepare_with_options(Profile& profile, std::uint32_t role, std::uint32_t mode,
+                        Options& options, ListenerResources* shared, ConfigurationBatch* batch,
+                        std::span<KeyView const> keys, std::span<std::string const> files)
+        -> std::expected<void, std::string> {
         auto api = profile.api;
         if (!api || !(api->capabilities & role) || !api->release)
             return std::unexpected("unsupported filter role");
         auto* keyed = nx_protocol_keyed(api);
         auto* exchange = nx_protocol_exchange(api);
-        bool const files = spec.host && !spec.host->key_files.empty();
+        auto limit = keyed ? keyed->max_keys : 0u;
+        if (keys.empty() && files.empty() && limit) return std::unexpected("this stream requires host-key-file");
+        if (keys.size() > limit || files.size() > limit || (!keys.empty() && !files.empty()))
+            return std::unexpected("incompatible host-key-file count");
         if (keyed && mode && ((mode != NX_PACKET_NATIVE && mode != NX_PACKET_STREAM) || !(keyed->modes & mode)))
             return std::unexpected("unsupported keyed stream packet mode");
         if (mode && !(api->capabilities & NX_DATAGRAMS))
@@ -168,42 +152,53 @@ namespace relay::plugin {
             if (!resource) return std::unexpected(std::move(resource.error()));
             profile.resource = std::move(*resource);
         }
-        if (exchange) {
-            if (files) return std::unexpected("stream exchange cannot use host-key-file");
-            profile.exchange = exchange;
-        } else if (!keyed) {
-            return std::unexpected("missing keyed stream factory");
-        }
+        if (!exchange && !keyed) return std::unexpected("missing keyed stream factory");
+        profile.exchange = exchange;
         profile.stream = api->stream;
         if (nx_stream_has_encode_into(api->stream)) profile.encode_into = api->stream->encode_into;
         profile.records = api->records;
         profile.transport = api->transport;
-        if (!keys.empty()) {
-            if (!keyed || !keyed->prepare || files) return std::unexpected("incompatible key source");
-            profile.configuration = keyed->prepare(key_services(), role, mode, spec.options.data(), spec.options.size(),
-                                                   keys.data(), keys.size());
-        } else if (files || (keyed && !keyed->configure)) {
-            auto value = load_keys(*keyed, role, mode, spec);
-            if (!value) return std::unexpected(std::move(value.error()));
-            profile.configuration = *value;
-        } else {
-            Options options;
-            if (auto ok = options.assign(spec); !ok) return ok;
-            ConfigurationBatch local;
-            auto* resource = profile.resource.get();
-            if (nx_protocol_resource(api, NX_RESOURCE_BATCH)) {
-                auto prepared = (batch ? *batch : local).acquire(api);
-                if (!prepared) return std::unexpected(std::move(prepared.error()));
-                resource = *prepared;
-            }
-            profile.configuration = exchange
-                ? exchange->prepare(host_services(), role, options.get(), resource)
-                : keyed->configure(key_services(), role, mode, options.get(), resource);
-            if (!profile.configuration)
-                if (auto field = options.error(); !field.empty()) return std::unexpected("invalid plugin option: " + field);
+        ConfigurationBatch local;
+        auto* resource = profile.resource.get();
+        if (nx_protocol_resource(api, NX_RESOURCE_BATCH)) {
+            auto prepared = (batch ? *batch : local).acquire(api);
+            if (!prepared) return std::unexpected(std::move(prepared.error()));
+            resource = *prepared;
         }
-        if (!profile.configuration) return std::unexpected("plugin rejected configuration");
-        return configure_stream(profile,role,mode,keyed);
+        if (exchange) profile.configuration = exchange->prepare(host_services(), role, options.get(), resource);
+        else {
+            std::vector<std::vector<std::uint8_t>> storage(files.size());
+            utility::scope_exit wipe{[&]() noexcept {
+                for (auto& bytes : storage) utility::secure_zero(bytes.data(), bytes.size());
+            }};
+            std::vector<KeyView> views;
+            if (!files.empty()) {
+                views.reserve(files.size());
+                for (std::size_t i = 0; i < files.size(); ++i) {
+                    auto size = decode_key(files[i], storage[i]);
+                    if (!size) return std::unexpected("host-key-file: " + size.error());
+                    views.push_back({storage[i].data(), *size});
+                }
+                keys = views;
+            }
+            profile.configuration = keyed->configure(key_services(), role, mode, options.get(), resource,
+                                                     keys.data(), keys.size());
+        }
+        if (!profile.configuration) {
+            if (auto field = options.error(); !field.empty()) return std::unexpected("invalid plugin option: " + field);
+            return std::unexpected("plugin rejected configuration");
+        }
+        return configure_stream(profile, role, mode, keyed);
+    }
+
+    auto prepare_filter(Profile& profile, std::uint32_t role, std::uint32_t mode,
+                        config::PluginSpec const& spec, ListenerResources* shared, ConfigurationBatch* batch,
+                        config::TcpProxyOutbound const* server) -> std::expected<void, std::string> {
+        Options options;
+        if (auto ok = options.assign(spec, server); !ok) return ok;
+        std::span<std::string const> files;
+        if (spec.host) files = spec.host->key_files;
+        return prepare_with_options(profile, role, mode, options, shared, batch, {}, files);
     }
 
     auto bind_keyed(Descriptor api, bool inbound, std::string_view method, std::span<KeyView const> keys,
@@ -211,8 +206,10 @@ namespace relay::plugin {
         if (!api || keys.empty() || !nx_protocol_keyed(api)) return std::unexpected("missing keyed stream factory");
         auto profile = new_profile(api);
         if (!profile) return std::unexpected(std::move(profile.error()));
-        config::PluginSpec spec{.options=std::string(method)};
-        auto ok = prepare_filter(**profile, inbound ? NX_INBOUND : NX_OUTBOUND, mode, spec, nullptr, keys, nullptr);
+        Options options;
+        options.assign_scalar(method);
+        auto ok = prepare_with_options(**profile, inbound ? NX_INBOUND : NX_OUTBOUND, mode, options,
+                                       nullptr, nullptr, keys, {});
         if (!ok) return std::unexpected(std::move(ok.error()));
         return std::move(*profile);
     }

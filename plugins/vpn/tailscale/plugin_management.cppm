@@ -5,6 +5,7 @@ import std;
 import plugin.tailscale.application;
 import plugin.tailscale.cert_client;
 import plugin.tailscale.config;
+import plugin.tailscale.control_key_fetch;
 import plugin.tailscale.dns_transport;
 import plugin.tailscale.magic_dns;
 import plugin.tailscale.services;
@@ -68,6 +69,7 @@ export namespace tailscale::management {
             if (emit) url=cfg.login;
         }
         if (!url.empty()) send(emit,context,NX_MESH_LOGIN_URL,url);
+        if (emit) send(emit,context,NX_MESH_DEFAULT_CONTROL_URL,control_key_fetch::default_control_url);
     }
     inline auto known_key(void* c,nx_key_view key) -> int {
         if (!key.data || key.size!=32) return 0;

@@ -7,9 +7,6 @@ import plugin.ssh.keys;
 import plugin.ssh.cipher;
 
 export namespace ssh {
-    inline constexpr std::string_view default_ciphers =
-        "chacha20-poly1305@openssh.com,aes256-gcm@openssh.com,aes128-gcm@openssh.com";
-
     [[nodiscard]] inline auto client_banner(Services const& services) -> std::string {
         std::array<Byte, 2> random{};
         if (services.host->secure_random(random.data(), random.size())) return "SSH-2.0-OpenSSH_9.6";

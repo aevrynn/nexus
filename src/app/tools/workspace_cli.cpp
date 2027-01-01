@@ -1,4 +1,4 @@
-// CLI subcommands: `nxc workspace {compose|refresh-subscription|export-share|import-share|seal-sync|open-sync}`.
+// CLI subcommands: `nxd workspace {compose|refresh-subscription|export-share|import-share|seal-sync|open-sync}`.
 import std;
 import cli.commands;
 import cli.route_files;

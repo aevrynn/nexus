@@ -188,7 +188,7 @@ def verify_external_path(core, ssh, root, port, quote, password):
     image = root / "中文目录" / "协议-\U0002000b.dll"
     image.parent.mkdir()
     external = root / "external.kdl"
-    external.write_text(f'''libraries {{ library "external" path={quote(image)}; }}
+    external.write_text(f'''libraries {{ - "external" path={quote(image)}; }}
 inbounds {{ socks5 "local" {{ listen host="127.0.0.1" port={port}; authentication "none"; }} }}
 outbounds {{
     direct "direct"

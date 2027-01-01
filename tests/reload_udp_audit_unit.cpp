@@ -313,7 +313,7 @@ routing {{ final "g"; }})kdl", port);
         std::array<std::uint8_t, 16> psk{};
         psk.fill(0x2a);
         relay::udp_runtime::UdpInbounds inbounds(borrowed_ctx);
-        config::PluginSpec spec{.library = "builtin:shadowsocks", .options = "2022-blake3-aes-128-gcm",
+        config::PluginSpec spec{.library = "module:shadowsocks", .options = "2022-blake3-aes-128-gcm",
             .native_datagrams = true};
         spec.host.emplace().key_files.push_back("/unused");
         auto binding = relay::plugin::ListenerBinding::load(spec);

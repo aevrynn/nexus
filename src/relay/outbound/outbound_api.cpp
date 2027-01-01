@@ -1,6 +1,7 @@
 module relay;
 import std;
 import config;
+import corosio;
 import relay.plugin;
 import xhttp.config;
 import proxy.v4;
@@ -9,6 +10,14 @@ import :plugin_ip;
 #endif
 
 namespace relay {
+    auto Server::skip_outbound() -> void {
+        if (!can_mutate_outbounds()) return;
+        outbounds.emplace_back();
+        outbounds.back().create = [](Session&, io::io_context&, bool, TcpSocketOptions const*) -> pro::proxy<TunnelFacade> {
+            return {};
+        };
+    }
+
     namespace {
         template<class DnsRoutingOpt, class Make>
         auto register_outbound(std::vector<TunnelFactory>& outbounds, DnsRoutingOpt const& dns_routing,

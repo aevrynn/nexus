@@ -44,7 +44,7 @@ namespace relay::plugin {
             auto bound = new_profile(root);
             if (!bound) return std::unexpected(std::move(bound.error()));
             auto mode = keyed->modes & NX_PACKET_STREAM;
-            auto ok = prepare_filter(**bound, NX_INBOUND, mode, spec, shared, {}, nullptr);
+            auto ok = prepare_filter(**bound, NX_INBOUND, mode, spec, shared, nullptr);
             if (!ok) return std::unexpected(std::move(ok.error()));
             return wrap_filter(std::move(*bound), settings);
         }
@@ -72,11 +72,6 @@ namespace relay::plugin {
         }
         auto* api = nx_protocol_admission(root);
         if (!nx_admission_valid(api)) return std::unexpected("invalid TLS stream admission ABI");
-        if (bool(spec.structured_options) != bool(root->capabilities & NX_KDL_OPTIONS))
-            return std::unexpected("plugin options format mismatch");
-        std::string storage;
-        auto serialized = spec.option_text(storage);
-        if (!serialized) return std::unexpected(std::move(serialized.error()));
         auto text = [](std::string_view v) -> nx_text_view { return {v.data(), v.size()}; };
         std::vector<nx_text_view> names, alpn;
         names.reserve(settings.users.size());
@@ -92,12 +87,11 @@ namespace relay::plugin {
         nx_admission_config cfg{
             NX_ADMISSION_ABI, sizeof(cfg),
             settings.grpc ? NX_CARRIER_GRPC : settings.transport ? NX_CARRIER_HTTP : NX_CARRIER_TLS,
-            options.get()->passwords, names.data(), alpn.data(), alpn.size(),
+            options.get(), names.data(), alpn.data(), alpn.size(),
             settings.fallback ? &fallback : nullptr, overrides.data(), overrides.size(),
             [](std::uint8_t const* a, std::uint8_t const* b, std::size_t n) noexcept -> int {
                 return a && b && crypto::constant_time_equal({a, n}, {b, n});
-            },
-            text(*serialized)
+            }
         };
         void* state = nullptr;
         switch (api->prepare(host_services(), &cfg, &state)) {
@@ -107,7 +101,9 @@ namespace relay::plugin {
         case NX_INVALID_BACKEND: return std::unexpected("invalid fallback target");
         case NX_INVALID_ALPN: return std::unexpected("invalid listener ALPN or fallback");
         case NX_ADMISSION_MEMORY: return std::unexpected("cannot allocate stream listener");
-        default: return std::unexpected("plugin rejected listener configuration");
+        default:
+            if (auto field = options.error(); !field.empty()) return std::unexpected("invalid plugin option: " + field);
+            return std::unexpected("plugin rejected listener configuration");
         }
         if (!state) return std::unexpected("missing stream listener");
         Admission result;

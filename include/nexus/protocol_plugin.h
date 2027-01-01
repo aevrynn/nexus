@@ -6,7 +6,6 @@
 #include <string.h>
 #include "protocol_buffer.h"
 #include "protocol_datagram.h"
-#include "protocol_endpoint.h"
 #include "protocol_identity.h"
 #include "protocol_options.h"
 #include "protocol_runtime.h"
@@ -40,7 +39,6 @@ extern "C" {
 #define NX_FINISH 5
 #define NX_LOCAL_SERVICE 256u
 #define NX_SERVICE 512u
-#define NX_KDL_OPTIONS 128u
 #define NX_HOST_STREAM 1024u
 #define NX_HOST_AUTH 2048u
 #define NX_HOST_TLS 4096u
@@ -213,6 +211,20 @@ NX_SDK_INLINE int nx_transport_valid(const nx_transport_v1 *t, uint32_t role) {
     return t->open && t->destroy;
 }
 
+/* Generic configuration for roles without a dedicated options factory.
+   Return an immutable configuration owned by the root release hook. */
+#define NX_CONFIGURE_EXTENSION "nexus.configure"
+#define NX_CONFIGURE_ABI 1u
+typedef struct nx_configure_v1 {
+    uint32_t version, size;
+    void *(*configure)(const nx_host_v1 *host, uint32_t role, const nx_options_v1 *options);
+} nx_configure_v1;
+
+NX_SDK_INLINE int nx_configure_valid(const nx_configure_v1 *factory) {
+    return factory && factory->version == NX_CONFIGURE_ABI && factory->size >= sizeof(*factory) &&
+           factory->configure;
+}
+
 /* A setup-only outbound uses the normal host stream and returns it to the
    relay as soon as negotiation succeeds. No per-session object, close hook,
    framing or post-handshake callbacks. The host supplies zeroed, persistent
@@ -221,26 +233,25 @@ NX_SDK_INLINE int nx_transport_valid(const nx_transport_v1 *t, uint32_t role) {
    The configuration may be shared across workers. No borrowed pointers may
    survive a step. Hosts without this extension reject the missing open hook. */
 #define NX_SETUP_EXTENSION "nexus.setup"
-#define NX_SETUP_ABI 1u
+#define NX_SETUP_ABI 2u
 #define NX_SETUP_TLS 1u
 #define NX_SETUP_PASSWORD 2u
 #define NX_SETUP_REMOTE_DOMAIN 4u /* Forward unresolved names when routing permits. */
-typedef struct nx_setup_v1 {
+typedef struct nx_setup_v2 {
     uint32_t version, size;
     uint32_t words; /* 0..8192 uint64_t values, NULL at zero */
     uint32_t requirements; /* NX_SETUP_TLS, NX_SETUP_PASSWORD, NX_SETUP_REMOTE_DOMAIN */
     /* Replaces configure for this outbound. release owns the result.
-       The password source is NULL unless NX_SETUP_PASSWORD is set. */
-    void *(*prepare)(const nx_host_v1 *host, const char *options, size_t length,
-                     const nx_passwords_v1 *passwords);
+       NX_SETUP_PASSWORD assigns exactly one digest-only password source. */
+    void *(*prepare)(const nx_host_v1 *host, const nx_options_v1 *options);
     int (*step)(const void *configuration, uint64_t *scratch,
                 const nx_destination *destination, uint8_t *buffer,
                 size_t capacity, size_t received, size_t *count);
-} nx_setup_v1;
+} nx_setup_v2;
 
-NX_SDK_INLINE int nx_setup_valid(const nx_setup_v1 *s) {
+NX_SDK_INLINE int nx_setup_valid(const nx_setup_v2 *s) {
     return s && s->version == NX_SETUP_ABI &&
-        s->size >= offsetof(nx_setup_v1, step) + sizeof(s->step) &&
+        s->size >= offsetof(nx_setup_v2, step) + sizeof(s->step) &&
         s->words <= 8192 && !(s->requirements & ~(NX_SETUP_TLS | NX_SETUP_PASSWORD | NX_SETUP_REMOTE_DOMAIN)) &&
         s->prepare && s->step;
 }
@@ -264,10 +275,9 @@ typedef struct nx_requirement {
 
 typedef struct nx_protocol_v4 {
     uint32_t version, size, capabilities;
-    /* Optional generic configuration. NX_KDL_OPTIONS selects a KDL document.
-       Its contents are borrowed during configure. Typed role extensions
-       supply their own preparation function instead of configure. */
-    void *(*configure)(const nx_host_v1 *host, uint32_t role, const char *options, size_t length);
+    /* Reserved v4 slot. Must be NULL. Use NX_CONFIGURE_EXTENSION or a
+       typed role factory. Hosts reject the old text callback at load time. */
+    void (*reserved_configure)(void);
     void (*release)(void *configuration);
     void *(*open)(const void *configuration);
     void (*close)(void *session);
@@ -295,10 +305,9 @@ typedef struct nx_protocol_v4 {
     const char *(*principal)(void *session, size_t *length);
     /* Optional raw response sent after the host resolves an inbound request. */
     int (*result)(void *session, int connected, uint8_t *out, size_t capacity, size_t *written);
-    /* Shared userspace endpoints use configure(NX_ENDPOINT) and this table.
-       An IP port or QUIC application instead supplies its own preparation
-       and packet operations in the extension directory. */
-    const nx_endpoint_v2 *endpoint;
+    /* Retired packet tables. Keep the v4 offsets and leave both slots NULL.
+       Userspace IP endpoints use nexus.ip, optionally nexus.endpoint-control. */
+    const void *reserved_endpoint;
     /* Optional maximum scratch space for handshake and result callbacks.
        Zero selects 65536. A smaller value reduces per-connection allocation.
        Append fields only, and read them only if size includes the field. */
@@ -309,7 +318,7 @@ typedef struct nx_protocol_v4 {
     uint32_t result_capacity;
     /* Optional extensions. Omit a table by setting its pointer to NULL. */
     const nx_stream_v1 *stream;
-    const nx_datagram_v1 *datagram;
+    const void *reserved_datagram;
     /* Optional library-level selector. The borrowed, length-delimited name
        must match the returned descriptor. Results, including NULL, are
        cached for the process lifetime. No recursive selection. */
@@ -348,6 +357,7 @@ NX_SDK_INLINE int nx_protocol_v4_has(const nx_protocol_v4 *api, size_t offset, s
    behind independently versioned tables. Never probe a truncated tail. */
 NX_SDK_INLINE int nx_protocol_valid(const nx_protocol_v4 *api) {
     if (!api || api->version != NX_PROTOCOL_ABI || api->size < sizeof(*api) ||
+        api->reserved_configure || api->reserved_endpoint || api->reserved_datagram ||
         !nx_protocol_name_valid(api->name) ||
         (!(api->capabilities & NX_ROLES) && !api->select_protocol) ||
         (api->extension_count && !api->extensions) ||
@@ -390,13 +400,17 @@ NX_SDK_INLINE const void *nx_protocol_extension(const nx_protocol_v4 *api, const
     return NULL;
 }
 
-NX_SDK_INLINE const nx_setup_v1 *nx_protocol_setup(const nx_protocol_v4 *api) {
-    return (const nx_setup_v1 *)nx_protocol_extension(api, NX_SETUP_EXTENSION, NX_SETUP_ABI);
+NX_SDK_INLINE const nx_configure_v1 *nx_protocol_configure(const nx_protocol_v4 *api) {
+    return (const nx_configure_v1 *)nx_protocol_extension(api, NX_CONFIGURE_EXTENSION, NX_CONFIGURE_ABI);
+}
+
+NX_SDK_INLINE const nx_setup_v2 *nx_protocol_setup(const nx_protocol_v4 *api) {
+    return (const nx_setup_v2 *)nx_protocol_extension(api, NX_SETUP_EXTENSION, NX_SETUP_ABI);
 }
 
 /* A listener in the same descriptor may have its own admission extension.
    The setup path never allocates a session or calls the stream codecs. */
-NX_SDK_INLINE int nx_setup_role_valid(const nx_protocol_v4 *api, const nx_setup_v1 *setup) {
+NX_SDK_INLINE int nx_setup_role_valid(const nx_protocol_v4 *api, const nx_setup_v2 *setup) {
     return api && api->version == NX_PROTOCOL_ABI && api->size >= sizeof(*api) &&
            (api->capabilities & NX_OUTBOUND) && nx_setup_valid(setup) && api->release &&
            api->handshake_capacity <= 65536 && !api->stream && !api->records &&

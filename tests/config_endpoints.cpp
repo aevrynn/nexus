@@ -235,7 +235,7 @@ routing {{
     require(full->endpoints.size() == 8, "8 endpoints parsed (2 tailscale + 6 others)");
     require(full->certificate_providers.size() == 1 && full->certificate_providers[0].endpoint_tag == "ts-a", "tailscale cert provider");
     require(full->dns && full->dns->servers.size() == 4 &&
-            full->dns->servers[1].kind == config::DnsServerKind::tailscale && full->dns->servers[1].accept_default_resolvers &&
+            full->dns->servers[1].kind == config::DnsServerKind::mesh && full->dns->servers[1].accept_default_resolvers &&
             full->dns->servers[2].kind == config::DnsServerKind::openvpn && !full->dns->servers[2].accept_search_domain &&
             full->dns->servers[3].kind == config::DnsServerKind::openconnect, "VPN DNS servers parsed");
 

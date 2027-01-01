@@ -26,9 +26,9 @@ namespace fixture {
         return result;
     }
 
-    auto outbound(nx_host_v1 const*, char const*, std::size_t size, nx_passwords_v1 const* passwords) noexcept
-        -> void* {
-        return size ? nullptr : prepare(passwords).release();
+    auto outbound(nx_host_v1 const*, nx_options_v1 const* options) noexcept -> void* {
+        if (!nx_options_valid(options) || options->count) return nullptr;
+        return prepare(options->passwords).release();
     }
 
     auto send(void const* state, std::uint64_t* progress, nx_destination const* peer,
@@ -54,9 +54,10 @@ namespace fixture {
     }
 
     auto inbound(nx_host_v1 const*, nx_admission_config const* settings, void** result) noexcept -> int {
-        if (!result || !settings || !settings->equal || settings->options.size ||
+        if (!result || !settings || settings->version != NX_ADMISSION_ABI || settings->size < sizeof(*settings) ||
+            !settings->equal || !nx_options_valid(settings->options) || settings->options->count ||
             settings->carrier != NX_CARRIER_TLS) return NX_INVALID_USERS;
-        auto profile = prepare(settings->passwords);
+        auto profile = prepare(settings->options->passwords);
         if (!profile) return NX_INVALID_USERS;
         profile->equal = settings->equal;
         *result = profile.release();
@@ -104,21 +105,21 @@ namespace fixture {
 
     auto release(void* state) noexcept -> void { delete static_cast<Profile*>(state); }
 
-    constexpr nx_setup_v1 setup{
+    constexpr nx_setup_v2 setup{
         NX_SETUP_ABI,
 #ifdef SHORT_SETUP
-        offsetof(nx_setup_v1, step),
+        offsetof(nx_setup_v2, step),
 #else
-        sizeof(nx_setup_v1),
+        sizeof(nx_setup_v2),
 #endif
         1, NX_SETUP_TLS | NX_SETUP_PASSWORD, outbound, send
     };
-    constexpr nx_admission_v1 admission{
+    constexpr nx_admission_v2 admission{
         NX_ADMISSION_ABI,
 #ifdef SHORT_ADMISSION
-        offsetof(nx_admission_v1, step),
+        offsetof(nx_admission_v2, step),
 #else
-        sizeof(nx_admission_v1),
+        sizeof(nx_admission_v2),
 #endif
         0, maximum, inbound, release, preferences, receive
     };

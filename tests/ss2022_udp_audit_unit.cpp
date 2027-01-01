@@ -21,6 +21,7 @@ import rules;
 import relay.plugin_keys;
 import plugin.shadowsocks.client;
 import plugin.shadowsocks.crypto;
+import plugin.shadowsocks.directory;
 import plugin.shadowsocks.profile;
 import plugin.shadowsocks.wire;
 #include "support/shadowsocks_udp.hpp"

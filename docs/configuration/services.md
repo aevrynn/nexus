@@ -8,7 +8,7 @@
 
 ## 1. `services` 服务与插件
 
-顶层 `services {}` 无参数、无属性。以下 8 种原生节点各最多声明一次。还可通过 `libraries` 中的别名添加多个[插件服务](#原生插件服务)，每个实例名须唯一。
+顶层 `services {}` 无参数、无属性。宿主节点 `memory-watchdog`、`listener-users`、`sni-demux`、`acme`、`reverse-tunnel`、`bridge` 各最多声明一次。还可通过 `libraries` 中的别名添加多个[插件服务](#原生插件服务)，每个实例名须唯一。
 
 ### 1.1 `memory-watchdog`（内存压力看门狗，仅属性）
 | 属性 | 类型 / 范围 | 默认值 | 说明 |
@@ -24,7 +24,7 @@ Linux 随包的 `nxd-ssmapi.so` 提供 Shadowsocks 2022 用户管理 API。将�
 
 ```kdl
 libraries {
-    library "panel" builtin="ssmapi"
+    - "panel" module="ssmapi"
 }
 services {
     listener-users cache-path="/var/lib/nexus/listener-users-v2.json" cache-save-interval-ms=60000
@@ -58,7 +58,7 @@ control http-listen="127.0.0.1:9090" bearer-token-file="/etc/nexus/control.token
 
 ### 1.4 `acme`（自动化证书签发与续期，保留 `certificate-provider "acme"`）
 
-签发和续期由 `nxc acme watch -c /etc/nexus/config.kdl` 负责，也可启用 `nxc-acme.service`。改动配置后重启签发任务。普通 ACME 证书写入 `state-dir/credential.pem`，`nxd` 会热加载。首次签发前对应 TLS 握手不可用，续期失败时保留原有证书。HTTP-01 和 TLS-ALPN-01 验证期间要让出配置的挑战端口。
+签发和续期由 `nxd acme watch -c /etc/nexus/config.kdl` 负责，也可启用 `nxd-acme.service`。改动配置后重启签发任务。普通 ACME 证书写入 `state-dir/credential.pem`，`nxd` 会热加载。首次签发前对应 TLS 握手不可用，续期失败时保留原有证书。HTTP-01 和 TLS-ALPN-01 验证期间要让出配置的挑战端口。
 
 Tailscale 证书签发依赖 Linux 本地 `control-socket`。两个程序需以同一用户运行。证书存放在端点状态目录的 `certs` 下，未指定状态目录时使用套接字所在目录的 `certs`。
 
@@ -72,43 +72,6 @@ Tailscale 证书签发依赖 Linux 本地 `control-socket`。两个程序需以�
   - DNS-01（仅 `challenge="dns-01"`，支持属性或单参子节点）：`dns01-provider="file"|"cloudflare"|"alidns"`、`dns01-api-token-file`（Cloudflare）、`dns01-access-key-id-file` + `dns01-access-key-secret-file`（AliDNS）、`dns01-resolver`、`dns01-propagation-timeout-ms`（`0..3600000`，默认 `0`）、`dns01-poll-interval-ms`（`100..60000`，默认 `2000`）
   - EAB（属性或子节点，成对）：`eab-kid`（`<= 256` B）+ `eab-hmac-file`（绝对路径）
 
-### 1.5 `reverse-tunnel`（内网穿透反向隧道，仅属性）
-- **必填**：`token="<secret>"`。
-- **可选**：`mode="server"|"client"`（默认 `"server"`）、`max-streams=<uint64>`（默认 `0` = 不限）、`heartbeat-timeout-ms=<1..86400000>`（默认 `30000`）、`control-host`（`"127.0.0.1"`）、`control-port`（`0..65535`，默认 `0`）、`expose-host`（`"127.0.0.1"`）、`expose-port`（`0`）、`target-host`（`"127.0.0.1"`）、`target-port`（`0`）。
-
-### 1.6 `bridge`（二/三层接口桥接，仅属性）
-- `tun-interface`（默认 `"nexus-tun0"`）、`physical-interface`（默认 `"eth0"`）、`mtu`（`576..65535`，默认 `1500`）、`allow-ipv4`（默认 `#true`）、`allow-ipv6`（默认 `#true`）、`drop-link-local`（默认 `#true`）。
-
-### 1.7 `tor`（Tor SOCKS/Control 桥接，仅属性）
-- `socks-host`（默认 `"127.0.0.1"`）、`socks-port`（`1..65535`，默认 `9050`）、`control-host`（默认 `"127.0.0.1"`）、`control-port`（`1..65535`，默认 `9051`）、`control-password`、`cookie-hex`、`isolate-streams`（默认 `#true`）、`allow-remote-socks`（默认 `#false`）。
-- 原生服务同时准备控制接口与 SOCKS 出站。默认仅接受 `127.0.0.1`、`::1` 或 `localhost` 作为 SOCKS 服务器。连接远程服务器时须显式启用 `allow-remote-socks`。控制密码不能包含换行符。提供 `cookie-hex` 时优先使用该凭证，其内容必须是偶数位十六进制。
-- 需要独立的命名出站或多个控制实例时，可声明同一模块的不同角色。出站的 `server` 指定 TCP 目标，`options "isolate"`（默认）在对端选择 SOCKS 用户名认证时为每条流生成独立标识，`options "shared"` 只协商无认证模式。路由允许时域名由远端解析。控制服务用 `options` 块接受上面的四个控制字段。两个角色均可单独配置。
-
-```kdl
-libraries {
-    library "onion" builtin="tor"
-}
-outbounds {
-    direct
-    onion "privacy" {
-        server host="127.0.0.1" port=9050
-        options "isolate"
-    }
-}
-services {
-    onion "local-control" {
-        options {
-            control-host "127.0.0.1"
-            control-port 9051
-        }
-    }
-}
-```
-
-### 1.8 `derp-server`（Tailscale DERP + 可选 STUN 中继服务端）
-- **属性**：`max-peers`（`uint64`，默认 `1024`）、`listen-host`（`"127.0.0.1"`）、`listen-port`（`0..65535`，默认 `0`）、`cert-file` + `key-file`（绝对路径，必须成对）、`config-path`（持久化节点密钥文件）、`stun-enabled`（默认 `#false`）、`stun-host`（`"127.0.0.1"`）、`stun-port`（`0..65535`，默认 `3478`）、`keepalive-interval-ms`（`0..3600000`，默认 `60000`）、`keepalive-timeout-ms`（`0..7200000`，默认 `120000`）。
-- **子节点**（可重复，客户端鉴权白名单）：`verify-client-key "<pub>"`、`verify-client-url "http(s)://..."`、`verify-client-endpoint "<ep>"`。
-
 ```kdl
 services {
     memory-watchdog soft-mb=96 hard-mb=128 emergency-mb=160 cooldown-ms=5000
@@ -121,14 +84,74 @@ services {
          key-type="p256" {
         domain "edge.example.com"
     }
-    derp-server listen-host="0.0.0.0" listen-port=8443 \
-                cert-file="/etc/nexus/derp.crt" key-file="/etc/nexus/derp.key" \
-                config-path="/var/lib/nexus/derper.key" \
-                stun-enabled=#true stun-host="0.0.0.0" stun-port=3478 {
-        verify-client-endpoint "ts-mesh"
+}
+```
+
+### 1.5 `reverse-tunnel`（内网穿透反向隧道，仅属性）
+- **必填**：`token="<secret>"`。
+- **可选**：`mode="server"|"client"`（默认 `"server"`）、`max-streams=<uint64>`（默认 `0` = 不限）、`heartbeat-timeout-ms=<1..86400000>`（默认 `30000`）、`control-host`（`"127.0.0.1"`）、`control-port`（`0..65535`，默认 `0`）、`expose-host`（`"127.0.0.1"`）、`expose-port`（`0`）、`target-host`（`"127.0.0.1"`）、`target-port`（`0`）。
+
+### 1.6 `bridge`（二/三层接口桥接，仅属性）
+- `tun-interface`（默认 `"nexus-tun0"`）、`physical-interface`（默认 `"eth0"`）、`mtu`（`576..65535`，默认 `1500`）、`allow-ipv4`（默认 `#true`）、`allow-ipv6`（默认 `#true`）、`drop-link-local`（默认 `#true`）。
+
+### 1.7 Tor 出站与控制服务
+
+Linux 随包的 [Tor 插件](../../plugins/service/tor/)连接已有的 Tor 进程。通过同一个库别名分别声明 SOCKS 出站和控制服务，按需选用其中一个或同时启用。将下面的片段合入主配置，在路由或策略组中引用 `privacy`，控制操作按实例名 `local-control` 查找服务。只声明控制服务不会创建出站。
+
+```kdl
+libraries {
+    - "onion" module="tor"
+}
+outbounds {
+    direct
+    onion "privacy" {
+        server host="127.0.0.1" port=9050
+        options {
+            isolate-streams #true
+        }
+    }
+}
+services {
+    onion "local-control" {
+        options {
+            control-host "127.0.0.1"
+            control-port 9051
+            control-cookie-file "/var/lib/tor/control_auth_cookie"
+        }
     }
 }
 ```
+
+- **出站**需要显式指定 `server`。默认只允许 `127.0.0.1`、`::1` 和 `localhost`，远程 SOCKS 服务器需在 `options` 中设置 `allow-remote-socks #true`。默认 `isolate-streams #true` 在对端选择用户名认证时为每条流生成独立标识，设为 `#false` 时仅协商无认证模式。
+- **控制服务**默认连接 `127.0.0.1:9051`。可指定 `control-cookie-file`（Tor 生成的 32 字节二进制 Cookie）或 `control-password-file`（单行密码），两者互斥。请使用运行账号可读的私有文件绝对路径。仅在控制端无需凭据时省略两项。
+- **迁移**时拆开原来 `services { tor ... }` 中的 SOCKS 和控制设置。将 `socks-host`、`socks-port` 移到出站的 `server`，把控制凭据移入文件。旧服务简写、明文 `control-password`、`cookie-hex` 和 `options "isolate"`、`options "shared"` 均不再接受。
+
+### 1.8 DERP 与 STUN 中继服务
+
+Linux 随包的 [DERP 插件](../../plugins/service/derp/)使用宿主的被动监听接口。先声明 `module="derp"`，再将原有的 `derp-server` 节点完整放入具名服务的 `options`。直接在 `services` 下使用旧的 `derp-server` 节点会被拒绝。示例中的 `ts-mesh` 应指向配置中已有的 Mesh 端点。
+
+```kdl
+libraries {
+    - "relay" module="derp"
+}
+services {
+    relay "edge-relay" {
+        options {
+            derp-server listen-host="0.0.0.0" listen-port=8443 \
+                        cert-file="/etc/nexus/derp.crt" key-file="/etc/nexus/derp.key" \
+                        config-path="/var/lib/nexus/derper.key" \
+                        stun-enabled=#true stun-host="0.0.0.0" stun-port=3478 {
+                verify-client-endpoint "ts-mesh"
+            }
+        }
+    }
+}
+```
+
+- `listen-host` 和 `listen-port` 默认使用 `127.0.0.1:0`。端口范围为 `0..65535`。可选的 `cert-file` 与 `key-file` 须成对指定，`config-path` 指定持久化节点密钥文件。文件路径必须是绝对路径。
+- `stun-enabled` 默认 `#false`。开启后 `stun-host` 和 `stun-port` 默认使用 `127.0.0.1:3478`。端口范围为 `0..65535`。
+- `max-peers` 默认 `1024`，`keepalive-interval-ms` 范围为 `0..3600000`，默认 `60000`。`keepalive-timeout-ms` 范围为 `0..7200000`，默认 `120000`。
+- 可重复添加 `verify-client-key "<pub>"`、`verify-client-url "http(s)://..."`、`verify-client-endpoint "<ep>"` 子节点，用于客户端鉴权。
 
 ---
 
@@ -183,7 +206,7 @@ services {
 | `http-listen` | `"ipv4:port"` 或 `"[ipv6]:port"`（必须为数值 IP） | 未设置 | 启用 HTTP/1.1 + WebSocket 控制面；**非回环监听强制要求 `bearer-token-file`**。 |
 | `bearer-token-file` | 绝对文件路径（内容 `16..512` 字节） | 未设置 | 需 `http-listen`。 |
 | `metrics` | `#bool` | `#false` | 需 `http-listen`；启用 OpenMetrics `/metrics`（需 `metrics-openmetrics` 特性）。 |
-| `dashboard-root` | 不含 `..` 的非空目录路径 | 省略时关闭 | 需 `http-listen` 和 `control-http`。可用 `nxc dashboard export /srv/nexus-ui` 创建静态目录，详见 [Web 控制台](../reference/control-api-streams.md#6-web-控制台-dashboard-root)。 |
+| `dashboard-root` | 不含 `..` 的非空目录路径 | 省略时关闭 | 需 `http-listen` 和 `control-http`。可用 `nxd dashboard export /srv/nexus-ui` 创建静态目录，详见 [Web 控制台](../reference/control-api-streams.md#6-web-控制台-dashboard-root)。 |
 | `cors-allow-origin` | 逗号分隔属性和/或子节点 `cors-allow-origin "<o1>" "<o2>"` | 空 | 需 `http-listen`；仅允许 `"*"` 或精确 `http(s)://host[:port]`（无路径/查询/片段）。 |
 | `max-connections-per-page` | `0`（不限）或 `>= 1` | `4096` | 需 `http-listen`；`/v1/connections` 单页上限。 |
 | `max-total-out-bytes` | `0`（不限）或 `>= 65536` | `268435456`（256 MiB） | 需 `http-listen`；控制面全局总出队缓冲上限。 |

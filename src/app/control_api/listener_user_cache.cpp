@@ -211,9 +211,8 @@ namespace control_api {
                 if (out.back() != '[') out.push_back(',');
                 out += R"({"name":)";
                 encoding::append_json_quote(out, account->username);
-                cache_detail::PrivateText encoded{encoding::encode_base64(account->key_span())};
                 out += R"(,"credential":")";
-                out += encoded.text;
+                encoding::append_base64(out, account->key_span());
                 std::format_to(std::back_inserter(out), R"(","enabled":{},"byte_quota":{},"total":)",
                     account->enabled.load(std::memory_order_relaxed), account->byte_quota.load(std::memory_order_relaxed));
                 cache_detail::append_counters(out, total);

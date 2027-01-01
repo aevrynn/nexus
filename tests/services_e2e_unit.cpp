@@ -9,14 +9,16 @@
 import std;
 import capy;
 import corosio;
-import cli.tor_config;
 import config;
 import cli.proxy_services;
 import logging;
 import logging.cli;
 import packet;
+import platform.os_fs;
 import relay;
 import rules;
+
+#include "support/stream_credentials.hpp"
 
 namespace {
     using namespace std::chrono_literals;
@@ -177,7 +179,7 @@ namespace {
         stop = true;
     }
 
-    // Public SOCKS setup, stream isolation and both service binding paths.
+    // SOCKS setup, stream isolation and two named ControlPort services.
     auto test_173c_tor_e2e() -> void {
         auto [socks_fd, socks_port] = listen_loopback();
         auto [ctrl_fd, ctrl_port] = listen_loopback();
@@ -262,17 +264,20 @@ namespace {
         auto srv = relay::Server::create();
         require(srv.has_value(), "srv create");
         logging::Runtime logs;
-        config::TorServiceConfig tcfg{
-            .socks_host = "127.0.0.1", .socks_port = socks_port,
-            .control_host = "127.0.0.1", .control_port = ctrl_port,
-            .control_password = "secret-tor", .isolate_streams = true,
+        auto tor = [](std::string_view options) -> config::PluginSpec {
+            auto parsed = config::PluginSpec::parse_options(options);
+            require(parsed.has_value(), "Tor plugin options");
+            return {.library = "module:tor", .structured_options = std::move(*parsed)};
         };
-        auto outbound = cli::tor::outbound(tcfg);
-        require(outbound.has_value(), outbound ? "" : outbound.error());
-        auto added = (*srv)->add_tcp_proxy(*outbound);
+        config::TcpProxyOutbound outbound{
+            .protocol = config::TcpProxyProtocol::plugin,
+            .plugin = tor("isolate-streams #true"),
+            .host = "127.0.0.1", .port = socks_port,
+        };
+        auto added = (*srv)->add_tcp_proxy(outbound);
         require(added && *added == 2, "Tor ordinary TCP factory");
-        auto shared = (*srv)->share_outbounds(10, *added);
-        require(shared && (*shared)->service_outbound_index() == *added, "service outbound slot");
+        auto shared = (*srv)->share_outbounds(10);
+        require(shared && *shared && (*shared)->size() == 1, "single explicit Tor outbound");
         std::array<rules::ProgramRule, 0> no_rules{};
         require((*srv)->set_ordered_tcp(no_rules, *added, 1000, false, false).has_value(), "ordered TCP through Tor");
         auto lp = (*srv)->start(0, relay::Inbound::socks5, 1);
@@ -305,12 +310,14 @@ namespace {
         }
 
         cli::OptionalServicesRuntime services;
-        config::ServicesConfig settings{.tor = tcfg};
-        auto explicit_options = std::format("control-host \"localhost\"\ncontrol-port {}\ncontrol-password \"secret-tor\"\n",
-                                            ctrl_port);
-        auto control = config::PluginSpec::parse_options(explicit_options);
-        require(control.has_value(), "Tor service options");
-        settings.plugins.push_back({"other", {.library = "builtin:tor", .structured_options = std::move(*control)}});
+        stream_test::Credential password("secret-tor"), wrong("wrong");
+        auto control = [&](std::string_view host, std::uint16_t port, stream_test::Credential const& file) {
+            return tor(std::format("control-host \"{}\"\ncontrol-port {}\ncontrol-password-file \"{}\"\n",
+                                   host, port, file.path.generic_string()));
+        };
+        config::ServicesConfig settings;
+        settings.plugins.push_back({"tor", control("127.0.0.1", ctrl_port, password)});
+        settings.plugins.push_back({"other", control("localhost", ctrl_port, password)});
         auto start = [&] {
             auto loaded = services.start(settings, logs);
             require(loaded.has_value(), loaded ? "" : loaded.error());
@@ -332,17 +339,17 @@ namespace {
             services.stop();
             auto canceled = co_await std::move(pending);
             require(!canceled && newnym_count == 2, "stop revokes outstanding operation before opening");
-            settings.tor->control_password = "wrong";
+            settings.plugins.front().spec = control("127.0.0.1", ctrl_port, wrong);
             start();
             auto denied = co_await services.control_service(context, "tor", {.action = refresh_identity});
             require(!denied && denied.error().contains("515") && newnym_count == 2, "control authentication rejected");
-            settings.tor->control_password = "secret-tor";
+            settings.plugins.front().spec = control("127.0.0.1", ctrl_port, password);
             start();
             auto retried = co_await services.control_service(context, "tor", {.action = query_status});
             require(retried && retried->progress == 100, "control service recovers after restart");
             // Reserve an unused port without listening to make refusal deterministic.
             auto refused = bind_loopback();
-            settings.tor->control_port = refused.second;
+            settings.plugins.front().spec = control("127.0.0.1", refused.second, password);
             start();
             auto failed = co_await services.control_service(context, "tor", {.action = refresh_identity});
             require(!failed, "unreachable ControlPort");

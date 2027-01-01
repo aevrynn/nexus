@@ -9,7 +9,7 @@ export namespace tor::control {
     enum class Field { host, port, password, cookie, options };
 
     inline constexpr std::array<std::string_view, 5> field_names{
-        "control-host", "control-port", "control-password", "cookie-hex", "options"
+        "control-host", "control-port", "control-password-file", "control-cookie-file", "options"
     };
 
     [[nodiscard]] inline auto name(Field field) noexcept -> char const* {
@@ -46,11 +46,10 @@ export namespace tor::control {
                 self.host.find_first_of("\r\n") != self.host.npos) return std::unexpected(Field::host);
             if (!self.port) return std::unexpected(Field::port);
             auto limit = (std::string{}.max_size() - 32) / 2;
-            if (self.cookie.size() > limit || self.cookie.size() % 2 ||
-                !std::ranges::all_of(self.cookie, [](char c) {
-                    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
-                })) return std::unexpected(Field::cookie);
-            if (self.password.size() > limit || self.password.find_first_of("\r\n") != self.password.npos)
+            if (!self.cookie.empty() && (self.cookie.size() != 32 || !self.password.empty()))
+                return std::unexpected(Field::cookie);
+            if (self.password.size() > limit || self.password.contains('\0') ||
+                self.password.find_first_of("\r\n") != self.password.npos)
                 return std::unexpected(Field::password);
             return {};
         }
@@ -70,7 +69,7 @@ export namespace tor::control {
             auto quoted = settings.cookie.empty() && !settings.password.empty();
             auto secret = settings.cookie.empty() ? settings.password : settings.cookie;
             auto escape = [](char c) { return c == '"' || c == '\\'; };
-            auto extra = quoted ? 2 + std::ranges::count_if(secret, escape) : 0;
+            auto extra = quoted ? 2 + std::ranges::count_if(secret, escape) : secret.size();
             authentication_.reserve(prefix.size() + 3 + secret.size() + extra);
             authentication_.append(prefix);
             if (!secret.empty()) authentication_.push_back(' ');
@@ -81,7 +80,13 @@ export namespace tor::control {
                     authentication_.push_back(c);
                 }
                 authentication_.push_back('"');
-            } else authentication_.append(secret);
+            } else {
+                constexpr std::string_view hex = "0123456789abcdef";
+                for (unsigned char byte : secret) {
+                    authentication_.push_back(hex[byte >> 4]);
+                    authentication_.push_back(hex[byte & 15]);
+                }
+            }
             authentication_.append("\r\n");
         }
 

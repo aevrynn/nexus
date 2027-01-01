@@ -107,7 +107,7 @@ namespace ovpn {
         constexpr nx_extension extensions[] = {{NX_IP_EXTENSION, &port}, {NX_IP_LISTENER_EXTENSION, &server}};
         constexpr nx_protocol_v4 descriptor{
             .version = NX_PROTOCOL_ABI, .size = sizeof(nx_protocol_v4),
-            .capabilities = NX_ENDPOINT | NX_KDL_OPTIONS,
+            .capabilities = NX_ENDPOINT,
             .release = [](void* profile) noexcept { delete static_cast<Profile*>(profile); },
             .extensions = extensions, .extension_count = std::size(extensions), .name = "openvpn"
         };

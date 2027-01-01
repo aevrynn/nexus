@@ -52,7 +52,7 @@ async def verify_options(binary, root, build_fixture, running, reject):
     text = f'''
 workers 1
 log {{ privacy "verbose"; }}
-libraries {{ library "views" path="{library}"; }}
+libraries {{ - "views" path="{library}"; }}
 inbounds {{ socks5 "local" {{ listen host="{HOST}" port={port}; authentication "none"; }} }}
 outbounds {{ direct; }}
 routing {{ final "direct"; }}

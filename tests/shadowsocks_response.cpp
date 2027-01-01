@@ -2,6 +2,7 @@
 import std;
 import net.record_reader;
 import relay.plugin_keys;
+import relay.plugin_options;
 import plugin.shadowsocks.wire;
 import plugin.shadowsocks.channel;
 import plugin.shadowsocks.crypto;
@@ -45,7 +46,9 @@ struct Fixture {
         };
         auto k = ss::view(key);
         std::string_view method = width == 16 ? "2022-blake3-aes-128-gcm" : "2022-blake3-aes-256-gcm";
-        auto prepare = [&](auto role) { return ss::prepare(&api, role, 0, method.data(), method.size(), &k, 1); };
+        relay::plugin::Options options;
+        options.assign_scalar(method);
+        auto prepare = [&](auto role) { return ss::configure(&api, role, 0, options.get(), nullptr, &k, 1); };
         client.reset(prepare(NX_OUTBOUND));
         server.reset(prepare(NX_INBOUND));
         first = ss::initial_record(client.get());

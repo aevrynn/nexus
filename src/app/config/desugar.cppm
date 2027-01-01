@@ -54,7 +54,7 @@ export namespace config::desugar_detail {
         for (auto it = outbound.children.begin(); it != outbound.children.end(); ++it) {
             auto& child = *it;
             if (child.name == "use" && !provider_manifest)
-                return error("outbound group use requires expansion before loading. Run nxc provider sync first");
+                return error("outbound group use requires expansion before loading. Run nxd provider sync first");
             if (child.name == "members") {
                 if (child.tag || !child.properties.empty() || !child.children.empty() ||
                     child.arguments.empty())

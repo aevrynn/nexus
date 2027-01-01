@@ -73,13 +73,6 @@ namespace cli {
     }
 #endif
 
-#ifndef MCPP_FEATURE_TOR
-    auto init_tor_service(config::TorServiceConfig const&, logging::Runtime&)
-        -> std::expected<ServiceHandle, std::string> {
-        return std::unexpected("tor service requires the tor build feature");
-    }
-#endif
-
 #ifndef MCPP_FEATURE_SERVICE_LISTENER
     auto svc_detail::PluginServiceState::attach_listener(this PluginServiceState&, corosio::io_context&)
         -> std::expected<void, std::string> {

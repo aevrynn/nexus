@@ -10,7 +10,7 @@
 
 ### 1.1 核心约定
 - **双书写形式**：支持简写 `<type> "<tag>" { ... }` 与规范写法 `endpoint "<tag>" type="<type>" { ... }`，均支持 `display-name`（属性或子节点）及 `server`/`listen` `"host:port"` 简写。
-- **7 类随包端点**：`wireguard`、`tailscale`、`openvpn-client`、`openvpn-server`、`openconnect`、`masque-client`、`masque-server`（无独立 `warp`、`tun` 或 `derp` 端点类型：WARP 是 `wireguard` 启用 `warp #true`/`reserved`；TUN 属于 `inbounds`；DERP 属于 `services { derp-server }`）。
+- **7 类随包端点**：`wireguard`、`tailscale`、`openvpn-client`、`openvpn-server`、`openconnect`、`masque-client`、`masque-server`（无独立 `warp`、`tun` 或 `derp` 端点类型：WARP 是 `wireguard` 启用 `warp #true`/`reserved`；TUN 属于 `inbounds`；独立 DERP 中继通过[具名服务](services.md#18-derp-与-stun-中继服务)配置）。
 - **可路由性**：
   - **可路由端点**（与 `outbounds` 共享唯一 `<tag>` 命名空间，可用于 `routing`、`detour` 与策略组）：`wireguard`、`openvpn-client`、`openconnect`、`masque-client`，以及 **`system #false` 的 Mesh 端点（含 `tailscale`）**。
   - **不可路由端点**：`openvpn-server`、`masque-server`，以及 **`system #true` 的 Mesh 端点（含 `tailscale`）**（`NamedEndpoint::is_routable()` 返回 `#false`）。
@@ -105,7 +105,7 @@ Linux 发行包支持用户态和系统态，保留 `type="tailscale"` 和系统
 
 ```kdl
 libraries {
-    library "vpn-listener" builtin="openvpn"
+    - "vpn-listener" module="openvpn"
 }
 endpoints {
     vpn-listener "office" {

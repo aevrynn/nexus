@@ -94,8 +94,7 @@ namespace config {
         for (auto& ep : config.endpoints) {
             auto ok = std::visit([&](auto& c) -> std::expected<void, std::string> {
                 using T = std::remove_cvref_t<decltype(c)>;
-                if constexpr (std::same_as<T, OpenVpnClientEndpoint>) { return fill(c.ca_file, "OpenVPN"); }
-                else if constexpr (std::same_as<T, OpenConnectEndpoint>) { return fill(c.ca_file, "OpenConnect"); }
+                if constexpr (std::same_as<T, TlsIpEndpoint>) { return fill(c.ca_file, ep.type_name()); }
                 else if constexpr (std::same_as<T, Http3ClientEndpoint>) {
                     if (c.remote_public_key_spki.empty()) return fill(c.ca_file, "MASQUE");
                 } else if constexpr (std::same_as<T, MeshEndpoint>) {

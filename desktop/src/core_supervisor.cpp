@@ -64,12 +64,13 @@ namespace desktop {
         return self.last_start_cancelled_;
     }
 
-    auto CoreSupervisor::binary_path(this CoreSupervisor const& self) noexcept -> std::filesystem::path const& {
+    auto CoreSupervisor::binary_path(this CoreSupervisor const& self) -> std::filesystem::path {
+        std::scoped_lock lock(self.state_mu_);
         return self.binary_;
     }
 
     auto CoreSupervisor::set_binary_path(this CoreSupervisor& self, std::filesystem::path binary) -> void {
-        std::unique_lock lifecycle_lock(self.lifecycle_mu_);
+        std::scoped_lock lock(self.lifecycle_mu_, self.state_mu_);
         self.binary_ = std::move(binary);
     }
 
@@ -249,12 +250,17 @@ namespace desktop {
         this CoreSupervisor const& self,
         std::filesystem::path const& config_path) -> ValidationResult {
         std::error_code ec;
-        if (!std::filesystem::is_regular_file(self.binary_, ec)) {
+        auto binary = self.binary_path();
+        if (!std::filesystem::is_regular_file(binary, ec)) {
             return {false, "未找到服务组件"};
         }
-        auto workdir = config_path.parent_path();
+        std::filesystem::path workdir;
+        {
+            std::scoped_lock lock(self.state_mu_);
+            workdir = self.data_dir_.empty() ? config_path.parent_path() : self.data_dir_;
+        }
         bool has_dir = !workdir.empty() && std::filesystem::is_directory(workdir, ec);
-        std::vector<std::string> args{os::path_to_utf8(self.binary_)};
+        std::vector<std::string> args{os::path_to_utf8(binary)};
         if (has_dir) {
             args.push_back("-D");
             args.push_back(os::path_to_utf8(workdir));

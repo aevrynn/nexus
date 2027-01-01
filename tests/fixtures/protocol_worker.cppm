@@ -53,17 +53,28 @@ export namespace fixture {
     // observable independently of the transport-specific assertions.
     template<class State>
     struct Runtime {
-        static auto configure(nx_host_v1 const* host, std::uint32_t role, char const* options,
-                              std::size_t length) noexcept -> void* {
+        static auto configure(nx_host_v1 const* host, std::uint32_t role, nx_options_v1 const* options) noexcept -> void* {
             if (!host || host->version != NX_HOST_ABI || host->size < sizeof(*host) ||
                 !host->runtime || host->runtime->version != NX_RUNTIME_ABI ||
                 host->runtime->size < sizeof(nx_runtime_v1) || !host->runtime->snapshot ||
                 !host->runtime->resolve || !host->runtime->cancel || !host->runtime->schedule ||
-                (role != NX_INBOUND && role != NX_ENDPOINT) || (!options && length)) return nullptr;
-            auto state = std::make_unique<State>(*host);
-            if (!state->prepare(*host, length ? Text(options, length) : Text{})) return nullptr;
-            return state.release();
+                (role != NX_INBOUND && role != NX_ENDPOINT) || !nx_options_valid(options) ||
+                options->count != 1) return nullptr;
+            auto const& node = *options->nodes;
+            if (node.name.size || node.tag.data || node.argument_count != 1 || !node.arguments ||
+                node.property_count || node.child_count) return nullptr;
+            auto const& value = *node.arguments;
+            if (value.kind != NX_OPTION_STRING || value.tag.data || value.file != NX_OPTION_NO_FILE ||
+                !value.text.data) return nullptr;
+            try {
+                auto state = std::make_unique<State>(*host);
+                if (!state->prepare(*host, {value.text.data, value.text.size})) return nullptr;
+                return state.release();
+            } catch (...) { return nullptr; }
         }
+
+        inline static constexpr nx_configure_v1 factory{NX_CONFIGURE_ABI, sizeof(nx_configure_v1), configure};
+        inline static constexpr nx_extension factory_entry{NX_CONFIGURE_EXTENSION, &factory};
 
         static auto release(void* cfg) noexcept -> void { delete static_cast<State*>(cfg); }
 
@@ -121,8 +132,9 @@ export namespace fixture {
             return {
                 .version = NX_PROTOCOL_ABI, .size = sizeof(nx_protocol_v4),
                 .capabilities = NX_INBOUND | NX_LOCAL_SERVICE | extra,
-                .configure = configure, .release = release, .open = open, .close = close,
+                .release = release, .open = open, .close = close,
                 .handshake = handshake, .handshake_capacity = 1, .lifecycle = &life,
+                .extensions = &factory_entry, .extension_count = 1,
                 .name = name,
             };
         }

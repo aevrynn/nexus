@@ -83,12 +83,10 @@ namespace desktop_ui_helpers {
         std::function<void()>& on_window_hidden,
         std::atomic<bool>& quit_once) -> desktop::TrayCallbacks;
 
-    // Schedule each read from the UI event loop. The worker remains available between reads.
-    using OperationCallback = std::function<void(desktop::HttpReply)>;
-
-    auto follow_operation(DesktopCallbacksContext& ctx, desktop::HttpReply reply,
-                          OperationCallback done, std::uint64_t expected = 0, int remaining = 120,
-                          std::stop_token stop = {}) -> void;
+    // The timer schedules reads. The worker delivers only the terminal result.
+    using OperationCallback = std::function<void(desktop::ReloadResult)>;
+    auto follow_operation(WorkspaceUiContext& ctx, desktop::HttpReply reply,
+                          OperationCallback done, std::stop_token stop = {}) -> void;
     auto bind_secondary_callbacks(DesktopCallbacksContext& ctx) -> void;
 
     struct LiveInspectController {

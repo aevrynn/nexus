@@ -29,12 +29,12 @@ tcp-keepalive #true;
 auto main() -> int {
     auto parsed=document(inbound,outbound);
     if (!parsed || parsed->inbounds.size()!=1 || !parsed->inbounds[0].admission || parsed->inbounds[0].type!=config::Inbound::admission ||
-        !parsed->inbounds[0].plugin || parsed->inbounds[0].plugin->library != "builtin:trojan" ||
+        !parsed->inbounds[0].plugin || parsed->inbounds[0].plugin->library != "module:trojan" ||
         !parsed->inbounds[0].listen_ipv6 || parsed->inbounds[0].admission->users.size()!=2 ||
         parsed->tcp_proxy_outbounds.size()!=1 || parsed->default_outbound!=2 || parsed->tunnel_count()!=1) return 1;
     auto const& native = parsed->tcp_proxy_outbounds[0].config;
     if (native.protocol != config::TcpProxyProtocol::plugin || !native.plugin || !native.plugin->host ||
-        native.plugin->library != "builtin:trojan" || native.plugin->host->password_file != "/tmp/secret" ||
+        native.plugin->library != "module:trojan" || native.plugin->host->password_file != "/tmp/secret" ||
         !native.tls || native.tls->server_name != "remote.test" || !native.udp ||
         native.connect_timeout_ms != 12000 || native.tcp_options.keepalive != true) return 2;
     auto unknown = document(inbound, std::string(outbound) + "\nunknown-transport-option #true;");
@@ -134,7 +134,7 @@ tls { server-name "remote.test"; ca-file "/tmp/ca"; verify #true; tls-fragment #
     }) if (document(bad_in, outbound)) return 11;
 
     auto selected = config::parse_kdl(R"(
-libraries { library "custom" builtin="trojan"; }
+libraries { - "custom" module="trojan"; }
 inbounds { custom "edge-in" {
     listen host="::1" port=443
     authentication { user "alice" password-file="/tmp/alice"; user "bob" password-file="/tmp/bob"; }

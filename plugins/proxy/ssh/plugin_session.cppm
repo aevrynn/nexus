@@ -12,14 +12,18 @@ import plugin.ssh.channels;
 export namespace ssh {
     struct Configuration {
         nx_host_v1 const& host;
+        nx_openssh_chacha20_poly1305_v1 const* const chacha;
+        std::string_view ciphers;
         ClientAuth auth;
-        explicit Configuration(nx_host_v1 const& services) : host(services) {}
+        explicit Configuration(nx_host_v1 const& services)
+            : host(services), chacha(nx_key_openssh_chacha20_poly1305(services.keys)),
+              ciphers(chacha ? default_ciphers : aes_ciphers) {}
     };
 
     struct Worker {
         Configuration const& config;
         PacketPadding padding;
-        explicit Worker(Configuration const& c) noexcept : config(c), padding(*c.host.keys) {}
+        explicit Worker(Configuration const& c) noexcept : config(c), padding(*c.host.keys, c.chacha) {}
     };
 
     class Session {
@@ -41,10 +45,6 @@ export namespace ssh {
         Pending pending_ = Pending::banner;
         bool strict_ = false, authenticated_ = false, rekey_requested_ = false, failed_ = false;
 
-        [[nodiscard]] auto ciphers(this Session const& self) noexcept -> std::string_view {
-            return self.config_.auth.preferred_cipher.empty()
-                ? default_ciphers : std::string_view(self.config_.auth.preferred_cipher);
-        }
         [[nodiscard]] auto clock(this Session const& self) -> std::uint64_t {
             return self.config_.host.monotonic_ms();
         }
@@ -59,7 +59,7 @@ export namespace ssh {
                 self.wire_.append_range(bytes_of("\r\n"));
                 return true;
             case Pending::offer: {
-                auto offer = self.exchange_->offer(self.ciphers(), !self.authenticated_);
+                auto offer = self.exchange_->offer(self.config_.ciphers, !self.authenticated_);
                 if (self.phase_ == Phase::reply) self.pending_ = Pending::ephemeral;
                 return offer && self.tx_.seal(self.wire_, *offer);
             }
@@ -97,7 +97,7 @@ export namespace ssh {
                 self.exchange_.emplace(*self.config_.host.keys);
                 self.rekey_deadline_ = after(self.clock(), 30000);
             }
-            if (!self.exchange_->negotiate(self.ciphers(), packet)) return false;
+            if (!self.exchange_->negotiate(self.config_.ciphers, packet)) return false;
             if (!self.authenticated_) self.strict_ = self.exchange_->strict();
             self.pending_ = peer_first ? Pending::offer : Pending::ephemeral;
             self.phase_ = Phase::reply;
@@ -189,37 +189,39 @@ export namespace ssh {
                 partial.append_range(input.first(count));
                 input = input.subspan(count);
             };
-            if (partial.empty() && input.size() >= 4) {
-                auto size = self.rx_.length(input.first<4>());
-                if (!size) return false;
-                if (*size <= input.size()) {
-                    auto packet = self.rx_.open(input.first(*size));
-                    input = input.subspan(*size);
-                    return packet && self.packet(*packet);
+            if (partial.empty()) {
+                std::size_t size;
+                auto packet = self.rx_.open_prefix(input, size);
+                if (!packet) return false;
+                if (!packet->empty()) {
+                    input = input.subspan(size);
+                    return self.packet(*packet);
                 }
-                self.partial_size_ = *size;
-                partial.reserve(*size);
+                self.partial_size_ = size;
+                partial.reserve(size);
                 append(input.size());
                 return true;
             }
-            // A split body keeps its validated length. The incoming sequence
-            // advances only once, after the complete packet authenticates.
-            if (!self.partial_size_) {
-                append(4 - partial.size());
-                if (partial.size() < 4) return true;
-                auto size = self.rx_.length(std::span(partial).first<4>());
-                if (!size) return false;
-                self.partial_size_ = *size;
-                partial.reserve(*size);
+            // Complete the split header, then the split body. Cache each
+            // request until satisfied. A complete packet rechecks its header
+            // against the authenticated bytes before advancing the sequence.
+            for (;;) {
+                append(self.partial_size_ - partial.size());
+                if (partial.size() < self.partial_size_) return true;
+                std::size_t size;
+                auto packet = self.rx_.open_prefix(partial, size);
+                if (!packet) return false;
+                if (!packet->empty()) {
+                    if (size != partial.size() || !self.packet(*packet)) return false;
+                    self.partial_size_ = 0;
+                    if (partial.capacity() > 65536) Buffer{}.swap(partial);
+                    else partial.clear();
+                    return true;
+                }
+                self.partial_size_ = size;
+                partial.reserve(size);
+                if (input.empty()) return true;
             }
-            append(self.partial_size_ - partial.size());
-            if (partial.size() < self.partial_size_) return true;
-            self.partial_size_ = 0;
-            auto packet = self.rx_.open(partial);
-            auto ok = packet && self.packet(*packet);
-            if (partial.capacity() > 65536) Buffer{}.swap(partial);
-            else partial.clear();
-            return ok;
         }
 
         [[nodiscard]] auto ready_to_write(this Session& self, std::size_t size) noexcept -> bool {

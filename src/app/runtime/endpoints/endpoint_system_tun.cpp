@@ -361,7 +361,7 @@ namespace cli {
                                                       std::uint64_t config_generation)
         -> std::expected<void, std::string> {
         if (!ep.is_system()) return std::unexpected("endpoint '" + ep.name + "' is not configured with system=#true");
-        if (ep.kind == config::EndpointKind::mesh) {
+        if (ep.kind() == config::EndpointKind::mesh) {
             auto slot = std::make_unique<MeshSlot>();
             slot->name = ep.name;
             slot->configured_iface = ep.l3().interface_name;

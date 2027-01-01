@@ -51,7 +51,7 @@ namespace cli {
                           : std::unexpected(dns::detail::UdpError::protocol);
         }
 
-        auto make_local_tailscale_response(mesh_outbound::DnsQueryPlan const& plan,
+        auto make_local_mesh_response(mesh_outbound::DnsQueryPlan const& plan,
                                            dns::QueryMessage const& query, std::uint16_t id)
             -> std::expected<dns::Response, dns::detail::UdpError> {
             auto wire = dns::make_query(id, query.question);
@@ -274,10 +274,10 @@ namespace cli {
             co_return std::unexpected(last);
         }
 
-        auto prepare_tailscale_dns(config::DnsServer const& server, EndpointDnsBinding binding)
+        auto prepare_mesh_dns(config::DnsServer const& server, EndpointDnsBinding binding)
             -> std::expected<dns::detail::ProtectedQuery, std::string> {
             if (server.endpoint_tag.empty())
-                return std::unexpected("Tailscale DNS server requires endpoint tag");
+                return std::unexpected("Mesh DNS server requires endpoint tag");
             auto tag = server.endpoint_tag;
             bool accept_default = server.accept_default_resolvers;
             bool accept_search = server.accept_search_domain;
@@ -296,7 +296,7 @@ namespace cli {
                     case mesh_outbound::DnsAction::not_ready: co_return std::unexpected(Error::transport);
                     case mesh_outbound::DnsAction::no_default_resolvers:
                     case mesh_outbound::DnsAction::nxdomain: co_return make_nxdomain_response(query, id);
-                    case mesh_outbound::DnsAction::answer_local: co_return make_local_tailscale_response(plan, query, id);
+                    case mesh_outbound::DnsAction::answer_local: co_return make_local_mesh_response(plan, query, id);
                     case mesh_outbound::DnsAction::forward: {
                         std::optional<dns::Response> last_nx;
                         std::string last_nx_qname;
@@ -406,7 +406,7 @@ namespace cli {
         }
     }
 
-    auto ensure_tailscale_dns_metadata_hook() noexcept -> void { static std::once_flag once; std::call_once(once, []() noexcept { mesh_outbound::set_dns_metadata_change_hook(&notify_endpoint_dns_metadata_changed); }); }
+    auto ensure_mesh_dns_metadata_hook() noexcept -> void { static std::once_flag once; std::call_once(once, []() noexcept { mesh_outbound::set_dns_metadata_change_hook(&notify_endpoint_dns_metadata_changed); }); }
     auto register_vpn_dns_lookup(VpnDnsLookup lookup) -> void {
         { auto& reg = vpn_dns_registry(); std::lock_guard lk(reg.mu); reg.lookup = [fn = std::move(lookup)](config::DnsServerKind k, std::string_view t, std::uint64_t, void const*, bool) mutable { return fn ? fn(k, t) : std::nullopt; }; reg.rev_fn = nullptr; reg.custom_hook = true; reg.hook_epoch.fetch_add(1, std::memory_order_release); }
         notify_endpoint_dns_metadata_changed();
@@ -454,7 +454,7 @@ namespace cli {
                 pa.bytes = srv.upstream->address;
                 pa.size = srv.upstream->ipv6 ? 16 : 4;
                 addrs.push_back({name_idx, pa});
-            } else if (srv.kind == config::DnsServerKind::tailscale) {
+            } else if (srv.kind == config::DnsServerKind::mesh) {
                 auto meta = mesh_outbound::dns_metadata(srv.endpoint_tag, config_generation);
                 for (auto const& ip_text : meta.server_addresses) {
                     std::string_view host = ip_text;
@@ -487,7 +487,7 @@ namespace cli {
         binding.kind = server.kind;
         binding.endpoint_tag = server.endpoint_tag;
         switch (server.kind) {
-        case config::DnsServerKind::tailscale: return prepare_tailscale_dns(server, std::move(binding));
+        case config::DnsServerKind::mesh: return prepare_mesh_dns(server, std::move(binding));
         case config::DnsServerKind::plugin:
         case config::DnsServerKind::openvpn:
         case config::DnsServerKind::openconnect: return prepare_vpn_dns(server, std::move(binding));

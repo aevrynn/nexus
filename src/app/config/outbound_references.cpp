@@ -190,7 +190,6 @@ namespace config {
                 auto& base = parent->second->config;
                 auto& view = entries.emplace_back();
                 view.name = *name;
-                view.kind = parent->second->kind;
                 if (key->peer) {
                     auto wg = std::get_if<WireGuardEndpoint>(&base);
                     auto found = peers.find({key->endpoint, key->parameter});

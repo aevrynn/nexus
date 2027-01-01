@@ -102,8 +102,8 @@ NX_PLUGIN_ENTRY(local) {
     };
     static constexpr nx_protocol_v4 descriptor{
         .version = NX_PROTOCOL_ABI, .size = sizeof(nx_protocol_v4), .capabilities = NX_INBOUND | NX_LOCAL_SERVICE,
-        .configure = Runtime::configure, .release = Runtime::release, .lifecycle = &Runtime::life,
-        .transport = &transport, .name = "test-local",
+        .release = Runtime::release, .lifecycle = &Runtime::life, .transport = &transport,
+        .extensions = &Runtime::factory_entry, .extension_count = 1, .name = "test-local",
     };
     return &descriptor;
 }

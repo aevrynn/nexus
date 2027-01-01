@@ -92,15 +92,17 @@ namespace config {
         for (auto& child : node.children) {
             if (child.name == "library") {
                 auto path = kdl::scalar(child);
+                constexpr std::string_view module_prefix = "module:";
                 if (!spec.library.empty() || !path ||
-                    !(path->starts_with("builtin:") ? PluginSpec::valid_builtin(std::string_view(*path).substr(8))
-                                                     : plugins_supported && kdl::absolute_path(*path)))
+                    !(path->starts_with(module_prefix)
+                        ? PluginSpec::valid_protocol_id(std::string_view(*path).substr(module_prefix.size()))
+                        : plugins_supported && kdl::absolute_path(*path)))
                     return fail("library", "expected a declared library");
                 spec.library = *path;
             } else if (child.name == "protocol") {
                 auto name = kdl::scalar(child);
                 if (!spec.protocol.empty()) return fail("protocol", "duplicate name");
-                if (!name || !PluginSpec::valid_builtin(*name)) return fail("protocol", "invalid protocol name");
+                if (!name || !PluginSpec::valid_protocol_id(*name)) return fail("protocol", "invalid protocol name");
                 spec.protocol = *name;
             } else if (child.name == "host-quic-server") {
                 if (!spec.host) spec.host.emplace();
@@ -197,7 +199,7 @@ namespace config {
         auto has = [&](std::string_view field) { return std::ranges::contains(node.children, field, &Node::name); };
         if (!module.empty()) {
             result.udp = true;
-            result.plugin.emplace().library = std::format("builtin:{}", module);
+            result.plugin.emplace().library = std::format("module:{}", module);
         } else if (protocol == TcpProxyProtocol::plugin) {
             if (auto ok = parse_plugin_spec(node, result.plugin); !ok) return ok;
             if (has("http-version")) {

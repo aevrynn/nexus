@@ -1,6 +1,6 @@
 # Nexus 独立内核 KDL 2.0 主配置权威规范
 
-Nexus 主配置使用 KDL 2.0。`nxd check`、`nxd run` 和重载只接受原生配置。包含 [`proxy-providers` 或策略组 `use`](outbounds.md#52-proxy-providers-节点提供源) 的文件属于管理清单，先用 [`nxc provider sync` 或 `watch`](../reference/cli.md#4-节点提供源-provider) 生成原生配置。
+Nexus 主配置使用 KDL 2.0。`nxd check`、`nxd run` 和重载只接受原生配置。包含 [`proxy-providers` 或策略组 `use`](outbounds.md#52-proxy-providers-节点提供源) 的文件属于管理清单，先用 [`nxd provider sync` 或 `watch`](../reference/cli.md#4-节点提供源-provider) 生成原生配置。
 
 | 配置手册 | 覆盖范围 |
 | --- | --- |
@@ -9,7 +9,7 @@ Nexus 主配置使用 KDL 2.0。`nxd check`、`nxd run` 和重载只接受原生
 | **[`outbounds`、传输层、策略组与 `proxy-providers` 参考](outbounds.md)** | 共享 `DialOptions`、客户端 `tls`/uTLS/ECH/REALITY/VLESS 加密、`websocket`/`httpupgrade`/`grpc`/`xhttp`/`multiplex`/`finalmask`、15 类叶出站、4 类策略组与节点提供源 |
 | **[`dns`、`fake-ip` 与 `routing` 参考](dns-and-routing.md)** | 13 类 DNS 服务器、FakeIP、乐观缓存、DNS 规则/响应匹配/预定义记录、路由嗅探默认项、`sub-rule`、7 种路由动作与全部谓词 |
 | **[顶层 `endpoints` 与 `certificate-providers` 参考](endpoints.md)** | 7 类 L3 端点（`wireguard`/`tailscale`/`openvpn-client`/`openvpn-server`/`openconnect`/`masque-client`/`masque-server`）、系统态 TUN 与 VPN DNS |
-| **[`services`、`http-clients`、`log`、`state` 与 `control` 参考](services.md)** | 8 类原生服务节点（`memory-watchdog`/`listener-users`/`sni-demux`/`acme`/`reverse-tunnel`/`bridge`/`tor`/`derp-server`）、[SSMAPI 插件挂载](services.md#12-listener-users-与-ssmapi)及日志/状态/控制面/HTTP 客户端/证书/NTP 全字段详表 |
+| **[`services`、`http-clients`、`log`、`state` 与 `control` 参考](services.md)** | 宿主服务、Tor 和 DERP 插件、[SSMAPI 插件挂载](services.md#12-listener-users-与-ssmapi)及日志/状态/控制面/HTTP 客户端/证书/NTP 全字段详表 |
 | **[规则集规范](rule-sets.md)** · **[配置示例目录](examples/README.md)** | 谓词规则集（9 种外部格式 + `inline`）、全部 40+ 谓词、BEVE/NXMM/SRS 离线互转与可校验 `.kdl` 示例 |
 
 > **相关参考**：[CLI 参考](../reference/cli.md) · [HTTP 控制面参考](../reference/control-api.md) · [流式观测与 `/metrics`](../reference/control-api-streams.md) · [本地 IPC (`NEXUS/1`) 参考](../reference/ipc.md)
@@ -122,7 +122,7 @@ Nexus 主配置使用 KDL 2.0。`nxd check`、`nxd run` 和重载只接受原生
 
 ## 5. 热重载与重启边界矩阵
 
-通过 `SIGHUP`、`nxc control <sock> reload` 或 HTTP `POST /v1/reload` 触发重载时，内核按 `src/app/config/reload.cpp` 计算 4 级规范身份指纹（`full` / `tun_live` / `dns_policy` / `process`），自动选择影响最小的热切换路径。若变更需要重启，内核保留旧运行时继续服务，记录 `restart_required=true` 与 `restart_reasons[]`。可通过 `GET /v1/health`、`GET /v1/status`、`GET /v1/operations/{id}` 或 IPC `status`、`operation <id>` 查看。
+通过 `SIGHUP`、`nxd control <sock> reload` 或 HTTP `POST /v1/reload` 触发重载时，内核按 `src/app/config/reload.cpp` 计算 4 级规范身份指纹（`full` / `tun_live` / `dns_policy` / `process`），自动选择影响最小的热切换路径。若变更需要重启，内核保留旧运行时继续服务，记录 `restart_required=true` 与 `restart_reasons[]`。可通过 `GET /v1/health`、`GET /v1/status`、`GET /v1/operations/{id}` 或 IPC `status`、`operation <id>` 查看。
 
 本地 IPC `reload` 成功入队后返回 `id=<op_id> state=pending`。HTTP `POST /v1/reload` 在入队后返回 `202 Accepted`，重载不可用或并发忙碌时返回 `409 Conflict`。最终结果请查询操作状态，详见 [HTTP 控制面参考](../reference/control-api.md)。
 

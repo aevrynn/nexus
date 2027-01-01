@@ -23,6 +23,7 @@ export namespace tailscale {
     struct Services {
         Keys const& keys;
         PortApi const& port;
+        nx_wireguard_batch_v1 const* batch = nullptr;
     };
 
     inline auto append_decimal(std::string& output,std::uint16_t value) -> void {

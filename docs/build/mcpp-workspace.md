@@ -45,7 +45,7 @@ Windows 用 Clang 前端采集分支执行次数（`-fprofile-instr-generate` / 
 
 [构建产物上传](../../.github/actions/upload-build/action.yml)失败时，当前任务用原文件重试一次。重试仍失败或必需文件缺失，任务会报错。已压缩的安装包使用 ZIP 存储模式，避免重复压缩。等待该轮工作流结束后，`gh run rerun <运行编号> --failed` 可只重跑失败任务及其依赖方。
 
-仅验证 Linux x86-64 发布构建时，可运行 `gh workflow run release.yml --ref main -f linux_only=true`。此模式生成 `nxd`、配套协议模块、管理工具 `nxc` 以及 Arch 服务包和工具包，跳过其他平台、桌面打包及发布操作。需要双后端基准报告时追加 `-f linux_benchmarks=true`。完整发布仍生成基准报告。从 `release-assets-linux-arch` 下载 `.pkg.tar.zst`。工作流会安装这两个包，将服务、工具和模块与本次构建输出逐字节比对。
+仅验证 Linux x86-64 发布构建时，可运行 `gh workflow run release.yml --ref main -f linux_only=true`。此模式生成 `nxd`、配套协议模块与 Arch 服务包，跳过其他平台、桌面打包及发布操作。需要双后端基准报告时追加 `-f linux_benchmarks=true`。完整发布仍生成基准报告。从 `release-assets-linux-arch` 下载 `.pkg.tar.zst`。工作流会安装这两个包，将服务、工具和模块与本次构建输出逐字节比对。
 
 Windows 发布任务在上传前解压两个 ZIP，[核对两份 `nxd.exe` 和 12 个协议 DLL](../../tests/windows_protocol_modules.py) 的内容、加载状态、缺库和错库报错。桌面测试通过 Windows UI Automation 确认 `Ctrl+2` 打开出站、`Ctrl+1` 返回首页。窗口最小化和关闭到托盘后，分别再次启动程序，确认原进程恢复窗口并重新测试快捷键，最后用 `Ctrl+Q` 退出。
 
@@ -82,7 +82,6 @@ Nexus 通过原生 `build.mcpp` 插件注入 PGO 标志、生成 GUI 源码和�
 | `profile-sidecar` | macOS、Windows 和 Android 的通用代理配置，也是 Linux 服务配置的基础 |
 | `management` | 启用订阅清单、转换与诊断相关依赖。根工作区默认启用它、`dns-fakeip` 和 `io-uring`，开发时可使用组合命令行 `nxd` |
 | `runtime-only` | 只注册启动、检查和版本命令，并从源文件列表排除管理命令。协议支持由所选 profile 决定 |
-| `split-tools` | 提供独立目标 `nxd`、`nxc`。可单独选择 `nxc`，也可在非 PGO 构建中同时选择两个目标 |
 | `protocol-modules` | 让宿主按需加载随包的协议动态库。Linux、Windows 和 Android 的发行构建启用该特性，构建脚本另行生成各平台的模块 |
 | `profile-linux` | 在 `profile-linux-base` 上启用 `io-uring`，支持运行时回退到 epoll。Linux 发行入口另选 `tailscale` 和 `mesh-system-tun` |
 | `mesh-endpoint` | 在 `ip-port`、`tls` 和 `http2-client` 上提供[用户态 Mesh 宿主](../../src/app/runtime/mesh/)，可供实现 IP 和 Mesh 两张表的插件使用 |
@@ -95,26 +94,24 @@ Nexus 通过原生 `build.mcpp` 插件注入 PGO 标志、生成 GUI 源码和�
 
 ### Linux glibc 构建与发布
 
-在架构与目标一致的 Linux 主机上，从仓库根目录运行 [glibc 构建脚本](../../scripts/build-linux-glibc.sh)。默认输出目录为 `target/linux-glibc/`，`--tools-only` 与 `--split-tools` 互斥。
+在架构与目标一致的 Linux 主机上，从仓库根目录运行 [glibc 构建脚本](../../scripts/build-linux-glibc.sh)。默认输出目录为 `target/linux-glibc/`。
 
 | 普通 Release 构建命令 | 输出 | 用途 |
 | --- | --- | --- |
-| `bash scripts/build-linux-glibc.sh` | `nxd` 和 18 个 `nxd-*.so` | 全协议服务 |
-| `bash scripts/build-linux-glibc.sh --tools-only` | `nxc` 和 18 个模块 | 独立使用管理工具，支持通过具名出站抓取和更新订阅 |
-| `bash scripts/build-linux-glibc.sh --split-tools` | `nxd`、18 个模块和 `nxc` | 一次生成服务和工具，共用同一份模块 |
+| `bash scripts/build-linux-glibc.sh` | `nxd` 和 18 个 `nxd-*.so` | 全协议服务与管理命令 |
 
-CI 和发布工作流使用 `--split-tools`，桌面包与服务包复用同一份内核和协议模块。手动触发发布工作流时，`linux_only` 只构建 Linux 产物及独立 Arch 包，`linux_benchmarks` 可额外生成基准报告。
+CI 和发布工作流构建同一个 `nxd`，桌面包与服务包复用对应产物与协议模块。手动触发发布工作流时，`linux_only` 只构建 Linux 产物及独立 Arch 包，`linux_benchmarks` 可额外生成基准报告。
 
 ```sh
-bash scripts/build-linux-glibc.sh --split-tools --features io-uring
+bash scripts/build-linux-glibc.sh --features io-uring
 (cd desktop && mcpp --locked build --profile release --strict --features gui nxui)
 ```
 
-服务 `nxd` 负责加载原生 KDL、更新远程规则集和处理重载。订阅清单由 `nxc` 或 GUI 展开。桌面程序 `nxui` 直接调用配置库，默认启动随包的 `nxd`。测试分离构建时，设置 `NEXUS_TOOLS_BIN` 指向配套的 `nxc`。使用开发版组合入口 `nxd` 时可省略该变量。
+服务 `nxd` 负责加载原生 KDL、更新远程规则集和处理重载。订阅清单由 `nxd` 或 GUI 展开。桌面程序 `nxui` 直接调用配置库，默认启动随包的 `nxd`。
 
 ### 随包协议模块
 
-在 [plugins/plugins.toml](../../plugins/plugins.toml) 维护随包模块。`feature` 对应[宿主协议包](../../src/protocols/mcpp.toml)中的静态特性，每个类型的角色由[根包](../../mcpp.toml)的特性控制。一个库可提供多个类型。指定 `selector` 时由库返回具名描述符，省略时使用根描述符。`implicit` 标记只出现在能力目录、没有原生配置短名的角色。Tor 出站由 Tor 服务创建，SSMAPI 服务通过 `libraries` 别名调用。
+在 [plugins/plugins.toml](../../plugins/plugins.toml) 维护随包模块。`feature` 对应[宿主协议包](../../src/protocols/mcpp.toml)中的静态特性，每个类型的角色由[根包](../../mcpp.toml)的特性控制。一个库可提供多个类型。指定 `selector` 时由库返回具名描述符，省略时使用根描述符。`implicit` 标记只出现在能力目录、没有原生配置短名的角色。[Tor 出站与控制服务](../configuration/services.md#17-tor-出站与控制服务)通过同一个 `libraries` 别名分别声明。[DERP](../configuration/services.md#18-derp-与-stun-中继服务) 和 [SSMAPI](../configuration/services.md#12-listener-users-与-ssmapi) 也通过库别名配置具名服务。
 
 改动声明后在仓库根目录执行 `python3 scripts/generate-protocol-manifest.py`，把生成结果与声明一起提交。加 `--check` 可只检查差异。生成器同步[静态注册](../../src/protocols/module_adapters.inc)、[类型目录](../../src/app/runtime/protocol_catalog.inc)、[配置类型](../../src/app/config/protocol_types.inc)和 [SDK 表单](../../tools/plugin-sdk/editor.js)的保留名。常规构建直接读取已生成的文件。
 
@@ -126,7 +123,7 @@ bash scripts/build-linux-glibc.sh --split-tools --features io-uring
 
 | 平台 | 宿主 | 程序旁的模块 | 动态库工具链与优化 |
 | --- | --- | --- | --- |
-| Linux | `nxd`、`nxc` | 18 个 `nxd-*.so` | LLVM 23.1.6，静态 libc++、libc++abi 和 libunwind，`-O3`、Full LTO |
+| Linux | `nxd` | 18 个 `nxd-*.so` | LLVM 23.1.6，静态 libc++、libc++abi 和 libunwind，`-O3`、Full LTO |
 | Windows | `nxd.exe` | 12 个 `nxd-*.dll` | LLVM 23.1.6，MSVC 的 `std.ixx` 和静态运行库，`-Oz`、Full LTO |
 | Android ARM64 | APK 中的 `libnxd.so` | 15 个 `libnxd-*.so` | NDK 30 的 `clang++` 和静态 libc++，API 29，`-Oz`、Full LTO |
 
@@ -143,13 +140,13 @@ python3 scripts/build-protocol-modules.py --platform linux --clang "$LLVM/bin/cl
 
 `--module` 可重复使用，省略时构建指定平台的全部模块。`--manifest` 可指定另一份源码清单，默认先找源码根下的 `plugins.list`，再找仓库中的 `plugins/plugins.list`。`--std-module` 可指定同一工具链的标准库模块源码。Windows 在 VS x64 开发者命令行下运行。并行任务数可通过 `MCPP_JOBS` 设置。
 
-DERP 和 Tailscale 共同使用 SDK 源码 `plugin.sdk.box`、`plugin.sdk.stun`。SSH、OpenVPN 和 SSMAPI 共用 `plugin.sdk.bytes`。SSH 通过宿主密钥表使用签名和加密服务。Snell 和 Tailscale 分别声明 `argon2` 和 `beman-inplace-vector`。平台脚本沿用 mcpp 已按锁文件解析的依赖源码。独立编译时可用 `--dependency 名称=源码根目录` 分别传入，路径下应直接包含 `include/`。[工具链脚本](../../scripts/protocol_toolchain.py)按[本地索引](../../3rdparty/mcpp-index/pkgs/)中的源码清单、宏和平台选项为 Snell 编译私有的 Argon2 静态库。
+DERP 和 Tailscale 共同使用 SDK 源码 `plugin.sdk.box`、`plugin.sdk.stun`。SSH、DERP、SSMAPI、OpenConnect 和 OpenVPN 共用 `plugin.sdk.bytes`。SSH 通过宿主密钥表使用签名和加密服务。Snell 和 Tailscale 分别声明 `argon2` 和 `beman-inplace-vector`。平台脚本沿用 mcpp 已按锁文件解析的依赖源码。独立编译时可用 `--dependency 名称=源码根目录` 分别传入，路径下应直接包含 `include/`。[工具链脚本](../../scripts/protocol_toolchain.py)按[本地索引](../../3rdparty/mcpp-index/pkgs/)中的源码清单、宏和平台选项为 Snell 编译私有的 Argon2 静态库。
 
 核对体积时分别记录宿主、必装基础库、单协议的传递依赖和全部模块。安装位置见[随包协议模块](../../packaging/README.md#随包协议模块)，验收进度见[迁移计划](../planning/plugin-roadmap.md)。
 
 ### `mcpp/` 独立跨平台构建入口
 
-- [mcpp/linux-glibc](../../mcpp/linux-glibc/mcpp.toml) 在 Ubuntu 24.04 上构建，发行包动态链接 glibc 2.39 或更新版本。自行构建可能提高 glibc 最低版本。`server` 组合 `profile-linux-base`、`tailscale` 和 `mesh-system-tun`。`full` 另加 `runtime-only`。构建脚本为服务启用 `protocol-modules`。默认使用 epoll，传入 `--features io-uring` 可同时启用 io_uring。CI 和发布工作流都启用两种后端。
+- [mcpp/linux-glibc](../../mcpp/linux-glibc/mcpp.toml) 在 Ubuntu 24.04 上构建，发行包动态链接 glibc 2.39 或更新版本。自行构建可能提高 glibc 最低版本。`server` 组合 `profile-linux-base`、`tailscale` 和 `mesh-system-tun`。`full` 启用完整的 `management`。构建脚本为服务启用 `protocol-modules`。默认使用 epoll，传入 `--features io-uring` 可同时启用 io_uring。CI 和发布工作流都启用两种后端。
 - [mcpp/android-client](../../mcpp/android-client/mcpp.toml) 构建 `libnexus_workspace.so`。Android 目标使用 NDK `30.0.16248370` 和 API 29，Linux x86_64 主机目标供 JVM 单测加载。Gradle 通过 [build-android-workspace.sh](../../scripts/build-android-workspace.sh) 分别构建两种产物。
 - [mcpp/android-arm64](../../mcpp/android-arm64/mcpp.toml) 基于 `profile-sidecar`，增加 OpenVPN、OpenConnect、`tailscale`、`runtime-only`、`android-sidecar` 和 `protocol-modules`。Tailscale 仅走用户态路径，VPN 模式沿用 `VpnService` 的 TUN。[构建脚本](../../scripts/build-android-core.sh)默认输出 `dist-android-core/nxd-arm64` 及同目录的 15 个模块。转发程序是动态链接 Bionic 的 PIE，使用系统分配器和 epoll。Gradle 将程序命名为 `libnxd.so`，连同模块生成 `assets/nxd.sha256`。
 - [mcpp/apple-client](../../mcpp/apple-client/mcpp.toml) 构建独立的 `libnexus_workspace.dylib`。发布时通过 [build-macos-workspace.sh](../../scripts/build-macos-workspace.sh) 生成，交给 [macOS 打包脚本](../../scripts/package-macos-release.sh) 的 `--workspace-lib` 参数。
@@ -191,7 +188,7 @@ Linux 核心单测已包含 `route_mode_control_unit`，直接覆盖网络恢复
 MCPP_VERIFY_MODGRAPH=1 mcpp --offline --locked build --target x86_64-linux-gnu --strict
 
 # 根工作区开发构建，协议直接链接到程序。发行构建请用 build-linux-glibc.sh
-mcpp --offline --locked build --target x86_64-linux-gnu --features profile-linux,split-tools nxd nxc
+mcpp --offline --locked build --target x86_64-linux-gnu --features profile-linux,management nxd
 mcpp --offline --locked build --target x86_64-linux-gnu -p nexus-fixtures --features profile-linux,test-bins
 
 # 按 CI 的特性和运行列表验证 Linux 网络回归
@@ -224,7 +221,7 @@ mcpp --offline --locked test -p tun-tests --target x86_64-linux-gnu --strict
 
 ## 6. 精简根清单与工作区成员隔离
 
-根 `mcpp.toml` 声明 `nexus-core`、`nexus-cli`、`nexus-tools-cli`、`nxd` 和 `nxc` 目标及核心基础单测。独立集成测试夹具二进制均组织在独立包 `tests/fixtures/mcpp.toml`（`nexus-fixtures`）中，避免膨胀主构建图。
+根 `mcpp.toml` 声明 `nexus-core`、`nexus-cli` 和 `nxd` 目标及核心基础单测。独立集成测试夹具二进制均组织在独立包 `tests/fixtures/mcpp.toml`（`nexus-fixtures`）中，避免膨胀主构建图。
 
 `mcpp build -p nexus-fixtures` 会构建满足特性条件的所有程序。网络 CI 通过 `network-bins` 选择需要的集成测试，`test-bins` 包含这组测试并启用其他夹具。新增网络回归时在[夹具清单](../../tests/fixtures/mcpp.toml)声明实际依赖，再将执行项加入[网络脚本](../../scripts/test-linux-network.sh)。
 

@@ -64,8 +64,7 @@ namespace config {
         if (external) {
             if (auto ok = parse_transport_plugin(node, out.spec); !ok) return ok;
         } else {
-            out.spec.library = "builtin:tailscale";
-            out.control_url = "https://controlplane.tailscale.com";
+            out.spec.library = "module:tailscale";
         }
         MeshOptions options{out};
         std::uint16_t l3_seen = 0;

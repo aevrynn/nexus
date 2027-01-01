@@ -366,7 +366,7 @@ namespace cli {
         program->proxy_routes = uses_proxy_dns(config.dns);
         program->endpoint_bindings = collect_endpoint_dns_bindings(config);
         program->config_generation = config_generation;
-        ensure_vpn_dns_bridge_registered(); ensure_tailscale_dns_metadata_hook();
+        ensure_vpn_dns_bridge_registered(); ensure_mesh_dns_metadata_hook();
         program->dns_ctx_sub = subscribe_endpoint_dns_metadata([w = std::weak_ptr<Program>(program)]() noexcept {
             if (auto p = w.lock()) p->published_dns_epoch.store(std::numeric_limits<std::uint64_t>::max(), std::memory_order_release);
         });

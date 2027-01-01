@@ -136,7 +136,7 @@ namespace snell_test {
             };
             auto const& api = descriptor();
             auto* result = nx_protocol_keyed(&api)->configure(services, server ? NX_INBOUND : NX_OUTBOUND,
-                                                              NX_PACKET_STREAM, &options, shared);
+                                                              NX_PACKET_STREAM, &options, shared, nullptr, 0);
             return Owned(result, api.release);
         }
     };

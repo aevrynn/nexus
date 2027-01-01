@@ -4,13 +4,7 @@ import std;
 export namespace cli {
     inline constexpr std::string_view version = "0.1.0";
     inline constexpr std::string_view runtime_binary = "nxd";
-#ifdef NEXUS_SPLIT_TOOLS
-    inline constexpr std::string_view management_binary = "nxc";
-#else
     inline constexpr std::string_view management_binary = runtime_binary;
-#endif
-
-    // Shared by the standalone tools and the combined development CLI.
     struct Usage {
         std::string_view text;
         std::string_view program = management_binary;

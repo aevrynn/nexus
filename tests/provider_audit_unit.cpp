@@ -365,7 +365,7 @@ rules:
             auto blocked = provider::expand_providers_in_kdl(local, injected);
             check(!blocked && blocked.error().contains("plugin"), "provider cannot install native code");
         }
-        constexpr std::string_view with_library = R"(libraries { library "demo" builtin="local"; }
+        constexpr std::string_view with_library = R"(libraries { - "demo" module="local"; }
 outbounds { direct; demo "native"; })";
         injected["work"] = {{"edge", R"(demo.other "edge")"}};
         check(!provider::expand_providers_in_kdl(with_library, injected), "provider cannot select local plugin");

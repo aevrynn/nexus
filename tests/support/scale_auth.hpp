@@ -168,7 +168,7 @@ namespace {
         tuic_plugin::Profile tuic(keys, true);
         config::HttpInbound naive;
         naive.has_tls = true;
-        naive.plugin.emplace().library = "builtin:naive";
+        naive.plugin.emplace().library = "module:naive";
         for (std::size_t i = 0; i < kN; ++i) {
             names[i] = std::format("name-{:03d}", i);
             ss_keys[i].fill(0x22);

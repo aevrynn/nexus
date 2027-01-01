@@ -1,4 +1,4 @@
-// Tailscale, OpenVPN, and OpenConnect DNS transports and active DNS context snapshot helpers.
+// Mesh and IP lease DNS transports and active DNS context snapshot helpers.
 export module cli.dns_endpoint_transports;
 import std;
 import capy;
@@ -291,7 +291,7 @@ export namespace cli {
     // Returns a non-zero monotonic epoch when built-in endpoint metadata sources can be cached safely,
     // or 0 when a custom/non-versioned lookup hook is installed (disabling cross-query caching).
     [[nodiscard]] auto endpoint_dns_metadata_epoch() noexcept -> std::uint64_t;
-    auto ensure_tailscale_dns_metadata_hook() noexcept -> void;
+    auto ensure_mesh_dns_metadata_hook() noexcept -> void;
 
     namespace endpoint_dns_observer_detail {
         struct Hub {
@@ -347,7 +347,7 @@ export namespace cli {
 
     [[nodiscard]] inline auto subscribe_endpoint_dns_metadata(EndpointDnsMetadataObserver observer)
         -> EndpointDnsMetadataSubscription {
-        ensure_tailscale_dns_metadata_hook();
+        ensure_mesh_dns_metadata_hook();
         if (!observer) return {};
         auto& h = endpoint_dns_observer_detail::hub();
         std::lock_guard lk(h.mu);

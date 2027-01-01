@@ -46,10 +46,8 @@ namespace encoding {
         return true;
     }
 
-    auto encode_base64(std::span<std::uint8_t const> input, bool url_safe, bool pad) -> std::string {
+    auto append_base64(std::string& out, std::span<std::uint8_t const> input, bool url_safe, bool pad) -> void {
         auto const alpha = url_safe ? kUrlAlphabet : kStdAlphabet;
-        std::string out;
-        out.reserve(((input.size() + 2) / 3) * 4);
         for (std::size_t i = 0; i < input.size(); i += 3) {
             std::uint32_t v = static_cast<std::uint32_t>(input[i]) << 16;
             if (i + 1 < input.size()) v |= static_cast<std::uint32_t>(input[i + 1]) << 8;
@@ -61,6 +59,12 @@ namespace encoding {
             if (i + 2 < input.size()) out.push_back(alpha[v & 0x3fu]);
             else if (pad) out.push_back('=');
         }
+    }
+
+    auto encode_base64(std::span<std::uint8_t const> input, bool url_safe, bool pad) -> std::string {
+        std::string out;
+        out.reserve(((input.size() + 2) / 3) * 4);
+        append_base64(out, input, url_safe, pad);
         return out;
     }
 

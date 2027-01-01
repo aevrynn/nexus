@@ -142,7 +142,7 @@ public struct AppleResolvedPaths: Sendable, Equatable {
 }
 
 /// Standardized macOS (`NexusDesktop`) vs iOS (`group.org.nexus.apple`) storage & Core path resolver.
-/// Strictly isolated from standalone `nxd` and `nxc` (`docs/platform/cross-platform-os-boundaries.md` §3.4, §3.5, §4).
+/// Strictly isolated from standalone `nxd` (`docs/platform/cross-platform-os-boundaries.md` §3.4, §3.5, §4).
 public enum AppleStoragePaths {
     public static let appGroupIdentifier = "group.org.nexus.apple"
     public static let macOSDesktopFolderName = "NexusDesktop"

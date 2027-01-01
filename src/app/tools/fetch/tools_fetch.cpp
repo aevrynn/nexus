@@ -1,4 +1,4 @@
-// Live HTTP/1.1, HTTP/2, HTTP/3 diagnostic fetch client (`nxc tools fetch`).
+// Live HTTP/1.1, HTTP/2, HTTP/3 diagnostic fetch client (`nxd tools fetch`).
 module cli.tools_fetch;
 import std;
 import cli.commands;
@@ -292,12 +292,8 @@ namespace cli::fetch {
         std::unique_ptr<relay::Server> server;
         std::optional<corosio::io_context> direct_io;
         if (outbound_idx != 0 || cli::uses_proxy_dns(cfg->dns)) {
-            auto created = relay::Server::create();
-            if (!created) return std::unexpected("relay server init: " + created.error().message());
-            if (auto ob = cli::configure_outbounds(**created, *cfg, *transports); !ob)
-                return std::unexpected("outbound setup: " + ob.error());
-            if (!(*created)->prepare_routing(1) || !(*created)->activate_context())
-                return std::unexpected("cannot activate outbound context");
+            auto created = cli::start_outbound_context(*cfg, *transports, outbound_idx);
+            if (!created) return std::unexpected(std::move(created.error()));
             server = std::move(*created);
         } else {
             direct_io.emplace();
@@ -388,8 +384,4 @@ namespace cli::fetch {
         std::cout << (opts->json ? format_fetch_json(*res) : format_fetch_text(*res));
         return 0;
     }
-}
-
-extern "C" auto nexus_tools_fetch_entry(int argc, char** argv) -> int {
-    return cli::fetch::tools_fetch_main(argc, argv);
 }

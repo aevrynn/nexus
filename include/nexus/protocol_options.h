@@ -115,6 +115,11 @@ typedef struct nx_options_v1 {
        The initial value is a floor. Opening never advances the counter. */
     int (*open_counter)(void *context, size_t index, nx_option_text name,
                         uint64_t initial, nx_counter_v1 *counter);
+    /* Optional TCP outbound server as configured, before DNS resolution.
+       Borrowed for this factory call. This is the carrier's peer, not
+       the destination of a proxied stream. The port is in host order. */
+    nx_option_text server_host;
+    uint16_t server_port;
 } nx_options_v1;
 
 NX_SDK_INLINE int nx_options_valid(const nx_options_v1 *o) {
@@ -122,6 +127,12 @@ NX_SDK_INLINE int nx_options_valid(const nx_options_v1 *o) {
            o->size >= offsetof(nx_options_v1, invalid_field) + sizeof(o->invalid_field) &&
            (!o->count || o->nodes) && o->count <= SIZE_MAX / sizeof(nx_option_node) &&
            (!o->passwords || nx_passwords_valid(o->passwords));
+}
+
+NX_SDK_INLINE int nx_options_has_server(const nx_options_v1 *o) {
+    return nx_options_valid(o) &&
+           o->size >= offsetof(nx_options_v1, server_port) + sizeof(o->server_port) &&
+           o->server_host.data && o->server_host.size && o->server_host.size <= 253 && o->server_port;
 }
 
 NX_SDK_INLINE int nx_options_file(const nx_options_v1 *o, const nx_option_value *value,

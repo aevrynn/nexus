@@ -33,7 +33,7 @@ def install(source, manifest, destination, sha256):
                 digest.update(chunk)
         if digest.hexdigest() != expected.lower():
             raise ValueError("SHA-256 mismatch")
-        info.pop("builtin", None)
+        info.pop("module", None)
         info["path"] = str(destination / payload.name)
         info["sha256"] = digest.hexdigest()
         encoded = json.dumps(info, ensure_ascii=False, indent=2, allow_nan=False)

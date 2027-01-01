@@ -11,8 +11,8 @@ namespace {
             entry.config.plugin.library = std::move(library);
             entry.config.udp = udp;
         };
-        quic("hy", "builtin:hysteria2", false);
-        quic("tuic", "builtin:tuic", true);
+        quic("hy", "module:hysteria2", false);
+        quic("tuic", "module:tuic", true);
         cfg.masque_outbounds.emplace_back().name = "masque";
         using Protocol = config::TcpProxyProtocol;
         auto tcp = [&](std::string name, std::string library, bool udp, Protocol protocol = Protocol::plugin)
@@ -24,19 +24,19 @@ namespace {
             if (!library.empty()) entry.config.plugin.emplace().library = std::move(library);
             return entry.config;
         };
-        tcp("vl", "builtin:vless", true);
-        tcp("ss", "builtin:shadowsocks", false);
-        tcp("ss-udp", "builtin:shadowsocks", true).plugin->native_datagrams = true;
-        tcp("trojan", "builtin:trojan", true);
-        tcp("anytls", "builtin:anytls", true);
-        tcp("snell", "builtin:snell", true);
-        tcp("shadow", "builtin:shadowtls", false);
-        tcp("ssh", "builtin:ssh", false);
-        tcp("naive", "builtin:naive", true, Protocol::http_connect).http_version = config::HttpProxyVersion::h3;
+        tcp("vl", "module:vless", true);
+        tcp("ss", "module:shadowsocks", false);
+        tcp("ss-udp", "module:shadowsocks", true).plugin->native_datagrams = true;
+        tcp("trojan", "module:trojan", true);
+        tcp("anytls", "module:anytls", true);
+        tcp("snell", "module:snell", true);
+        tcp("shadow", "module:shadowtls", false);
+        tcp("ssh", "module:ssh", false);
+        tcp("naive", "module:naive", true, Protocol::http_connect).http_version = config::HttpProxyVersion::h3;
         tcp("socks", {}, true, Protocol::socks5);
         tcp("http", {}, true, Protocol::http_connect);
-        cfg.endpoints.push_back({"server", config::EndpointKind::masque_server, config::Http3ServerEndpoint{}});
-        cfg.endpoints.push_back({"wg", config::EndpointKind::wireguard, config::WireGuardEndpoint{}});
+        cfg.endpoints.push_back({"server", config::Http3ServerEndpoint{}});
+        cfg.endpoints.push_back({"wg", config::WireGuardEndpoint{}});
         auto check = [&] {
             constexpr std::pair<std::string_view, bool> expected[] = {
                 {"direct", true}, {"block", false}, {"hy", false}, {"tuic", true}, {"masque", true},

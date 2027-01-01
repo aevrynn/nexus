@@ -15,7 +15,7 @@ export namespace cli::tun_enabled {
             return {};
         }
         auto configure_endpoint(config::NamedEndpoint const& ep, config::Config const&) -> std::expected<void, std::string> {
-            if (ep.kind == config::EndpointKind::masque_client && ep.is_system())
+            if (ep.kind() == config::EndpointKind::http3_client && ep.is_system())
                 return std::unexpected("MASQUE system TUN endpoint is unavailable in this build");
             return {};
         }

@@ -1,6 +1,6 @@
 // Endpoint actions, per-worker packet queues, and shared identity lifetimes.
 module;
-#include <nexus/protocol_plugin.h>
+#include <nexus/protocol_endpoint.h>
 export module fixture.endpoint;
 import std;
 
@@ -9,16 +9,25 @@ export namespace fixture::probe {
     using Text = std::string_view;
     using Packet = std::vector<Byte>;
 
+    struct Endpoint;
     struct Worker {
-        nx_endpoint_wake wake;
-        void* context;
-        std::uint16_t mtu;
+        Endpoint& owner;
+        nx_ip_host_v1 const& host;
+        std::uint64_t generation;
+        std::uint64_t lease = 0, published = 0;
         std::deque<Packet> replies;
+        bool stopped = false;
+
+        Worker(Endpoint& endpoint, nx_ip_host_v1 const& api, std::uint64_t gen)
+            : owner(endpoint), host(api), generation(gen) {}
+        auto wake() const noexcept -> void {
+            if (!stopped) host.wake(host.context, generation);
+        }
     };
 
     struct Endpoint {
         std::mutex mutex;
-        std::map<std::uint32_t, Worker> workers;
+        std::map<std::uint64_t, Worker> workers;
         std::uint64_t epoch;
         bool online, pending = false, west = false, stopped = false;
         std::atomic_uint views = 0;
@@ -29,11 +38,11 @@ export namespace fixture::probe {
         auto changed() noexcept -> void {
             for (auto& [_, worker] : workers) {
                 worker.replies.clear();
-                worker.wake(worker.context);
+                worker.wake();
             }
         }
         ~Endpoint() {
-            if (views.load() || !workers.empty() || pending) std::abort();
+            if (!stopped || views.load() || !workers.empty() || pending) std::abort();
             if (parent) --parent->views;
         }
     };
@@ -61,61 +70,82 @@ namespace fixture::probe {
         *out = {.revision = self.epoch, .has_ipv4 = 1, .has_ipv6 = 0, .ipv4 = {10, 99, 2, 1}, .ipv6 = {}};
         return 1;
     }
-    auto bind(void* raw, std::uint32_t id, std::uint16_t mtu, nx_endpoint_wake wake, void* user) noexcept -> int {
+    auto create(void* raw, nx_ip_host_v1 const* host, std::uint64_t generation) noexcept -> void* {
         auto& self = endpoint(raw);
         try {
             std::lock_guard lock(self.mutex);
-            if (self.stopped || !wake || !mtu) return -1;
-            return self.workers.try_emplace(id, Worker{wake, user, mtu, {}}).second ? 0 : -1;
-        } catch (...) { return -1; }
+            if (self.stopped || !generation || !host || host->version != NX_IP_HOST_ABI || host->size < sizeof(*host) ||
+                !host->wake || !host->publish || !host->emit_ip || !host->mtu || !host->context || host->io) return nullptr;
+            auto [it, inserted] = self.workers.try_emplace(generation, self, *host, generation);
+            return inserted ? &it->second : nullptr;
+        } catch (...) { return nullptr; }
     }
-    auto unbind(void* raw, std::uint32_t id) noexcept -> void {
-        auto& self = endpoint(raw);
+    auto stop(void* raw) noexcept -> void {
+        auto& worker = *static_cast<Worker*>(raw);
+        std::lock_guard lock(worker.owner.mutex);
+        if (std::exchange(worker.stopped, true)) std::abort();
+        worker.replies.clear();
+    }
+    auto destroy(void* raw) noexcept -> void {
+        auto& worker = *static_cast<Worker*>(raw);
+        auto& self = worker.owner;
         std::lock_guard lock(self.mutex);
-        if (self.workers.erase(id) != 1) std::abort();
+        auto key = worker.generation;
+        if (!worker.stopped || self.workers.erase(key) != 1) std::abort();
     }
-
-    auto send(void* raw, std::uint32_t id, std::uint64_t revision, Byte const* bytes, std::size_t n) noexcept -> int {
-        auto& self = endpoint(raw);
+    auto send(void* raw, std::uint64_t revision, nx_ip_packet const* packets,
+              std::size_t count, std::uint64_t) noexcept -> int {
+        auto& worker = *static_cast<Worker*>(raw);
+        std::lock_guard lock(worker.owner.mutex);
+        if (worker.stopped || !revision || revision != worker.lease || !worker.published ||
+            worker.published != worker.owner.revision()) return 0;
+        int accepted = 0;
         try {
-            std::lock_guard lock(self.mutex);
-            if (!revision || revision != self.revision()) return 0;
-            auto& worker = self.workers.at(id);
-            if (!bytes || n < 28 || n > worker.mtu || bytes[0] != 0x45 || bytes[9] != 17) return -1;
-            Packet reply(bytes, bytes + n);
-            // Exchanging source and destination leaves both checksums valid.
-            std::swap_ranges(reply.begin() + 12, reply.begin() + 16, reply.begin() + 16);
-            std::swap_ranges(reply.begin() + 20, reply.begin() + 22, reply.begin() + 22);
-            worker.replies.push_back(reply);
-            worker.replies.push_back(std::move(reply));
-            worker.wake(worker.context);
-            return 1;
-        } catch (...) { return -1; }
+            for (auto const& p : std::span(packets, count)) {
+                if (!p.data || p.family != 4 || p.length < 28 || p.length > worker.host.mtu ||
+                    p.data[0] != 0x45 || p.data[9] != 17) break;
+                Packet reply(p.data, p.data + p.length);
+                // Exchanging source and destination leaves both checksums valid.
+                std::swap_ranges(reply.begin() + 12, reply.begin() + 16, reply.begin() + 16);
+                std::swap_ranges(reply.begin() + 20, reply.begin() + 22, reply.begin() + 22);
+                worker.replies.push_back(reply);
+                try { worker.replies.push_back(std::move(reply)); }
+                catch (...) { worker.replies.pop_back(); break; }
+                ++accepted;
+            }
+        } catch (...) {}
+        if (accepted) worker.wake();
+        return accepted ? accepted : -1;
     }
-    auto send_batch(void* raw, std::uint32_t id, std::uint64_t revision,
-                    nx_datagram_view const* packets, std::size_t count) noexcept -> int {
-        for (std::size_t i = 0; i != count; ++i) {
-            auto result = send(raw, id, revision, packets[i].data, packets[i].length);
-            if (result != 1) return i ? static_cast<int>(i) : result;
+    auto poll(void* raw, std::uint64_t, std::uint64_t, std::uint64_t* next) noexcept -> int {
+        auto& worker = *static_cast<Worker*>(raw);
+        std::lock_guard lock(worker.owner.mutex);
+        if (worker.stopped) std::abort();
+        *next = UINT64_MAX;
+        auto const& host = worker.host;
+        auto revision = worker.owner.revision();
+        if (worker.published != revision) {
+            // Withdrawals consume a lease number without changing the login epoch.
+            constexpr nx_ip_prefix address{{4, {10, 99, 2, 1}}, 32};
+            nx_ip_network net{.revision = ++worker.lease};
+            if (revision) {
+                net.mtu = host.mtu;
+                net.addresses = &address;
+                net.address_count = 1;
+            } else net.flags = NX_IP_WITHDRAWN;
+            if (host.publish(host.context, worker.generation, &net)) return -1;
+            worker.published = revision;
         }
-        return static_cast<int>(count);
-    }
-    auto receive(void* raw, std::uint32_t id, std::uint64_t revision, Byte* data, std::uint16_t mtu,
-                 std::uint16_t* lengths, std::size_t capacity) noexcept -> int {
-        auto& self = endpoint(raw);
-        std::lock_guard lock(self.mutex);
-        if (!revision || revision != self.revision()) return 0;
-        auto worker = self.workers.find(id);
-        if (worker == self.workers.end() || worker->second.mtu != mtu) return -1;
-        auto& queue = worker->second.replies;
-        auto count = std::min(capacity, queue.size());
-        for (std::size_t i = 0; i != count; ++i) {
-            auto& packet = queue.front();
-            lengths[i] = static_cast<std::uint16_t>(packet.size());
-            std::ranges::copy(packet, data + i * mtu);
-            queue.pop_front();
-        }
-        return static_cast<int>(count);
+        auto& queue = worker.replies;
+        if (queue.empty()) return 0;
+        std::array<nx_ip_packet, 32> batch;
+        auto count = std::min(batch.size(), queue.size());
+        for (std::size_t i = 0; i != count; ++i) batch[i] = {queue[i].data(), queue[i].size(), 4};
+        auto n = host.emit_ip(host.context, worker.generation, worker.lease, batch.data(), count);
+        if (n < 0 || static_cast<std::size_t>(n) > count) return -1;
+        for (int i = 0; i < n; ++i) queue.pop_front();
+        if (!queue.empty()) worker.wake();
+        return 0;
     }
 
     auto status(void* raw, std::uint64_t revision, nx_endpoint_status* out) noexcept -> int {
@@ -186,33 +216,37 @@ namespace fixture::probe {
         return 1;
     }
 
-    export inline constexpr nx_datagram_v1 datagrams{NX_DATAGRAM_ABI, sizeof(nx_datagram_v1), send_batch};
-    export inline constexpr nx_endpoint_v2 mesh{
-        .version = NX_ENDPOINT_ABI, .size = sizeof(nx_endpoint_v2),
-        .network = network, .failed = [](void*) noexcept { return 0; },
-        .bind_worker = bind, .unbind_worker = unbind, .send = send, .receive_batch = receive,
-        .status = status,
-        .actions = NX_ENDPOINT_RECONNECT | NX_ENDPOINT_LOGIN | NX_ENDPOINT_LOGOUT | NX_ENDPOINT_CANCEL |
-                   NX_ENDPOINT_SELECT_EXIT | NX_ENDPOINT_PING | NX_ENDPOINT_CLOSE_IDLE,
-        .command = [](void* cfg, std::uint32_t op, std::uint64_t rev) noexcept {
-            return action(cfg, op, rev, {});
-        },
+    export inline constexpr nx_ip_port_v1 port{
+        .version = NX_IP_PORT_ABI, .size = sizeof(nx_ip_port_v1),
+        .create = create, .stop = stop, .destroy = destroy, .send_ip = send, .poll = poll,
+    };
+    export inline constexpr nx_endpoint_control_v1 mesh{
+        .version = NX_ENDPOINT_CONTROL_ABI, .size = sizeof(nx_endpoint_control_v1),
+        .network = network,
         .stop = [](void* cfg) noexcept {
             auto& self = endpoint(cfg);
             std::lock_guard lock(self.mutex);
-            if (std::exchange(self.stopped, true) || !self.workers.empty()) std::abort();
+            if (std::exchange(self.stopped, true) || !self.workers.empty() || self.views.load()) std::abort();
             self.pending = false;
         },
+        .status = status,
+        .actions = NX_ENDPOINT_RECONNECT | NX_ENDPOINT_LOGIN | NX_ENDPOINT_LOGOUT | NX_ENDPOINT_CANCEL |
+                   NX_ENDPOINT_SELECT_EXIT | NX_ENDPOINT_PING | NX_ENDPOINT_CLOSE_IDLE,
+        .command = [](void* cfg, std::uint32_t op, std::uint64_t rev, char const* id, std::size_t n) noexcept {
+            if (op == NX_ENDPOINT_SELECT_EXIT || op == NX_ENDPOINT_PING) {
+                if (!id || !n) std::abort();
+                return action(cfg, op, rev, {id, n});
+            }
+            if (id || n) std::abort();
+            return action(cfg, op, rev, {});
+        },
         .derive_exit = derive, .exits = exits,
-        .target_command = [](void* cfg, std::uint32_t op, std::uint64_t rev, char const* id, std::size_t n) noexcept {
-            return action(cfg, op, rev, {id, n});
-        }
     };
     // Deliberately leave the callbacks physically present. A consumer that
     // ignores the declared prefix would incorrectly expose status and actions.
     export inline constexpr auto basic = [] {
         auto api = mesh;
-        api.size = offsetof(nx_endpoint_v2, status);
+        api.size = offsetof(nx_endpoint_control_v1, status);
         return api;
     }();
 }

@@ -59,7 +59,7 @@ export namespace derp {
                     value = {self.initial.data(), key.text.length};
                 }
                 if (value.starts_with("privkey:")) value.remove_prefix(8);
-                if (!decode_hex(value, self.secret)) return false;
+                if (!decode_hex_exact(value, self.secret)) return false;
             } else {
                 if (self.keys.host->secure_random(self.secret.data(), self.secret.size())) return false;
                 if (persistent) {

@@ -33,7 +33,7 @@ namespace trojan {
     }
 
     struct Outbound {
-        nx_setup_v1 const* setup;
+        nx_setup_v2 const* setup;
         Handle configuration;
 
         static auto create(nx_passwords_v1 const* passwords) -> std::optional<Outbound> {
@@ -41,7 +41,8 @@ namespace trojan {
             auto setup = nx_protocol_setup(api);
             if (!nx_setup_role_valid(api, setup) || setup->words != 1 ||
                 !(setup->requirements & NX_SETUP_TLS) || !(setup->requirements & NX_SETUP_PASSWORD)) return {};
-            Handle config{setup->prepare(nullptr, nullptr, 0, passwords), api->release};
+            nx_options_v1 options{.version = NX_OPTIONS_ABI, .size = sizeof(nx_options_v1), .passwords = passwords};
+            Handle config{setup->prepare(nullptr, &options), api->release};
             if (!config) return {};
             return Outbound{setup, std::move(config)};
         }
@@ -62,7 +63,7 @@ namespace trojan {
     };
 
     struct Listener {
-        nx_admission_v1 const* admission;
+        nx_admission_v2 const* admission;
         Handle state;
 
         static auto create(nx_host_v1 const& host, nx_admission_config const& settings)

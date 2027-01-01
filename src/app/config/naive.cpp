@@ -46,7 +46,7 @@ namespace config {
             } else {
                 carrier.children.push_back(Node{.name = "http-version", .arguments = {{std::string(version), {}}}});
             }
-            carrier.children.push_back(Node{.name = "library", .arguments = {{std::string("builtin:naive"), {}}}});
+            carrier.children.push_back(Node{.name = "library", .arguments = {{std::string("module:naive"), {}}}});
             if (!options.children.empty()) carrier.children.push_back(std::move(options));
             return carrier;
         }

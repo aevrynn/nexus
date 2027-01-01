@@ -160,7 +160,7 @@ namespace loader {
 
     constexpr auto descriptor(char const* name, std::span<nx_requirement const> dependencies = {},
                               std::span<nx_extension const> tables = valid) -> nx_protocol_v4 {
-        auto api = nexus::plugin::descriptor(name, NX_ENDPOINT | NX_KDL_OPTIONS);
+        auto api = nexus::plugin::descriptor(name, NX_ENDPOINT);
         api.release = [](void* p) { delete static_cast<Configuration*>(p); };
         api.extensions = tables.data();
         api.extension_count = tables.size();

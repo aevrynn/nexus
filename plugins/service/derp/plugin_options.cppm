@@ -3,18 +3,11 @@ module;
 #include <nexus/protocol_services.h>
 export module plugin.derp.options;
 import std;
+import plugin.sdk.bytes;
 export import plugin.derp.frames;
 
 export namespace derp {
-    inline auto decode_hex(std::string_view input, Key& key) noexcept -> bool {
-        if (input.size() != key.size() * 2) return false;
-        for (auto& byte : key) {
-            auto [end, error] = std::from_chars(input.data(), input.data() + 2, byte, 16);
-            if (error != std::errc{} || end != input.data() + 2) return false;
-            input.remove_prefix(2);
-        }
-        return true;
-    }
+    using nexus::bytes::decode_hex_exact;
 
     inline auto encode_hex(Key const& key, std::span<char, 64> output) noexcept -> void {
         constexpr std::string_view alphabet = "0123456789abcdef";
@@ -27,25 +20,9 @@ export namespace derp {
     [[nodiscard]] inline auto node_key(std::string_view input) noexcept -> std::optional<Key> {
         if (input.starts_with("nodekey:")) input.remove_prefix(8);
         Key key;
-        if (decode_hex(input, key)) return key;
-        // RFC 4648 encoding of exactly 32 octets, including canonical padding.
-        if (input.size() != 44 || input.back() != '=') return std::nullopt;
-        constexpr std::string_view alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-        std::uint32_t word = 0;
-        unsigned bits = 0;
-        std::size_t written = 0;
-        for (char c : input.substr(0, 43)) {
-            auto digit = alphabet.find(c);
-            if (digit == alphabet.npos) return std::nullopt;
-            word = (word << 6) | static_cast<unsigned>(digit);
-            bits += 6;
-            if (bits >= 8) {
-                bits -= 8;
-                key[written++] = static_cast<std::uint8_t>(word >> bits);
-            }
-        }
-        if (word & 3u) return std::nullopt;
-        return key;
+        if (decode_hex_exact(input, key) ||
+            (input.size() == 44 && nexus::bytes::decode_base64_exact(input, key))) return key;
+        return std::nullopt;
     }
 
     struct Options {

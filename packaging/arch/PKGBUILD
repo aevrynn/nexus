@@ -4,11 +4,6 @@ _only="${NEXUS_PKG_ONLY:-both}"
 pkgname=()
 if [[ "$_only" == core || "$_only" == both ]]; then pkgname+=('nexus'); fi
 if [[ "$_only" == desktop || "$_only" == both ]]; then pkgname+=('nexus-desktop'); fi
-# Source builds of the service produce both entry points in one invocation.
-if [[ "$_only" == tools || -n "${NEXUS_TOOLS_BIN:-}" ||
-      ( -z "${NEXUS_PREBUILT_BIN:-}" && "$_only" != desktop ) ]]; then
-    pkgname+=('nexus-tools')
-fi
 pkgver="${NEXUS_PKGVER:-0.1.0}"
 pkgrel="${NEXUS_PKGREL:-1}"
 arch=('x86_64' 'aarch64')
@@ -56,30 +51,15 @@ build() {
     src_dir="$(_nexus_src_dir)"
     source "$src_dir/scripts/package-linux-files.sh"
 
-    if [[ "$_only" != tools ]]; then
-        # 1. Standalone full core binary
-        if [[ -n "${NEXUS_PREBUILT_BIN:-}" ]]; then
-            [[ -x "$NEXUS_PREBUILT_BIN" ]] || { echo "ERROR: NEXUS_PREBUILT_BIN is not executable: $NEXUS_PREBUILT_BIN" >&2; return 1; }
-            install -Dm755 "$NEXUS_PREBUILT_BIN" "$srcdir/nxd"
-            install_linux_modules "$NEXUS_PREBUILT_BIN" nxd "$srcdir" || return 1
-        else
-            [[ -f "$src_dir/mcpp.toml" ]] || { echo "ERROR: Nexus checkout not found at $src_dir" >&2; return 1; }
-            command -v mcpp >/dev/null 2>&1 || { echo "ERROR: mcpp required (or set NEXUS_PREBUILT_BIN)" >&2; return 1; }
-            local args=()
-            if [[ "$_only" != desktop && -z "${NEXUS_TOOLS_BIN:-}" ]]; then args+=(--split-tools); fi
-            bash "$src_dir/scripts/build-linux-glibc.sh" "${args[@]}" \
-                --features "${NEXUS_FEATURES:-io-uring}" --out "$srcdir/nxd"
-        fi
-    fi
-
-    if [[ -n "${NEXUS_TOOLS_BIN:-}" ]]; then
-        [[ -x "$NEXUS_TOOLS_BIN" ]] || { echo "ERROR: NEXUS_TOOLS_BIN is not executable: $NEXUS_TOOLS_BIN" >&2; return 1; }
-        # A prebuilt tool may come from a different release than the daemon.
-        install -Dm755 "$NEXUS_TOOLS_BIN" "$srcdir/tools/nxc"
-        install_linux_modules "$NEXUS_TOOLS_BIN" nxc "$srcdir/tools" || return 1
-    elif [[ "$_only" == tools ]]; then
-        bash "$src_dir/scripts/build-linux-glibc.sh" --tools-only \
-            --features "${NEXUS_FEATURES:-io-uring}" --out "$srcdir/nxc"
+    if [[ -n "${NEXUS_PREBUILT_BIN:-}" ]]; then
+        [[ -x "$NEXUS_PREBUILT_BIN" ]] || { echo "ERROR: NEXUS_PREBUILT_BIN is not executable: $NEXUS_PREBUILT_BIN" >&2; return 1; }
+        install -Dm755 "$NEXUS_PREBUILT_BIN" "$srcdir/nxd"
+        install_linux_modules "$NEXUS_PREBUILT_BIN" nxd "$srcdir" || return 1
+    else
+        [[ -f "$src_dir/mcpp.toml" ]] || { echo "ERROR: Nexus checkout not found at $src_dir" >&2; return 1; }
+        command -v mcpp >/dev/null 2>&1 || { echo "ERROR: mcpp required (or set NEXUS_PREBUILT_BIN)" >&2; return 1; }
+        bash "$src_dir/scripts/build-linux-glibc.sh" \
+            --features "${NEXUS_FEATURES:-io-uring}" --out "$srcdir/nxd"
     fi
 
     if [[ "$_only" == both || "$_only" == desktop ]]; then
@@ -115,14 +95,6 @@ build() {
     fi
 }
 
-_tools_bin() {
-    if [[ -n "${NEXUS_TOOLS_BIN:-}" ]]; then
-        printf '%s\n' "$srcdir/tools/nxc"
-    else
-        printf '%s\n' "$srcdir/nxc"
-    fi
-}
-
 _check_core() {
     local bin="$1" help_out
     check_linux_runtime_elf "$bin" "$CARCH" "${bin##*/}" || return 1
@@ -136,6 +108,7 @@ _check_core() {
 # Also validate during package() so --nocheck cannot skip ABI requirements.
 _runtime_depends() {
     source "$(_nexus_src_dir)/scripts/package-linux-files.sh"
+    _check_core "$srcdir/nxd"
     check_linux_runtime_elf "$1" "$CARCH" "${1##*/}" || return 1
     depends=("glibc>=$LINUX_GLIBC_MIN")
     if (( LINUX_NEEDS_LIBGCC )); then depends+=('libgcc'); fi
@@ -150,12 +123,6 @@ _verify_desktop_elfs() {
 
 check() {
     source "$(_nexus_src_dir)/scripts/package-linux-files.sh"
-    if [[ "$_only" != tools ]]; then
-        _check_core "$srcdir/nxd"
-    fi
-    if [[ " ${pkgname[*]} " == *" nexus-tools "* ]]; then
-        _check_core "$(_tools_bin)"
-    fi
     if [[ "$_only" == both || "$_only" == desktop ]]; then
         _verify_desktop_elfs
 
@@ -170,9 +137,10 @@ check() {
 
 package_nexus() {
     pkgdesc='Nexus C++26 modular network proxy core (glibc + io_uring/epoll)'
+    replaces=('nexus-tools')
+    conflicts=('nexus-tools')
     optdepends=(
         'systemd: systemd service integration'
-        'nexus-tools: command-line management and diagnostics'
         'ca-certificates: TLS root certificate store'
     )
 
@@ -185,24 +153,11 @@ package_nexus() {
     install_linux_plugin_sdk "$pkgdir/usr/include/nexus" || return 1
     install -Dm644 "$src_dir/packaging/systemd/nxd.service" "$pkgdir/usr/lib/systemd/system/nxd.service"
     install -Dm644 "$src_dir/packaging/systemd/nxd@.service" "$pkgdir/usr/lib/systemd/system/nxd@.service"
+    install -Dm644 "$src_dir/packaging/systemd/nxd-acme.service" "$pkgdir/usr/lib/systemd/system/nxd-acme.service"
     install -Dm644 "$src_dir/packaging/systemd/nexus-sysusers.conf" "$pkgdir/usr/lib/sysusers.d/nexus.conf"
     install -Dm644 "$src_dir/packaging/systemd/nexus.rules" "$pkgdir/usr/share/polkit-1/rules.d/50-nexus.rules"
     bash "$src_dir/packaging/completions/install-linux.sh" nxd "$pkgdir/usr/share"
     install -Dm644 "$src_dir/packaging/README.md" "$pkgdir/usr/share/doc/nexus/README.md"
-}
-
-package_nexus-tools() {
-    pkgdesc='Nexus command-line management tools and diagnostics'
-    optdepends=('ca-certificates: TLS root certificate store' 'nexus: local proxy and service account for certificate renewal')
-    local src_dir tools
-    src_dir="$(_nexus_src_dir)"
-    tools="$(_tools_bin)"
-    _runtime_depends "$tools"
-    install -Dm755 "$tools" "$pkgdir/usr/bin/nxc"
-    install_linux_modules "$tools" nxc "$pkgdir/usr/lib/nexus-tools" || return 1
-    install -Dm644 "$src_dir/packaging/systemd/nxc-acme.service" "$pkgdir/usr/lib/systemd/system/nxc-acme.service"
-    bash "$src_dir/packaging/completions/install-linux.sh" nxc "$pkgdir/usr/share"
-    install -Dm644 "$src_dir/packaging/README.md" "$pkgdir/usr/share/doc/nexus-tools/README.md"
 }
 
 package_nexus-desktop() {

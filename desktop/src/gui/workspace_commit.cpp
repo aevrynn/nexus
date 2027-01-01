@@ -39,6 +39,17 @@ namespace desktop_ui_helpers {
         return false;
     }
 
+    static auto resume_config_apply(WorkspaceUiContext& ctx) -> void {
+        if (ctx.applying_config || ctx.host_transition_busy.load(std::memory_order_acquire)) return;
+        if (auto request = ctx.deferred_recompose.take())
+            recompose_active_workspace(ctx, std::move(request->target_id), request->reset_mode_rule);
+    }
+
+    auto finish_config_apply(WorkspaceUiContext& ctx) -> void {
+        ctx.applying_config = false;
+        resume_config_apply(ctx);
+    }
+
     auto release_host_transition(WorkspaceUiContext& ctx) -> void {
         ctx.host_transition_busy.store(false, std::memory_order_release);
         auto pending = std::move(ctx.deferred_host_commits);
@@ -46,11 +57,7 @@ namespace desktop_ui_helpers {
         for (auto& fn : pending) {
             if (fn) fn();
         }
-        if (!ctx.host_transition_busy.load(std::memory_order_acquire)) {
-            if (auto req = ctx.deferred_recompose.take(); req && ctx.run_deferred_recompose) {
-                ctx.run_deferred_recompose(std::move(req->target_id), req->reset_mode_rule);
-            }
-        }
+        resume_config_apply(ctx);
     }
 
     auto commit_host_mutation(

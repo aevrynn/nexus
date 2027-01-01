@@ -44,7 +44,7 @@ namespace cli::mesh_outbound {
     auto dns_metadata(std::string_view, std::uint64_t) -> DnsMetadata { return {}; }
     auto dns_metadata_epoch() noexcept -> std::uint64_t { return 1; }
     auto set_dns_metadata_change_hook(void(*)() noexcept) noexcept -> void {}
-    auto endpoint_status(std::string_view) noexcept -> EndpointStatus { return {}; }
+    auto endpoint_status(std::string_view, std::string*) noexcept -> EndpointStatus { return {}; }
     auto endpoint_generation(std::string_view) noexcept -> std::uint64_t { return 0; }
     auto cert_state_dir(std::string_view) -> std::string { return {}; }
     auto cert_domains(std::string_view) -> std::vector<std::string> { return {}; }

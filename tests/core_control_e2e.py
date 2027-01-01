@@ -235,7 +235,7 @@ async def main() -> None:
 
     with tempfile.TemporaryDirectory(prefix="nexus_w33_e2e_") as tmp:
         root = Path(tmp)
-        tools = Path(os.environ.get("NEXUS_TOOLS_BIN", nexus_bin.with_name("nxc")))
+        tools = Path(os.environ.get("NEXUS_TOOLS_BIN", nexus_bin))
         dashboard = root / "ui"
         export = [tools, "-D", root, "dashboard", "export", "ui"]
         subprocess.run(export, check=True, timeout=10)

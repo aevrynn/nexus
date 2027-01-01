@@ -40,6 +40,7 @@ import relay.keyed_listener;
 import plugin.shadowsocks.client;
 import plugin.shadowsocks.clock;
 import plugin.shadowsocks.crypto;
+import plugin.shadowsocks.directory;
 import plugin.shadowsocks.profile;
 import plugin.shadowsocks.salts;
 import plugin.shadowsocks.wire;
@@ -87,9 +88,12 @@ namespace {
         auto shed = std::make_shared<std::atomic_bool>(true);
         config::ServicesConfig cfg{};
         cfg.memory_watchdog = config::MemoryWatchdogConfig{};
-        cfg.tor = config::TorServiceConfig{.socks_host = "198.51.100.1", .allow_remote_socks = false};
+        auto control = config::PluginSpec::parse_options("control-port 0");
+        require(control.has_value(), "Tor control options syntax");
+        cfg.plugins.push_back({"onion", {.library = "module:tor", .structured_options = std::move(*control)}});
         auto res = rt.start(cfg, logs, {.watchdog = {shed, {}}});
-        require(!res.has_value() && rt.active_count() == 0 && !shed->load(), "partial failure rolls back watchdog");
+        require(!res && res.error().contains("control-port") && rt.active_count() == 0 && !shed->load(),
+                "partial failure rolls back watchdog");
     }
 
     auto test_170b_watchdog_and_reclaim() -> void {
@@ -310,7 +314,7 @@ namespace {
         // Stage both transports with the private file and plugin descriptor
         // used by a real CLI listener, then release the transient key storage.
         stream_test::Credential credential("VVVVVVVVVVVVVVVVVVVVVQ==\n");
-        config::PluginSpec spec{.library="builtin:shadowsocks", .options=std::string(ss_test::aes128),
+        config::PluginSpec spec{.library="module:shadowsocks", .options=std::string(ss_test::aes128),
             .native_datagrams=true};
         spec.host.emplace().key_files.push_back(credential.path.string());
         auto ss_tcp = relay::Server::create();
@@ -472,12 +476,22 @@ namespace {
         { config::ServicesConfig c; c.sni_demux = config::SniDemuxConfig{.listen_host = "not-an-ip", .listen_port = 0}; check_fail(c, "sni-demux invalid host"); }
         { config::ServicesConfig c; c.reverse_tunnel = config::ReverseTunnelServiceConfig{}; check_fail(c, "reverse-tunnel empty token"); }
         { config::ServicesConfig c; c.bridge = config::BridgeServiceConfig{.physical_interface = "nx_no_if99"}; check_fail(c, "bridge missing iface"); }
-        { config::ServicesConfig c; c.tor = config::TorServiceConfig{.socks_host = "198.51.100.1", .allow_remote_socks = false}; check_fail(c, "tor remote socks rejected"); }
+        {
+            config::TcpProxyOutbound remote{
+                .protocol = config::TcpProxyProtocol::plugin,
+                .plugin = config::PluginSpec{.library = "module:tor"},
+                .host = "198.51.100.1", .port = 9050,
+            };
+            relay::plugin::ConfigurationBatch batch;
+            auto result = relay::validate_tcp_proxy(remote, false, batch);
+            require(!result && result.error().contains("allow-remote-socks") && rt.active_count() == 0,
+                    "Tor remote SOCKS rejected by default");
+        }
         {
             config::ServicesConfig c;
             auto options = config::PluginSpec::parse_options(R"(derp-server listen-host="not-an-ip")");
             require(options.has_value(), "DERP options syntax");
-            c.plugins.push_back({"derp-server", {.library = "builtin:derp", .structured_options = std::move(*options)}});
+            c.plugins.push_back({"derp-server", {.library = "module:derp", .structured_options = std::move(*options)}});
             check_fail(c, "derp-server invalid host");
         }
     }

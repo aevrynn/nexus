@@ -13,7 +13,7 @@ namespace config {
         -> std::expected<void, std::string> {
         using namespace kdl;
         Node carrier{.name = node.name, .arguments = node.arguments};
-        carrier.children.push_back(Node{.name = "library", .arguments = {{std::string{"builtin:ssh"}, {}}}});
+        carrier.children.push_back(Node{.name = "library", .arguments = {{std::string{"module:ssh"}, {}}}});
         Node options{.name = "options"};
         for (auto& field : node.children) {
             if (field.name == "server") {

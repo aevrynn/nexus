@@ -15,7 +15,7 @@ namespace quic_test {
         auto block = config::PluginSpec::parse_options(
             std::format("authentication {{ {}; }}\n{}\n",authentication,fields));
         if (!block) throw std::runtime_error(block.error());
-        return {.library=tuic ? "builtin:tuic" : "builtin:hysteria2",.structured_options=std::move(*block)};
+        return {.library=tuic ? "module:tuic" : "module:hysteria2",.structured_options=std::move(*block)};
     }
 
     inline auto outbound(std::string_view ca,std::string_view uuid,std::string_view pass,

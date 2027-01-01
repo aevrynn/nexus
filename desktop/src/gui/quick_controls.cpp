@@ -105,19 +105,18 @@ namespace desktop_ui_helpers {
             bool cancelled = false;
             std::optional<desktop::TunPrivilegeProbe> refreshed_probe;
             std::string summary, diag_err;
-            auto cfg_text = read_file_text(config_path);
-            if (cfg_text.empty()) {
-                diag_err = tr(en, "运行配置缺失", "Config missing");
-                summary = diag_err;
+            try {
+            auto launch = prepare_config_before_start(config_path, supervisor, {}, en);
+            if (!launch) {
+                diag_err = std::move(launch.error());
+                summary = tr(en, "配置无效，已取消重启", "Restart cancelled because the configuration is invalid") + " · " + diag_err;
             } else {
                 desktop::CoreStartOptions start_opts{.data_dir = data_dir, .log_dir = log_dir};
                 bool elev_ok = true;
-                if (config_has_tun_inbound(cfg_text)) {
+                if (launch->tun_inbound) {
                     desktop::TunPrivilegeProbe p{};
                     auto elev = resolve_tun_elevation_for_start(
                         supervisor.binary_path(), config_path, data_dir, prefer_persistent_tun, en, start_opts, p);
-                    start_opts.data_dir = data_dir;
-                    start_opts.log_dir = log_dir;
                     refreshed_probe = std::move(p);
                     if (!elev.ok) {
                         elev_ok = false;
@@ -127,11 +126,10 @@ namespace desktop_ui_helpers {
                     }
                 }
                 if (elev_ok) {
-                    auto ctl = parse_control_config(cfg_text);
                     supervisor.stop();
                     if (supervisor.start(config_path, start_opts)) {
                         running = true;
-                        http_ctrl.set_endpoint(std::move(ctl.http_host), ctl.http_port, std::move(ctl.bearer_token));
+                        std::move(*launch).apply(http_ctrl);
                         summary = tr(en, "已重启", "Restarted");
                     } else {
                         running = false;
@@ -140,6 +138,11 @@ namespace desktop_ui_helpers {
                         summary = tr(en, "重启失败: ", "Restart failed: ") + diag_err;
                     }
                 }
+            }
+            } catch (...) {
+                running = supervisor.running();
+                diag_err = tr(en, "重启操作异常", "Could not complete the restart");
+                summary = diag_err;
             }
             on_ui_thread(weak_ui, [&, weak_ui, running, cancelled, on_tray_sync = std::move(on_tray_sync),
                                    refreshed_probe = std::move(refreshed_probe),

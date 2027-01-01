@@ -12,14 +12,14 @@ import plugin.shadowsocks.wire;
 
 NX_PLUGIN_ENTRY(shadowsocks) {
     using namespace ss2022;
-    static constexpr nx_keyed_v1 keyed{
+    static constexpr nx_keyed_v2 keyed{
         .version = NX_KEYED_ABI,
-        .size = sizeof(nx_keyed_v1),
-        .prepare = prepare,
+        .size = sizeof(nx_keyed_v2),
         .first_record = initial_record,
         .packets = &packets,
         .modes = NX_PACKET_STREAM | NX_PACKET_NATIVE | NX_PACKET_UOT | NX_PACKET_BY_FAMILY,
-        .configure = nullptr
+        .max_keys = max_identities + 1,
+        .configure = configure
     };
     static constexpr nx_listener_v1 listener{
         .version = NX_LISTENER_ABI,

@@ -284,6 +284,7 @@ namespace desktop {
         out.restart_reasons = json_get_string_vec(obj, "restart_reasons");
         out.detail = json_get_string(obj, "detail");
         out.error = extract_api_error(obj);
+        if (out.error.empty() && out.state == "failed") out.error = json_get_string(obj, "reason");
         if (out.error.empty() && !http_ok && !out.restart_required) {
             out.error = !out.detail.empty() ? out.detail : std::format("HTTP {}", status_code);
         }

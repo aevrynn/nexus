@@ -43,15 +43,15 @@ type.ssh = { outbound = "ssh" }
 family = "service"
 feature = "tor"
 platforms = ["linux"]
-# The service creates its own outbound. There is no standalone KDL outbound.
-type.tor = { outbound = "tor", service = "tor", implicit = ["outbound"] }
+# One library exposes independent outbound and control roles.
+type.tor = { outbound = "tor", service = "tor", implicit = ["outbound", "service"] }
 
 [module.derp]
 family = "service"
 feature = "derp-server"
 platforms = ["linux"]
-dependencies = ["plugin.sdk.box", "plugin.sdk.stun"]
-type.derp-server = { service = "derp-server" }
+dependencies = ["plugin.sdk.box", "plugin.sdk.stun", "plugin.sdk.bytes"]
+type.derp-server = { service = "derp-server", implicit = ["service"] }
 
 [module.ssmapi]
 family = "service"
@@ -65,6 +65,7 @@ type.ssmapi = { service = "ssmapi", implicit = ["service"] }
 family = "vpn"
 feature = "openconnect"
 platforms = ["linux", "android"]
+dependencies = ["plugin.sdk.bytes"]
 type.openconnect = { endpoint = "openconnect" }
 
 [module.wireguard]
@@ -78,6 +79,8 @@ family = "vpn"
 feature = "tailscale"
 platforms = ["linux", "android"]
 dependencies = ["plugin.sdk.box", "plugin.sdk.stun", "beman-inplace-vector"]
+# Android scopes its persistent identity to the same authority as the plugin.
+default_control_url = "https://controlplane.tailscale.com"
 type.tailscale = { endpoint = "tailscale" }
 
 [module.openvpn]

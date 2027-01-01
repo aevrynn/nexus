@@ -298,6 +298,12 @@ export namespace cli::mesh_endpoint::bootstrap_detail {
         auto feed_ep = [&](net::UdpEndpoint const& ep) -> bool {
             return feed_u64(ep.family) && feed_bytes(ep.address) && feed_u64(ep.port);
         };
+        struct Wipe {
+            std::string& text;
+            ~Wipe() {
+                if (!text.empty()) crypto::cleanse({reinterpret_cast<std::uint8_t*>(text.data()), text.size()});
+            }
+        };
         auto feed_file = [&](std::string_view path) -> bool {
             if (path.empty()) return feed_u64(0);
             bool assigned = std::ranges::binary_search(files, path);
@@ -317,10 +323,11 @@ export namespace cli::mesh_endpoint::bootstrap_detail {
             }
             auto content = rulefile::read_regular_file(path, 4u * 1024u * 1024u);
             if (!content) return false;
-            struct Wipe { std::string& s; ~Wipe() { if (!s.empty()) crypto::cleanse({reinterpret_cast<std::uint8_t*>(s.data()), s.size()}); } } w{*content};
+            Wipe wipe{*content};
             return feed_str(*content);
         };
         std::string storage;
+        Wipe wipe{storage};
         auto options = cfg.spec.option_text(storage);
         bool ok = options && feed_str(cfg.spec.library) && feed_str(cfg.spec.protocol) &&
                   feed_u64(cfg.spec.structured_options ? 1u : 0u) && feed_str(*options) &&

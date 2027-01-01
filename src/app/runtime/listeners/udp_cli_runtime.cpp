@@ -73,7 +73,7 @@ namespace cli {
             auto* traffic_listener = i < traffic.size() ? traffic[i] : nullptr;
             auto listen = relay::udp_runtime::make_udp_listen_endpoint(entry.port, entry.listen_ipv6, entry.listen_address);
             if (!listen) return std::unexpected("UDP listener: " + listen.error());
-            auto protocol = entry.plugin->library == "builtin:shadowsocks" ?
+            auto protocol = entry.plugin->library == "module:shadowsocks" ?
                 relay::TrafficProtocol::shadowsocks_udp : relay::TrafficProtocol::plugin_udp;
             compiled.push_back({std::move(*policy), std::move(*binding),
                 {traffic_listener, protocol}, *listen, i});

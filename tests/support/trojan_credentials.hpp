@@ -51,8 +51,9 @@ namespace trojan {
                     auto const& value = values[index];
                     return hash({reinterpret_cast<std::uint8_t const*>(value.data()), value.size()}, algorithm, out, size);
                 }};
+            nx_options_v1 options{.version = NX_OPTIONS_ABI, .size = sizeof(nx_options_v1), .passwords = &source};
             nx_admission_config settings{
-                .version = NX_ADMISSION_ABI, .size = sizeof(nx_admission_config), .passwords = &source,
+                .version = NX_ADMISSION_ABI, .size = sizeof(nx_admission_config), .options = &options,
                 .equal = [](std::uint8_t const* a, std::uint8_t const* b, std::size_t n) -> int {
                     return crypto::constant_time_equal({a, n}, {b, n});
                 }

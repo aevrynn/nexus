@@ -124,7 +124,7 @@ namespace config {
     [[gnu::cold, clang::minsize]] auto parse_stream_inbound(Node& node, std::string_view module, InboundConfig& result)
         -> std::expected<std::uint16_t, std::string> {
         glaze::KdlDocument options;
-        if (!module.empty()) result.plugin.emplace().library = std::format("builtin:{}", module);
+        if (!module.empty()) result.plugin.emplace().library = std::format("module:{}", module);
         else if (!result.plugin) {
             auto parsed = parse_plugin_spec(node, result.plugin);
             if (!parsed) return std::unexpected(std::move(parsed.error()));

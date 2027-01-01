@@ -47,7 +47,7 @@ namespace openconnect {
     };
     constexpr nx_extension extension{NX_IP_EXTENSION, &port};
     constexpr nx_protocol_v4 descriptor{
-        .version = NX_PROTOCOL_ABI, .size = sizeof(nx_protocol_v4), .capabilities = NX_ENDPOINT | NX_KDL_OPTIONS,
+        .version = NX_PROTOCOL_ABI, .size = sizeof(nx_protocol_v4), .capabilities = NX_ENDPOINT,
         .release = [](void* configuration) { delete static_cast<Profile*>(configuration); },
         .extensions = &extension, .extension_count = 1, .name = "openconnect",
     };

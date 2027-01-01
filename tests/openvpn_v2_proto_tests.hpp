@@ -6,7 +6,7 @@ namespace ovpn_v2_tests {
         auto profile = [](std::string_view options) -> std::unique_ptr<Profile> {
             auto block = config::PluginSpec::parse_options(options);
             req(block.has_value(), "parse OpenVPN server option block");
-            config::PluginSpec spec{.library = "builtin:openvpn", .structured_options = std::move(*block)};
+            config::PluginSpec spec{.library = "module:openvpn", .structured_options = std::move(*block)};
             relay::plugin::Options projection;
             req(projection.assign(spec).has_value(), "project OpenVPN server options");
             return configure(api, *projection.get(), NX_IP_SERVER | NX_IP_HAS_MEMORY_TLS);

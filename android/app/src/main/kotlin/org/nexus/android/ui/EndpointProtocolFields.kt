@@ -21,6 +21,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import org.nexus.android.bridge.workspace.NodeConfig
+import org.nexus.android.bridge.workspace.TAILSCALE_CONTROL_URL
 import org.nexus.android.ui.theme.NexusTheme
 
 /**
@@ -108,7 +109,7 @@ internal fun EndpointProtocolFields(
                 node.extra.tsControlUrl,
                 { onChange(node.copy(extra = node.extra.copy(tsControlUrl = it))) },
                 label = { Text(nxT("控制服务器地址", "Control URL")) },
-                placeholder = { Text("https://controlplane.tailscale.com") },
+                placeholder = { Text(TAILSCALE_CONTROL_URL) },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                 shape = RoundedCornerShape(8.dp),
                 singleLine = true,

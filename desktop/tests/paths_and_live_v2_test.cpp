@@ -132,14 +132,14 @@ namespace {
                    p_sys_pkg.core_source == desktop::CoreBinarySource::system_lib,
                 "System package /usr/bin + /usr/lib/nexus-desktop/nxd classifies as system_lib");
             env.is_executable = [](std::filesystem::path const& path) {
-                return path == "/usr/bin/nxd" || path == "/usr/bin/nxc" || path == "/usr/bin/nxui";
+                return path == "/usr/bin/nxd" || path == "/usr/bin/nxui";
             };
             auto system_binary = desktop::resolve_desktop_paths(env);
             expect(system_binary.core_binary_path == "/usr/bin/nxd", "Use the installed runtime when the private copy is absent");
             env.is_executable = [](std::filesystem::path const& path) { return path == "/usr/bin/nxc" || path == "/usr/bin/nxui"; };
             auto missing = desktop::resolve_desktop_paths(env);
             expect(missing.core_source == desktop::CoreBinarySource::missing && missing.core_binary_path.filename() == "nxd",
-                "Desktop never launches the management CLI or itself as a client runtime");
+                "Desktop ignores a legacy nxc installation and does not launch itself as a client runtime");
         }
 
         // Windows standard + portable mode + Core lookup priority

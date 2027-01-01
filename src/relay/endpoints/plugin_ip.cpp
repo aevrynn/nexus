@@ -1,7 +1,7 @@
 // Prepare an immutable endpoint once. Registration and TUN activation only
 // attach an executor and a packet sink to a prepared port.
 module;
-#include "../../../include/nexus/protocol_ip.h"
+#include "../../../include/nexus/protocol_endpoint.h"
 module relay;
 import std;
 import config;
@@ -21,6 +21,7 @@ import tls.profiles;
 import relay.endpoints.ip_tls_memory;
 #endif
 import :plugin_ip;
+import :plugin_ip_control;
 import :plugin_ip_driver;
 import :plugin_ip_channel;
 import :plugin_ip_io;
@@ -56,6 +57,7 @@ namespace relay::endpoints::ip_detail {
 
         auto tunnel(Session& session, io::io_context& ctx, bool local, TcpSocketOptions const& options,
                     TunnelFactory const* via) -> pro::proxy<TunnelFacade> {
+            if (config->identity && config->identity->failure.stop_requested()) return {};
             auto h = l3_detail::get_or_create_l3_host<Host>(*this, ctx, [&] {
                 auto host = std::make_shared<Host>(ctx, config, options, via, WorkerEpoch::next_id());
                 if (auto it = environments.find(&ctx); it != environments.end())
@@ -113,7 +115,7 @@ namespace relay::endpoints::ip_detail {
         }
         auto generation = system ? kSystemVpnDnsGeneration : current_vpn_dns_config_generation();
         return std::make_shared<IpPort>(IpPort{
-            std::move(binding), generation, flags, *port, std::move(object), peers, certificate});
+            std::move(binding), generation, flags, *port, std::move(object), peers, certificate, {}});
     }
 
 #ifdef MCPP_FEATURE_TLS_DIAL
@@ -138,10 +140,11 @@ namespace relay::endpoints::ip_detail {
     // The descriptor source, name and native spelling have no effect on
     // protocol selection after binding. The module consumes its own KDL.
     template<class Endpoint>
-    auto bind_ip_endpoint(Endpoint const& ep, std::string const& name, VpnDnsKind kind, bool system) -> Prepared {
+    auto bind_ip_endpoint(Endpoint const& ep, std::string const& name, VpnDnsKind kind, bool system,
+                          plugin::EndpointProfiles* identities = nullptr) -> Prepared {
         constexpr bool external = std::same_as<Endpoint, config::PluginEndpoint>;
         if constexpr (external) {
-            if (!ep.exit_parent.empty()) return IpPortHandle{};
+            if (!ep.exit_parent.empty()) return prepare_identity(ep, name, identities);
         }
         auto const& spec = [&]() -> config::PluginSpec const& {
             if constexpr (external) return ep.spec;
@@ -152,11 +155,7 @@ namespace relay::endpoints::ip_detail {
         auto* api = *descriptor;
         auto* port = nx_protocol_ip(api);
         if constexpr (external) {
-            if (!port) {
-                if (ep.l3.system || ep.explicit_dial || ep.dns_lease || ep.l3.mtu < 1280 || ep.l3.mtu > 1500)
-                    return std::unexpected("endpoint options require an IP port");
-                return IpPortHandle{};
-            }
+            if (nx_protocol_endpoint_control(api)) return prepare_identity(ep, name, identities, api);
             if (!ep.exit_node.empty()) return std::unexpected("IP port has no exit view");
         }
         auto detour = ep.detour_index;
@@ -184,7 +183,7 @@ namespace relay::endpoints::ip_detail {
                 return std::unexpected("host-tls unavailable for IP ports in this build");
 #endif
             }
-        } else if constexpr (std::derived_from<Endpoint, config::TlsIpEndpoint>) {
+        } else if constexpr (std::same_as<Endpoint, config::TlsIpEndpoint>) {
 #ifdef MCPP_FEATURE_TLS_DIAL
             plugin::TlsSettings settings(ep);
             if (settings.server_name.empty()) settings.server_name = ep.host;
@@ -199,26 +198,32 @@ namespace relay::endpoints::ip_detail {
 }
 
 namespace relay {
-    auto prepare_ip_port(config::NamedEndpoint const& ep, bool system) -> std::expected<IpPortHandle, std::string> {
+    auto prepare_ip_port(config::NamedEndpoint const& ep, bool system, plugin::EndpointProfiles* identities)
+        -> std::expected<IpPortHandle, std::string> {
         using endpoints::VpnDnsKind;
         using endpoints::ip_detail::bind_ip_endpoint;
         if (system && !ep.is_system()) return std::unexpected("expected a system IP endpoint");
-        switch (ep.kind) {
+        switch (ep.kind()) {
         case config::EndpointKind::plugin:
-            return bind_ip_endpoint(std::get<config::PluginEndpoint>(ep.config), ep.name, VpnDnsKind::plugin, system);
+            return bind_ip_endpoint(std::get<config::PluginEndpoint>(ep.config), ep.name, VpnDnsKind::plugin, system, identities);
 #ifdef NEXUS_ENABLE_WIREGUARD
-        case config::EndpointKind::wireguard:
+        case config::EndpointKind::datagram_ip:
             return bind_ip_endpoint(std::get<config::WireGuardEndpoint>(ep.config), ep.name, VpnDnsKind::plugin, system);
 #endif
+#if defined(NEXUS_ENABLE_OPENVPN) || defined(NEXUS_ENABLE_OPENCONNECT)
+        case config::EndpointKind::tls_ip: {
+            auto const& client = std::get<config::TlsIpEndpoint>(ep.config);
+            auto source = client.dns_kind();
 #ifdef NEXUS_ENABLE_OPENVPN
-        case config::EndpointKind::openvpn_client:
-            return bind_ip_endpoint(static_cast<config::TlsIpEndpoint const&>(std::get<config::OpenVpnClientEndpoint>(ep.config)),
-                        ep.name, VpnDnsKind::openvpn, system);
+            if (source == config::DnsServerKind::openvpn)
+                return bind_ip_endpoint(client, ep.name, VpnDnsKind::openvpn, system);
 #endif
 #ifdef NEXUS_ENABLE_OPENCONNECT
-        case config::EndpointKind::openconnect:
-            return bind_ip_endpoint(static_cast<config::TlsIpEndpoint const&>(std::get<config::OpenConnectEndpoint>(ep.config)),
-                        ep.name, VpnDnsKind::openconnect, system);
+            if (source == config::DnsServerKind::openconnect)
+                return bind_ip_endpoint(client, ep.name, VpnDnsKind::openconnect, system);
+#endif
+            return std::unexpected("TLS IP endpoint unavailable in this build");
+        }
 #endif
         default: return std::unexpected("IP endpoint unavailable in this build");
         }
@@ -240,11 +245,17 @@ namespace relay::endpoints {
             },
             std::nullopt, binding.options.configured()};
         result.pinned_egress = PinnedEgress::from(binding.options.binding);
+        l3_detail::attach_l3_factory_lifecycle(result, profile);
+        if (auto const& identity = profile->config->identity) {
+            monitor = ip_detail::identity_monitor(identity);
+            result.plugin_profile = identity->profile->parent ? identity->profile->parent : identity->profile;
+            result.self_detour = true;
+            return result;
+        }
         result.start_context = [profile](OutboundContext const& environment, TunnelFactory const*, bool) {
             std::lock_guard lock(profile->mutex);
             return profile->environments.try_emplace(&environment.context, environment).second;
         };
-        l3_detail::attach_l3_factory_lifecycle(result, profile);
         if (binding.monitor)
             monitor = EndpointMonitor{binding.dns_tag, [profile] { return profile->snapshot(); }};
         return result;

@@ -52,7 +52,7 @@ namespace config {
                         return error("QUIC plugin requires structured options and a transport binding");
                     spec = std::move(*selected);
                 } else {
-                    spec.library = "builtin:" + std::string(type);
+                    spec.library = "module:" + std::string(type);
                     spec.structured_options = std::move(nodes);
                 }
                 return spec.structured_options.nodes();

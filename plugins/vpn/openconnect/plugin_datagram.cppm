@@ -245,7 +245,7 @@ export namespace openconnect {
             auto const session = result.session;
             if (!result.suite || session.empty() || session.size() > 64) return false;
             Bytes id(session.size() / 2);
-            if (!decode_hex(session, id)) id.assign_range(session);
+            if (!decode_hex_exact(session, id)) id.assign_range(session);
             if (id.empty() || id.size() > 32) return false;
             auto& engine = self.engine_.emplace(self.port_.profile.keys, *result.suite, secret, std::move(id));
             auto hello = engine.hello();

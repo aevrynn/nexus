@@ -7,6 +7,10 @@ import plugin.ssh.wire;
 export namespace ssh {
     enum class CipherKind { none, chacha20_poly1305, aes256_gcm, aes128_gcm };
 
+    inline constexpr std::string_view default_ciphers =
+        "chacha20-poly1305@openssh.com,aes256-gcm@openssh.com,aes128-gcm@openssh.com";
+    inline constexpr auto aes_ciphers = default_ciphers.substr(default_ciphers.find(',') + 1);
+
     [[nodiscard]] inline auto parse_cipher_kind(std::string_view name) noexcept -> std::optional<CipherKind> {
         if (name == "chacha20-poly1305@openssh.com") return CipherKind::chacha20_poly1305;
         if (name == "aes256-gcm@openssh.com") return CipherKind::aes256_gcm;
@@ -47,7 +51,9 @@ export namespace ssh {
         std::size_t left_ = 0;
     public:
         Services const& services;
-        explicit PacketPadding(Services const& api) noexcept : services(api) {}
+        nx_openssh_chacha20_poly1305_v1 const* const chacha;
+        PacketPadding(Services const& api, nx_openssh_chacha20_poly1305_v1 const* packets) noexcept
+            : services(api), chacha(packets) {}
         PacketPadding(PacketPadding const&) = delete;
         auto operator=(PacketPadding const&) -> PacketPadding& = delete;
         ~PacketPadding() { cleanse(bytes_); }
@@ -68,21 +74,12 @@ export namespace ssh {
     // The packet owner reserves the entire encrypted frame. Authenticated
     // payload views remain valid until the owner consumes the receive span.
     class PacketCipher {
-        using Nonce = std::array<Byte, 12>;
-        using Tag = std::array<Byte, 16>;
-
         PacketPadding& padding_;
         DirectionKeys keys_;
         nx_aead* aes_ = nullptr;
         std::uint32_t sequence_;
         std::uint32_t packets_ = 0;
         std::uint64_t bytes_ = 0;
-
-        [[nodiscard]] auto nonce(this PacketCipher const& self) noexcept -> Nonce {
-            Nonce n{};
-            write_be32(std::span(n).last<4>(), self.sequence_);
-            return n;
-        }
 
         auto account(this PacketCipher& self, std::size_t bytes) noexcept -> void {
             ++self.sequence_;
@@ -94,14 +91,6 @@ export namespace ssh {
             }
         }
 
-        [[nodiscard]] auto tag(this PacketCipher const& self, Nonce const& nonce, Bytes input,
-                               std::span<Byte, 16> mac) noexcept -> bool {
-            std::array<Byte, 32> otk{};
-            Wipe wipe{otk};
-            return !self.padding_.services.chacha20(self.keys_.key.data(), nonce.data(), 0, view(otk), otk.data()) &&
-                   !self.padding_.services.poly1305(otk.data(), view(input), mac.data());
-        }
-
     public:
         explicit PacketCipher(PacketPadding& padding, std::uint32_t sequence = 0) noexcept
             : padding_(padding), sequence_(sequence) {}
@@ -110,6 +99,7 @@ export namespace ssh {
         auto operator=(PacketCipher const&) -> PacketCipher& = delete;
 
         [[nodiscard]] auto activate(this PacketCipher& self, DirectionKeys&& keys, bool strict) -> bool {
+            if (keys.cipher == CipherKind::chacha20_poly1305 && !self.padding_.chacha) return false;
             auto const& api = *self.padding_.services.host->crypto;
             nx_aead* next = nullptr;
             if (keys.cipher == CipherKind::aes128_gcm || keys.cipher == CipherKind::aes256_gcm) {
@@ -172,45 +162,43 @@ export namespace ssh {
                 if (api.seal_to(self.aes_, view(keys.iv), view(body), view(header), body.data(), length + 16))
                     return fail();
             } else if (keys.cipher == CipherKind::chacha20_poly1305) {
-                auto nonce = self.nonce();
-                if (api.chacha20(keys.key.data() + 32, nonce.data(), 0, view(header), header.data()) ||
-                    api.chacha20(keys.key.data(), nonce.data(), 1, view(body), body.data()) ||
-                    !self.tag(nonce, frame.first(4 + length), frame.last<16>())) return fail();
+                if (self.padding_.chacha->seal_packet(keys.key.data(), self.sequence_, frame.data(), frame.size()))
+                    return fail();
             }
             self.account(size);
             return true;
         }
 
-        [[nodiscard]] auto length(this PacketCipher const& self, std::span<Byte const, 4> header) noexcept
-            -> std::optional<std::size_t> {
-            std::array<Byte, 4> plain;
-            if (self.keys_.cipher == CipherKind::chacha20_poly1305) {
-                auto nonce = self.nonce();
-                if (self.padding_.services.chacha20(self.keys_.key.data() + 32, nonce.data(), 0, view(header), plain.data()))
-                    return {};
-                header = plain;
-            }
-            auto size = read_be32(header);
-            if (size < 8 || size > max_packet) return {};
-            return 4 + size + self.tag_bytes();
-        }
-
-        [[nodiscard]] auto open(this PacketCipher& self, std::span<Byte> frame) noexcept -> std::optional<Bytes> {
+        // nullopt is fatal. An empty view requests size bytes in total.
+        // A nonempty view consumes exactly size bytes from the front.
+        [[nodiscard]] auto open_prefix(this PacketCipher& self, std::span<Byte> frame, std::size_t& size)
+            noexcept -> std::optional<Bytes> {
             if (self.packets_ >= packet_ceiling || self.bytes_ >= (1088ull << 20)) return {};
+            if (frame.size() < 4) {
+                size = 4;
+                return Bytes{};
+            }
             auto const& keys = self.keys_;
-            if (frame.size() < 4 + 8 + self.tag_bytes()) return {};
-            auto length = frame.size() - 4 - self.tag_bytes();
+            auto overhead = 4 + self.tag_bytes();
+            if (keys.cipher == CipherKind::chacha20_poly1305) {
+                size = 0;
+                auto result = self.padding_.chacha->open_prefix(keys.key.data(), self.sequence_, frame.data(),
+                                                               frame.size(), 8, max_packet, &size);
+                if (size < overhead + 8 || size > overhead + max_packet) return {};
+                if (result == NX_READ_PREFIX && size > frame.size()) return Bytes{};
+                if (result != NX_READY || size > frame.size()) return {};
+            } else {
+                auto length = read_be32(frame.first<4>());
+                if (length < 8 || length > max_packet) return {};
+                size = overhead + length;
+                if (size > frame.size()) return Bytes{};
+            }
+            auto length = size - overhead;
             auto body = frame.subspan(4, length);
-            auto const& api = self.padding_.services;
             if (self.aes_) {
-                if (api.open_to(self.aes_, view(keys.iv), view(frame.subspan(4)), view(frame.first<4>()),
-                                body.data(), length)) return {};
-            } else if (keys.cipher == CipherKind::chacha20_poly1305) {
-                auto nonce = self.nonce();
-                Tag expected;
-                if (!self.tag(nonce, frame.first(4 + length), expected) ||
-                    !api.equal(expected.data(), frame.last<16>().data(), expected.size()) ||
-                    api.chacha20(keys.key.data(), nonce.data(), 1, view(body), body.data())) return {};
+                auto const& api = self.padding_.services;
+                if (api.open_to(self.aes_, view(keys.iv), view(frame.subspan(4, size - 4)),
+                                view(frame.first<4>()), body.data(), length)) return {};
             }
             auto pad = body.front();
             if (pad < 4 || 1u + pad >= length) return {};

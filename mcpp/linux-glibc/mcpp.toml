@@ -22,10 +22,7 @@ nexus = { path = "../..", default-features = false }
 [features]
 protocol-modules = ["nexus/protocol-modules"]
 server = ["nexus/profile-linux-base", "nexus/tailscale", "nexus/mesh-system-tun"]
-daemon = ["server"]
-full = ["daemon", "nexus/runtime-only"]
-tools = ["server", "nexus/split-tools"]
-split-tools = ["daemon", "tools"]
+full = ["server", "nexus/management"]
 # Optional static io_uring backend (built from pinned liburing source in 3rdparty/mcpp-index).
 io-uring = ["nexus/io-uring"]
 
@@ -49,11 +46,6 @@ strip = true
 ldflags = ["-Wl,--lto-O3", "-Wl,--lto-CGO3", "-Wl,-z,pack-relative-relocs"]
 
 [targets.nxd]
-required_features = ["daemon"]
+required_features = ["full"]
 kind = "bin"
 main = { from = "nexus/nexus-cli" }
-
-[targets.nxc]
-kind = "bin"
-main = { from = "nexus/nexus-tools-cli" }
-required_features = ["tools"]

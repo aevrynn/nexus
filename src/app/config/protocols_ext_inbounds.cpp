@@ -62,7 +62,7 @@ namespace config {
         }
         if (!result.port) return error("ShadowTLS inbound requires listen");
         auto& spec = result.plugin.emplace();
-        spec.library = "builtin:shadowtls";
+        spec.library = "module:shadowtls";
         spec.structured_options = std::move(options);
         return result.port;
     }
@@ -70,7 +70,7 @@ namespace config {
     [[gnu::cold, clang::minsize]] auto parse_shadowtls_outbound(Node& node, TcpProxyOutbound& out)
         -> std::expected<void, std::string> {
         Node carrier{.name = node.name, .arguments = node.arguments};
-        carrier.children.push_back(Node{.name = "library", .arguments = {{std::string{"builtin:shadowtls"}, {}}}});
+        carrier.children.push_back(Node{.name = "library", .arguments = {{std::string{"module:shadowtls"}, {}}}});
         Node options{.name = "options"};
         for (auto& field : node.children) {
             if (field.name == "authentication" || field.name == "strict-tls13") {

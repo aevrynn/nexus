@@ -27,10 +27,10 @@ routing { final "edge"; }
     auto snell_groups = config::parse_kdl(grouped_snell);
     if (!snell_groups) { std::cerr << "grouped Snell: " << snell_groups.error() << '\n'; return 1; }
     if (snell_groups->inbounds.size() != 1 || snell_groups->inbounds[0].type != config::Inbound::plugin ||
-        !snell_groups->inbounds[0].plugin || snell_groups->inbounds[0].plugin->library != "builtin:snell" ||
+        !snell_groups->inbounds[0].plugin || snell_groups->inbounds[0].plugin->library != "module:snell" ||
         snell_groups->tcp_proxy_outbounds.size() != 1 || snell_groups->default_outbound != 2) return 1;
     auto snell_option = [](config::PluginSpec const& spec, std::string_view name) -> config::kdl::Node const* {
-        if (spec.library != "builtin:snell" || !spec.options.empty()) return nullptr;
+        if (spec.library != "module:snell" || !spec.options.empty()) return nullptr;
         auto nodes = spec.structured_options.nodes();
         auto it = std::ranges::find(nodes, name, &config::kdl::Node::name);
         return it == nodes.end() ? nullptr : &*it;
@@ -97,7 +97,7 @@ routing { final "edge"; }
     stream_test::Credential snell_key("nexus-test-snell-key");
     auto snell_load = [&](std::string_view options, bool inbound = false) {
         auto block = std::format("{}; psk-file {:?}\n", options, snell_key.path.generic_string());
-        config::PluginSpec spec{.library = "builtin:snell",
+        config::PluginSpec spec{.library = "module:snell",
             .structured_options = config::PluginSpec::parse_options(block).value()};
         return relay::plugin::load(spec, inbound, true);
     };
@@ -106,7 +106,7 @@ routing { final "edge"; }
     for (int version : {4, 6}) {
         auto block = std::format("version {}; psk-file {:?}; user-file {:?}; reuse #true",
                                  version, snell_key.path.generic_string(), user_key.path.generic_string());
-        config::PluginSpec spec{.library = "builtin:snell",
+        config::PluginSpec spec{.library = "module:snell",
             .structured_options = config::PluginSpec::parse_options(block).value()};
         auto loaded = relay::plugin::load(spec, false, false);
         if (!loaded || !(*loaded)->pool || !(*loaded)->cache.idle_limit) return 1;
@@ -130,7 +130,7 @@ static auto test_keyed_outbound(std::string const& complete, auto const& add_out
     auto parsed_ss = config::parse_kdl(ss);
     if (!parsed_ss || parsed_ss->tcp_proxy_outbounds.size() != 1 || parsed_ss->default_outbound != 2 ||
         !parsed_ss->tcp_proxy_outbounds[0].config.plugin ||
-        parsed_ss->tcp_proxy_outbounds[0].config.plugin->library != "builtin:shadowsocks" ||
+        parsed_ss->tcp_proxy_outbounds[0].config.plugin->library != "module:shadowsocks" ||
         parsed_ss->tcp_proxy_outbounds[0].config.plugin->options != "2022-blake3-aes-128-gcm" ||
         !parsed_ss->tcp_proxy_outbounds[0].config.plugin->host ||
         parsed_ss->tcp_proxy_outbounds[0].config.plugin->host->key_files != std::vector<std::string>{"/secret"} ||
@@ -183,12 +183,12 @@ static auto test_keyed_inbound(std::string const& typed) -> int {
     if (!ss_in_config || ss_in_config->inbounds[0].type != config::Inbound::plugin ||
         !ss_in_config->inbounds[0].native_listener()) return 1;
     auto const& listener = *ss_in_config->inbounds[0].plugin;
-    if (listener.library != "builtin:shadowsocks" || listener.options != "2022-blake3-aes-128-gcm" ||
+    if (listener.library != "module:shadowsocks" || listener.options != "2022-blake3-aes-128-gcm" ||
         !listener.host || listener.host->key_files != std::vector<std::string>{"/secret"}) return 1;
     auto alias = replace(ss_in, R"(shadowsocks "local")", R"(encrypted "local")");
     alias = replace(alias, "method ", "options ");
     alias = replace(alias, "key-file ", R"(udp-mode "native"; host-key-file )");
-    alias = R"(libraries { library "encrypted" builtin="shadowsocks"; })" + alias;
+    alias = R"(libraries { - "encrypted" module="shadowsocks"; })" + alias;
     auto explicit_listener = config::parse_kdl(alias);
     if (!explicit_listener || !explicit_listener->inbounds[0].native_listener() ||
         explicit_listener->inbounds[0].plugin != listener) return 1;

@@ -2,6 +2,7 @@ module desktop.desktop_host_config;
 
 import std;
 import :inbounds;
+import config;
 import desktop.mini_json;
 import desktop.os;
 
@@ -122,18 +123,7 @@ namespace desktop {
     }
 
     auto is_valid_workers_spec(std::string_view spec) noexcept -> bool {
-        if (spec.empty() || spec == "auto" || spec == "max") return true;
-        std::string_view rest;
-        if (spec.starts_with("max-")) rest = spec.substr(4);
-        else if (spec.starts_with("auto-")) rest = spec.substr(5);
-        else return false;
-        if (rest.empty()) return false;
-        for (char c : rest) {
-            if (c < '0' || c > '9') return false;
-        }
-        unsigned parsed = 0;
-        auto [ptr, ec] = std::from_chars(rest.data(), rest.data() + rest.size(), parsed);
-        return ec == std::errc{} && ptr == rest.data() + rest.size();
+        return spec.empty() || config::validate_workers_spec(spec);
     }
 
     auto make_default_desktop_host_config(

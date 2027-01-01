@@ -172,7 +172,7 @@ namespace {
 
     auto spec(fs::path const& psk, unsigned version, std::string_view extra = {}) -> config::PluginSpec {
         auto block = std::format("version {}; psk-file {:?}; {}", version, psk.generic_string(), extra);
-        return {.library = "builtin:snell",
+        return {.library = "module:snell",
                 .structured_options = config::PluginSpec::parse_options(block).value()};
     }
 

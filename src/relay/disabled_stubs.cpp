@@ -25,7 +25,8 @@ namespace relay {
 
 
 #ifndef MCPP_FEATURE_PLUGIN_IP
-    auto prepare_ip_port(config::NamedEndpoint const&, bool) -> std::expected<IpPortHandle, std::string> {
+    auto prepare_ip_port(config::NamedEndpoint const&, bool, plugin::EndpointProfiles*)
+        -> std::expected<IpPortHandle, std::string> {
         return std::unexpected("IP ports are unavailable in this build");
     }
     namespace endpoints {

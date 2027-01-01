@@ -214,7 +214,7 @@ namespace cli {
         case config::DnsServerKind::dhcp: return prepare_dhcp_dns_transport(server);
         case config::DnsServerKind::mdns: return prepare_mdns_transport(server);
         case config::DnsServerKind::local_bridge: return prepare_local_bridge_dns_transport(server);
-        case config::DnsServerKind::tailscale:
+        case config::DnsServerKind::mesh:
         case config::DnsServerKind::plugin:
         case config::DnsServerKind::openvpn:
         case config::DnsServerKind::openconnect:

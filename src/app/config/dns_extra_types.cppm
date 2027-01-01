@@ -4,7 +4,7 @@ import std;
 import platform.ip_address;
 
 export namespace config {
-    enum class DnsServerKind : std::uint8_t { standard, hosts, dhcp, mdns, tailscale, openvpn, openconnect, local_bridge, plugin };
+    enum class DnsServerKind : std::uint8_t { standard, hosts, dhcp, mdns, mesh, openvpn, openconnect, local_bridge, plugin };
     [[nodiscard]] constexpr auto uses_ip_lease(DnsServerKind kind) noexcept -> bool {
         return kind == DnsServerKind::openvpn || kind == DnsServerKind::openconnect || kind == DnsServerKind::plugin;
     }

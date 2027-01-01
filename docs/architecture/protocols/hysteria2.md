@@ -4,7 +4,7 @@ Hysteria 2 入站与出站已接入双后端生产运行时，完整配置与支
 
 ## QUIC 承载与依赖边界
 
-[Hysteria 2 插件](../../../plugins/proxy/hysteria2/plugin.cppm) 提供入站和出站两个角色。原生配置使用 `builtin:hysteria2`。显式声明的库通过别名选择，实例使用 `transport "quic"`，协议字段放入 `options` 子树。两种路径都由 [配置工厂](../../../plugins/proxy/hysteria2/plugin_options.cppm) 处理认证、拥塞控制、端口跳跃、掩码和伪装站选项。
+[Hysteria 2 插件](../../../plugins/proxy/hysteria2/plugin.cppm) 提供入站和出站两个角色。原生配置选择模块 `hysteria2`。显式声明的库通过别名选择，实例使用 `transport "quic"`，协议字段放入 `options` 子树。两种路径都由 [配置工厂](../../../plugins/proxy/hysteria2/plugin_options.cppm) 处理认证、拥塞控制、端口跳跃、掩码和伪装站选项。
 
 插件使用 C++26 命名模块，通过 [QUIC 公开接口](../../../include/nexus/protocol_quic_profile.h) 向宿主声明传输参数。共享宿主负责网络 I/O、连接池、流控、目标路由和工作线程。TLS 1.3、ngtcp2、nghttp3 以及 PMTUD 和 Brutal 的底层实现由宿主维护。应用只接收头字段、字节和数据报视图。插件在连接发布前完成认证并保留自己的协议状态。
 

@@ -39,7 +39,7 @@ routing {{ final "direct"; }}
         if (!parsed) return std::unexpected(parsed.error());
         if (parsed->inbounds.size() != 1 || !parsed->inbounds.front().masque) return std::unexpected("missing listener");
         auto const& spec = parsed->inbounds.front().masque->application;
-        if (!spec.structured_options || !spec.options.empty() || spec.library != "builtin:masque")
+        if (!spec.structured_options || !spec.options.empty() || spec.library != "module:masque")
             return std::unexpected("missing MASQUE option block");
         return h3::Binding::load(spec, h3::Role::inbound);
     };
@@ -65,7 +65,7 @@ routing {{ final "direct"; }}
 outbounds)", directory));
     if (config::parse_kdl(overlap)) return 4;
     auto explicit_plugin = std::format(R"(
-libraries {{ library "web-tunnel" builtin="masque"; }}
+libraries {{ - "web-tunnel" module="masque"; }}
 inbounds {{
   web-tunnel.masque "proxy" {{
     transport "http3-datagram"

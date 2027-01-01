@@ -25,7 +25,7 @@ Nexus 同时提供 **本地 IPC（`NEXUS/1`）** 与 **HTTP 控制面（`/v1/*` 
 | **承载通道** | Linux/macOS Unix Domain Socket；Windows 本地 Named Pipe | 回环或受控 TCP 端口（HTTP/1.1 + RFC 6455 WS） |
 | **认证方式** | 操作系统内核凭据（`SO_PEERCRED` / `getpeereid` / Named Pipe Owner DACL），**零明文令牌** | 常量时间 `Authorization: Bearer <token>` + `Host` / CSWSH `Origin` / `cors-allow-origin` |
 | **载荷格式** | 紧凑明文键值线规（单次请求/响应），低延迟、零解析依赖 | 结构化 JSON、多路复用 WebSocket、OpenMetrics 1.0.0 |
-| **典型调用方** | Linux 的 `nxc control`、其他平台组合入口的 `nxd control`、Linux `systemd` `ExecReload`/运维脚本、受限只读监控账户（`read-uid`）、本地特权辅助进程 | Desktop GUI（Slint）、Android App、Apple App（SwiftUI）、Web Dashboard、Prometheus |
+| **典型调用方** | Linux 的 `nxd control`、其他平台组合入口的 `nxd control`、Linux `systemd` `ExecReload`/运维脚本、受限只读监控账户（`read-uid`）、本地特权辅助进程 | Desktop GUI（Slint）、Android App、Apple App（SwiftUI）、Web Dashboard、Prometheus |
 | **默认启用** | 配置 `control socket="..."` 时启用 | 配置 `control http-listen="..."` 时启用 |
 
 ---
@@ -102,7 +102,7 @@ NEXUS/1 ERROR\n<error-code>\n
 - 服务端对每个接入连接调用 `getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &ucred, ...)` 获取内核强制填充的 `uid` / `pid`。
 - **同 UID（`ucred.uid == geteuid()`）**：授予完整管理员权限（`administrator`）。
 - **配置 `read-uid=<uid>`**：允许额外指定一个独立 Linux UID 获得只读监控权限（`reader`）；服务端明确拒绝内核 `overflowuid`（`/proc/sys/kernel/overflowuid`），防止用户命名空间未映射 UID 绕过。
-- **双向校验**：客户端通过 `nxc control <socket> --server-uid <uid> ...` 同样使用 `SO_PEERCRED` 校验服务端进程 UID，防止连接到伪造 socket。
+- **双向校验**：客户端通过 `nxd control <socket> --server-uid <uid> ...` 同样使用 `SO_PEERCRED` 校验服务端进程 UID，防止连接到伪造 socket。
 
 ### macOS：内核 `getpeereid` 与 App Group 沙箱隔离
 
@@ -118,7 +118,7 @@ NEXUS/1 ERROR\n<error-code>\n
 
 ## 5. 完整 IPC 命令参考
 
-Linux 发行包使用 `nxc control <socket> <cmd> [args...]`，组合入口使用 `nxd control <socket|pipe> <cmd> [args...]`。`connection <id>` 在 CLI 层写作 `connection show <id>`。线协议中每个参数是单独的令牌。
+Linux 发行包使用 `nxd control <socket> <cmd> [args...]`，组合入口使用 `nxd control <socket|pipe> <cmd> [args...]`。`connection <id>` 在 CLI 层写作 `connection show <id>`。线协议中每个参数是单独的令牌。
 
 Linux 客户端以非阻塞方式连接、发送和收取一帧回复，三步共享 3 秒截止时间。订阅工具发布文件前使用 `reload prepare`，只查询当前服务是否可重载，不持有服务锁。文件替换后，重载请求和操作查询共用 30 秒预算。只有操作查询可以重复，重载请求只发送一次。收到明确拒绝时，工具会再次核对实例、控制代次和输出文件，再尝试恢复旧文件。断连或状态未知时停止发布并返回失败。
 
@@ -131,7 +131,7 @@ Linux 客户端以非阻塞方式连接、发送和收取一帧回复，三步�
 | `status` | 实例 ID（`instance`）、`control-generation`、可选 `listener-generation`、`network-generation`（Linux 链路/路由快照及双栈默认路由计数）、组件状态（`component=listeners\|dns\|tun`）、重启标记（`restart-required=1 restart-reasons=...`）、各监听器端口/活动数/累计字节（含 `direct-upload`/`direct-download`/`proxy-upload`/`proxy-download`）及策略组当前选择（含引号转义）。 |
 | `mode [<rule\|global\|direct> [<outbound>]]` | 无参数时返回当前 `mode=... outbound=...`；带参数时切换全局路由模式（`global` 可同时指定全局出站标签；跨切换/重启保留显式 `global-outbound`，变更活动模式或全局出站时自动清空活动 DNS 缓存）。 |
 | `connections <listener> [after_id]` | 分页列出指定监听器的活动连接（单页最多 96 条并受 64 KiB 回复上限约束），返回 `next` 游标、分路径流量（`direct-upload`/`direct-download`/`proxy-upload`/`proxy-download`）、路由字段（`route-mode`/`route-generation`/`route-rule`/`route-predicate`/`route-target`/`outbound`/`outbound-index`）、`process-path`、`source-uid` 及 TPROXY 元数据（`transport-source`/`original-destination`/`ingress-ifindex`）。 |
-| `connection <id>` | 返回单个活动连接的全链路详情键值行（CLI 子命令为 `nxc control <sock> connection show <id>`）。 |
+| `connection <id>` | 返回单个活动连接的全链路详情键值行（CLI 子命令为 `nxd control <sock> connection show <id>`）。 |
 | `close <listener> <id> [gen [instance]]` | 标记目标会话关闭并经 `TrafficRegistry::set_close_wake` 即时唤醒所属 executor（TCP worker / `TunHost` / `relay::quic_app::Host`）；传入 `gen` 与 `instance` 可防止跨代次或重启后误操作（不匹配返回 `stale-generation`）。 |
 | `close-any <id>` | 按连接 ID 在全部监听器中定位并关闭单个 `can-close=1` 会话。 |
 | `close-all` | 关闭全部可关闭活动会话，返回 `closed=<N>\n`。 |
@@ -174,7 +174,7 @@ Linux 客户端以非阻塞方式连接、发送和收取一帧回复，三步�
 
 | 部署形态 | 平台 | 默认控制通道 | 说明 |
 | --- | --- | --- | --- |
-| **独立内核（CLI / systemd / 服务端）** | Linux | UDS `/run/nexus/control.sock`（或用户态 `$XDG_RUNTIME_DIR/nexus/control.sock`） | `nxd.service` / `nxd@.service` 通过 `nxc control` 或 `SIGHUP` 管理，可选开启 `http-listen` + `/metrics`。 |
+| **独立内核（CLI / systemd / 服务端）** | Linux | UDS `/run/nexus/control.sock`（或用户态 `$XDG_RUNTIME_DIR/nexus/control.sock`） | `nxd.service` / `nxd@.service` 通过 `nxd control` 或 `SIGHUP` 管理，可选开启 `http-listen` + `/metrics`。 |
 | **独立内核（CLI / 服务）** | Windows | Named Pipe `\\.\pipe\nexus-control` | 通过 `nxd control \\.\pipe\nexus-control status` 操控，无 systemd 依赖。 |
 | **独立内核（CLI / launchd）** | macOS | UDS `/var/run/nexus/c.sock` | 注意 Darwin `sun_path` 104 字节硬上限，采用短文件名 `c.sock`。 |
 | **Desktop GUI（`nxui`）** | Linux / Windows | HTTP 回环控制面（随机/受管端口 + Bearer Token）+ 隔离 IPC（`$XDG_RUNTIME_DIR/nexus-desktop/control.sock` 或 `\\.\pipe\nexus-desktop-control`） | 桌面端以子进程托管 `nxd`（`-D` 指向 `nexus-desktop` / `NexusDesktop` 隔离目录），不安装 systemd 单元，主要通过 `/v1/*` 与 `/v1/ws` 通信。 |

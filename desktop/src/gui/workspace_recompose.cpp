@@ -1,11 +1,13 @@
 module desktop.window;
 
 import std;
+import config;
 import desktop.bridge;
 import provider.workspace_compose;
 import desktop.slint;
 import :models;
 import :workspace;
+import :controls;
 
 namespace desktop_ui_helpers {
     auto resolve_effective_active_target(WorkspaceUiContext const& ctx) -> std::string {
@@ -110,14 +112,11 @@ namespace desktop_ui_helpers {
                 tr(en, "已保存到本地工作区，系统服务使用独立配置", "Saved locally. The system service has its own config.")));
             return;
         }
-        if (ctx.host_transition_busy.load(std::memory_order_acquire)) {
-            if (ctx.db) (void)persist_workspace_db(ctx);
+        if (ctx.applying_config || ctx.host_transition_busy.load(std::memory_order_acquire)) {
+            (void)persist_workspace_and_host(ctx, en);
             ctx.deferred_recompose.schedule(std::move(target_id), reset_mode_rule);
-            ctx.run_deferred_recompose = [&ctx](std::string id, bool reset) {
-                recompose_active_workspace(ctx, std::move(id), reset);
-            };
             ctx.ui.set_diagnostic_message(slint::SharedString(
-                tr(en, "等待 TUN 切换完成后应用配置…", "Waiting for TUN transition…")));
+                tr(en, "等待上一次配置变更完成…", "Waiting for the previous configuration change…")));
             return;
         }
         bool const prefer_persistent = ctx.ui.get_tun_elevate_persistent();
@@ -130,15 +129,17 @@ namespace desktop_ui_helpers {
         auto const log_dir = ctx.paths.log_dir;
         ctx.ui.set_diagnostic_message(slint::SharedString(tr(en, "正在应用配置…", "Applying config…")));
 
-        ctx.worker.post([&ctx, doc_snap = std::move(doc_snap), host_snap = std::move(host_snap),
+        ctx.applying_config = true;
+        bool posted = ctx.worker.post([&ctx, doc_snap = std::move(doc_snap), host_snap = std::move(host_snap),
                          id = std::move(target_id), prev_secrets = std::move(prev_secrets),
                          data_dir, log_dir, prefer_persistent, reset_mode_rule, en]() mutable {
-            auto fail_compose = [&](std::string err) {
+            auto fail_compose = [&ctx](std::string err) {
                 on_ui_thread(ctx.weak_ui, [&ctx, err = std::move(err)](auto& s) {
                     s->set_diagnostic_ok(false);
                     s->set_diagnostic_message(slint::SharedString(err));
                     push_toast(*s, err, "error");
                     if (ctx.sync_tray) ctx.sync_tray();
+                    finish_config_apply(ctx);
                 });
             };
             try {
@@ -146,42 +147,49 @@ namespace desktop_ui_helpers {
                 ctx.secrets_dir, doc_snap, host_snap, id, prev_secrets, en);
             if (!composed_exp) { fail_compose(composed_exp.error()); return; }
             auto composed = std::move(*composed_exp);
-            auto val = validate_draft_config(data_dir, ctx.supervisor, composed.kdl, en);
-            if (!val.ok) {
-                fail_compose(tr(en, "配置无效: ", "Config invalid: ") + val.message);
+            auto launch = validate_draft_config(ctx.config_path, ctx.supervisor, composed.kdl, en);
+            if (!launch) {
+                fail_compose(tr(en, "配置无效: ", "Config invalid: ") + launch.error());
                 return;
             }
 
             bool const was_running = ctx.supervisor.running();
-            auto const prev_cfg = read_file_text(ctx.config_path);
-            bool const prev_tun = config_has_tun_inbound(prev_cfg);
-            bool const next_tun = config_has_tun_inbound(composed.kdl);
+            bool const next_tun = launch->tun_inbound;
+            std::string prev_cfg;
+            bool prev_tun = false;
+            if (was_running) {
+                prev_cfg = read_file_text(ctx.config_path);
+                auto previous = config::parse_launch_settings(prev_cfg);
+                if (prev_cfg.empty() || !previous) {
+                    fail_compose(tr(en, "无法读取当前运行配置", "Cannot read the current running configuration"));
+                    return;
+                }
+                prev_tun = previous->tun_inbound;
+            }
 
             if (was_running && prev_tun != next_tun) {
                 if (ctx.lifecycle_busy.exchange(true, std::memory_order_acq_rel)) {
                     auto msg = tr(en, "操作进行中", "Busy");
-                    on_ui_thread(ctx.weak_ui, [msg = std::move(msg)](auto& s) {
+                    on_ui_thread(ctx.weak_ui, [&ctx, msg = std::move(msg)](auto& s) {
                         s->set_diagnostic_ok(false); s->set_diagnostic_message(slint::SharedString(msg));
                         push_toast(*s, msg, "warn");
+                        finish_config_apply(ctx);
                     });
                     return;
                 }
                 ScopedBusyGuards busy_guard(&ctx.lifecycle_busy);
-                desktop::CoreStartOptions opts{};
-                opts.data_dir = data_dir;
-                opts.log_dir = log_dir;
+                desktop::CoreStartOptions opts{.data_dir = data_dir, .log_dir = log_dir};
                 desktop::TunPrivilegeProbe probe{};
                 if (next_tun) {
                     auto elev = resolve_tun_elevation_for_start(
                         ctx.supervisor.binary_path(), ctx.config_path, data_dir, prefer_persistent, en, opts, probe);
-                    opts.data_dir = data_dir;
-                    opts.log_dir = log_dir;
                     if (!elev.ok) {
                         busy_guard.release();
-                        on_ui_thread(ctx.weak_ui, [probe, msg = std::move(elev.message), tone = elev.cancelled ? "warn" : "error"](auto& s) {
+                        on_ui_thread(ctx.weak_ui, [&ctx, probe, msg = std::move(elev.message), tone = elev.cancelled ? "warn" : "error"](auto& s) {
                             apply_tun_probe_to_ui(*s, probe);
                             s->set_diagnostic_ok(false); s->set_diagnostic_message(slint::SharedString(msg));
                             push_toast(*s, msg, tone);
+                            finish_config_apply(ctx);
                         });
                         return;
                     }
@@ -192,14 +200,19 @@ namespace desktop_ui_helpers {
                     .data_dir = data_dir,
                     .log_dir = log_dir,
                 };
-                bool wrote = desktop::os::write_file_atomic_0600(ctx.config_path, composed.kdl);
+                if (!desktop::os::write_file_atomic_0600(ctx.config_path, composed.kdl)) {
+                    fail_compose(tr(en, "保存配置失败", "Save failed"));
+                    return;
+                }
                 ctx.supervisor.stop();
-                bool started = wrote && ctx.supervisor.start(ctx.config_path, opts);
-                if (!started) {
-                    if (!prev_cfg.empty()) (void)desktop::os::write_file_atomic_0600(ctx.config_path, prev_cfg);
-                    bool recovered = ctx.supervisor.start(ctx.config_path, prev_opts);
+                if (!ctx.supervisor.start(ctx.config_path, opts)) {
+                    auto err = tr(en, "重启失败", "Restart failed") + " · " + ctx.supervisor.last_error();
+                    bool restored = desktop::os::write_file_atomic_0600(ctx.config_path, prev_cfg);
+                    bool recovered = restored && ctx.supervisor.start(ctx.config_path, prev_opts);
                     busy_guard.release();
-                    auto err = tr(en, "重启失败，已回滚: ", "Restart failed; rolled back: ") + ctx.supervisor.last_error();
+                    err += recovered ? tr(en, "，已恢复原配置", " · Restored the previous configuration")
+                        : restored ? tr(en, "，原配置启动失败", " · Could not start the previous configuration")
+                                   : tr(en, "，无法恢复原配置", " · Could not restore the previous configuration");
                     on_ui_thread(ctx.weak_ui, [&ctx, recovered, err = std::move(err)](auto& s) {
                         s->set_core_running(recovered);
                         if (!recovered) {
@@ -211,11 +224,11 @@ namespace desktop_ui_helpers {
                         s->set_diagnostic_ok(false); s->set_diagnostic_message(slint::SharedString(err));
                         push_toast(*s, err, "error");
                         if (ctx.sync_tray) ctx.sync_tray();
+                        finish_config_apply(ctx);
                     });
                     return;
                 }
-                auto next_ctl = parse_control_config(composed.kdl);
-                ctx.http_ctrl.set_endpoint(std::move(next_ctl.http_host), next_ctl.http_port, std::move(next_ctl.bearer_token));
+                std::move(*launch).apply(ctx.http_ctrl);
                 busy_guard.release();
                 auto ok_msg = next_tun ? tr(en, "TUN 已启用", "TUN enabled") : tr(en, "TUN 已关闭", "TUN disabled");
                 on_ui_thread(ctx.weak_ui, [&ctx, composed = std::move(composed), ok_msg = std::move(ok_msg), next_tun](auto& s) mutable {
@@ -232,57 +245,60 @@ namespace desktop_ui_helpers {
                     s->set_diagnostic_message(slint::SharedString(ok_msg));
                     push_toast(*s, ok_msg, "success");
                     if (ctx.sync_tray) ctx.sync_tray();
+                    finish_config_apply(ctx);
                 });
                 return;
             }
 
-            bool saved = desktop::os::write_file_atomic_0600(ctx.config_path, composed.kdl);
-            bool reload_ok = saved;
-            desktop::ReloadResult reload_res{};
-            std::string reload_err;
-            if (saved) {
-                if (was_running) {
-                    if (reset_mode_rule) (void)ctx.http_ctrl.set_mode("rule", "");
-                    auto hr = ctx.http_ctrl.reload();
-                    reload_res = desktop::parse_reload_json(hr.body, hr.status_code);
-                    reload_ok = reload_res.ok;
-                    if (!reload_res.ok && !reload_res.restart_required) {
-                        reload_err = reload_res.error.empty()
-                            ? sanitize_http_error(hr.status_code, hr.body, en)
-                            : reload_res.error;
-                    }
-                }
-                if (!was_running || reload_ok) {
-                    auto next_ctl = parse_control_config(composed.kdl);
-                    ctx.http_ctrl.set_endpoint(std::move(next_ctl.http_host), next_ctl.http_port, std::move(next_ctl.bearer_token));
-                }
+            if (!desktop::os::write_file_atomic_0600(ctx.config_path, composed.kdl)) {
+                fail_compose(tr(en, "保存配置失败", "Save failed"));
+                return;
             }
-            bool const need_restart = saved && was_running && reload_res.restart_required;
-            auto reasons = format_restart_reasons(reload_res.restart_reasons);
-            auto msg = !saved ? tr(en, "保存配置失败", "Save failed")
-                : need_restart ? (reasons.empty() ? tr(en, "需重启生效", "Restart required") : (tr(en, "需重启生效: ", "Restart required: ") + reasons))
-                : reload_res.state == "pending" ? tr(en, "已保存，等待重载", "Saved, reload pending")
-                : (reload_ok ? (was_running ? tr(en, "已重载", "Reloaded") : tr(en, "已保存", "Saved"))
-                             : (tr(en, "重载失败: ", "Reload failed: ") + reload_err));
-            on_ui_thread(ctx.weak_ui, [&ctx, composed = std::move(composed), ok = saved && (reload_ok || need_restart),
-                                       need_restart, was_running, reset_mode_rule, reload_res = std::move(reload_res),
-                                       msg = std::move(msg), next_tun](auto& s) mutable {
-                ctx.running_selector_tag = composed.selector_tag;
-                ctx.running_selector_members = std::move(composed.selector_members);
-                ctx.last_secret_files = std::move(composed.secret_files);
-                if (reset_mode_rule) s->set_outbound_mode(slint::SharedString("rule"));
-                if (was_running) apply_reload_status_to_ui(*s, reload_res);
-                s->set_tun_enabled(next_tun);
-                s->set_diagnostic_ok(ok);
-                s->set_diagnostic_message(slint::SharedString(msg));
-                push_toast(*s, msg, need_restart ? "warn" : ok ? "success" : "error");
-                if (ctx.sync_tray) ctx.sync_tray();
-            });
+            auto complete = [&ctx, fail_compose, was_running, next_tun, reset_mode_rule, en,
+                             prev_cfg = std::move(prev_cfg), launch = std::move(*launch),
+                             composed = std::move(composed)](desktop::ReloadResult reload) mutable {
+                if (was_running && !reload.ok && !reload.restart_required) {
+                    auto msg = tr(en, "重载失败", "Reload failed") + " · " + reload.error;
+                    if (read_file_text(ctx.config_path) != composed.kdl)
+                        msg += tr(en, "，运行配置已被修改，保留当前文件", " · Kept the modified configuration file");
+                    else if (!desktop::os::write_file_atomic_0600(ctx.config_path, prev_cfg))
+                        msg += tr(en, "，无法恢复原配置", " · Could not restore the previous configuration");
+                    fail_compose(std::move(msg));
+                    return;
+                }
+                if (!reload.restart_required) std::move(launch).apply(ctx.http_ctrl);
+                bool reset = reset_mode_rule && !reload.restart_required;
+                if (was_running && reset) reset = ctx.http_ctrl.set_mode("rule", "").ok;
+                auto msg = was_running ? tr(en, "已重载", "Reloaded") : tr(en, "已保存", "Saved");
+                if (reload.restart_required) {
+                    msg = tr(en, "需重启生效", "Restart required");
+                    if (auto reasons = format_restart_reasons(reload.restart_reasons); !reasons.empty()) msg += " · " + reasons;
+                }
+                on_ui_thread(ctx.weak_ui, [&ctx, composed = std::move(composed), was_running, reset,
+                                           reload = std::move(reload), msg = std::move(msg), next_tun](auto& s) mutable {
+                    if (!reload.restart_required) {
+                        ctx.running_selector_tag = std::move(composed.selector_tag);
+                        ctx.running_selector_members = std::move(composed.selector_members);
+                        if (reset) s->set_outbound_mode(slint::SharedString("rule"));
+                        s->set_tun_enabled(next_tun);
+                    }
+                    ctx.last_secret_files = std::move(composed.secret_files);
+                    if (was_running) apply_reload_status_to_ui(*s, reload);
+                    s->set_diagnostic_ok(true);
+                    s->set_diagnostic_message(slint::SharedString(msg));
+                    push_toast(*s, msg, reload.restart_required ? "warn" : "success");
+                    if (ctx.sync_tray) ctx.sync_tray();
+                    finish_config_apply(ctx);
+                });
+            };
+            if (was_running) follow_operation(ctx, ctx.http_ctrl.reload(), std::move(complete));
+            else complete({});
             } catch (std::exception const& e) {
                 fail_compose(tr(en, "应用配置异常: ", "Apply config error: ") + std::string(e.what()));
             } catch (...) {
                 fail_compose(tr(en, "应用配置异常", "Apply config error"));
             }
         });
+        if (!posted) finish_config_apply(ctx);
     }
 }

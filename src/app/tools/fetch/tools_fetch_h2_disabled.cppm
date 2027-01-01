@@ -1,4 +1,4 @@
-// Disabled HTTP/2 stub for `nxc tools fetch` when http-client-h2 is not enabled.
+// Disabled HTTP/2 stub for `nxd tools fetch` when http-client-h2 is not enabled.
 export module cli.tools_fetch_h2;
 import std;
 import capy;

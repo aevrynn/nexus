@@ -198,28 +198,27 @@ namespace tailscale_r2_b2_detail {
             logging::Runtime logs;
             config::CertificateProviderConfig prov_cfg{};
             prov_cfg.name = "ts-cert-m10";
-            prov_cfg.kind = config::CertificateProviderKind::tailscale;
             prov_cfg.endpoint_tag = "ts-m10";
-            auto handle = cli::init_tailscale_certificate_provider(prov_cfg, logs);
+            auto handle = cli::init_mesh_certificate_provider(prov_cfg, logs);
             require(handle.has_value(), "M-10 init tailscale cert provider");
 
             auto const now_ep = std::chrono::duration_cast<std::chrono::seconds>(
                 std::chrono::system_clock::now().time_since_epoch()).count();
-            auto ok_install = cli::tailscale_cert_provider_install_pem(
+            auto ok_install = cli::mesh_cert_provider_install_pem(
                 *handle, "ok.ts.net", valid_cert_pem, valid_key_pem, now_ep - 60, now_ep + 3600);
             require(ok_install.has_value() && *ok_install >= 1, "M-10 valid authorized cert installed");
-            auto const gen_after_ok = cli::tailscale_cert_provider_generation(*handle);
+            auto const gen_after_ok = cli::mesh_cert_provider_generation(*handle);
 
             // Unauthorized domain MUST fail BEFORE mutating live AtomicServerCredential!
-            auto bad_dom = cli::tailscale_cert_provider_install_pem(
+            auto bad_dom = cli::mesh_cert_provider_install_pem(
                 *handle, "evil.ts.net", valid_cert_pem, valid_key_pem, now_ep - 60, now_ep + 3600);
-            require(!bad_dom.has_value() && cli::tailscale_cert_provider_generation(*handle) == gen_after_ok,
+            require(!bad_dom.has_value() && cli::mesh_cert_provider_generation(*handle) == gen_after_ok,
                     "M-10 unauthorized domain rejected without mutating live TLS credential");
 
             // Invalid PEM MUST fail BEFORE storing or mutating credential!
-            auto bad_pem = cli::tailscale_cert_provider_install_pem(
+            auto bad_pem = cli::mesh_cert_provider_install_pem(
                 *handle, "ok.ts.net", "NOT-A-CERT", "NOT-A-KEY", now_ep - 60, now_ep + 3600);
-            require(!bad_pem.has_value() && cli::tailscale_cert_provider_generation(*handle) == gen_after_ok,
+            require(!bad_pem.has_value() && cli::mesh_cert_provider_generation(*handle) == gen_after_ok,
                     "M-10 invalid PEM rejected without mutating live TLS credential");
 
             // Stale endpoint generation MUST be rejected by cert_store_for_generation!

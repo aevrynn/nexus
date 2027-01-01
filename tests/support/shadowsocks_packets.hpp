@@ -6,7 +6,8 @@ namespace ss_test {
     inline auto profile(View key, std::string_view method, std::uint32_t role, View identity = {})
         -> std::unique_ptr<ss2022::Profile> {
         std::array keys{ss2022::view(key), ss2022::view(identity)};
-        return ss2022::Profile::create(*relay::plugin::key_services(), role, NX_PACKET_NATIVE, method,
+        auto crypto = ss2022::Crypto::resolve(*relay::plugin::key_services(), method).value();
+        return ss2022::Profile::create(crypto, role, NX_PACKET_NATIVE,
             std::span{keys}.first(identity.empty() ? 1 : 2)).value();
     }
 

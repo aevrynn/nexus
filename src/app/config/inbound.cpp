@@ -193,7 +193,7 @@ namespace config {
         else if (*type == "shadowsocks") {
             result.type = Inbound::plugin;
             auto& spec = result.plugin.emplace();
-            spec.library = "builtin:shadowsocks";
+            spec.library = "module:shadowsocks";
             spec.native_datagrams = true;
             spec.host.emplace();
             keyed.emplace();
@@ -203,9 +203,9 @@ namespace config {
             auto const& spec = *result.plugin;
             if (spec.host && !spec.host->key_files.empty()) {
                 auto const& host = *spec.host;
-                if (host.key_files.size() != 1 || spec.structured_options || spec.options.empty() ||
+                if (host.key_files.size() != 1 || spec.listener_method().empty() ||
                     !host.outbound.empty() || !host.password_file.empty() || host.tls || host.quic || host.server)
-                    return error("credential listener requires one host-key-file and scalar options");
+                    return error("credential listener requires one host-key-file and one method");
                 keyed.emplace();
             } else if (!has("authentication") && (has("tls") || has("transport") || has("multiplex") || has("finalmask")))
                 return parse_stream_inbound(node, {}, result);
@@ -316,7 +316,7 @@ namespace config {
             } else return error("unsupported inbound node: ", child.name);
         }
         if (!listen_seen || (!result.plugin && !auth_seen) ||
-            (keyed && (result.plugin->options.empty() || result.plugin->host->key_files.size() != 1)))
+            (keyed && (result.plugin->listener_method().empty() || result.plugin->host->key_files.size() != 1)))
             return error("inbound is missing required fields");
         if (http_cfg) {
             if (http_cfg->plugin && http_cfg->connect_udp) return error("HTTP stream plugins cannot enable CONNECT-UDP");

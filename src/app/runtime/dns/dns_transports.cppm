@@ -169,7 +169,7 @@ export namespace cli {
     }
 
     inline auto endpoint_dns(config::DnsServerKind kind) noexcept -> bool {
-        return kind == config::DnsServerKind::tailscale || config::uses_ip_lease(kind);
+        return kind == config::DnsServerKind::mesh || config::uses_ip_lease(kind);
     }
     [[nodiscard]] inline auto uses_proxy_dns(std::optional<config::DnsRouting> const& dns) noexcept -> bool {
         return dns && std::ranges::any_of(dns->servers,[](auto const& entry) {
@@ -216,17 +216,6 @@ export namespace cli {
         auto operator==(EndpointDnsBindingKey const&) const -> bool = default;
     };
 
-    [[nodiscard]] inline auto endpoint_kind_matches_dns(config::EndpointKind ep_kind,
-                                                        config::DnsServerKind dns_kind) noexcept -> bool {
-        switch (dns_kind) {
-        case config::DnsServerKind::tailscale: return ep_kind == config::EndpointKind::mesh;
-        case config::DnsServerKind::plugin: return ep_kind == config::EndpointKind::plugin;
-        case config::DnsServerKind::openvpn: return ep_kind == config::EndpointKind::openvpn_client;
-        case config::DnsServerKind::openconnect: return ep_kind == config::EndpointKind::openconnect;
-        default: return false;
-        }
-    }
-
     // A system endpoint can be known without occupying a routable slot.
     [[nodiscard]] inline auto dns_endpoint_slot(config::Config const& cfg, config::DnsServerKind kind,
         std::string_view tag, std::optional<std::size_t>& slot) noexcept -> bool {
@@ -235,7 +224,7 @@ export namespace cli {
         auto index = 2u + cfg.proxy_count();
         for (auto const& ep : cfg.endpoints) {
             bool routable = ep.is_routable();
-            if (ep.name == tag && endpoint_kind_matches_dns(ep.kind, kind)) {
+            if (ep.name == tag && ep.supplies_dns(kind)) {
                 if (routable) slot = index;
                 return true;
             }

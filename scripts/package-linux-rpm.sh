@@ -3,19 +3,17 @@ set -euo pipefail
 
 # Builds Linux RPM packages via rpmbuild + packaging/rpm/nexus.spec:
 #   1. nexus-<ver>-<rel>.<arch>.rpm         (standalone glibc core + systemd units + completions)
-#   2. nexus-tools-<ver>-<rel>.<arch>.rpm (management commands + private modules + completions)
-#   3. nexus-desktop-<ver>-<rel>.<arch>.rpm (Slint GUI + private /usr/lib/nexus-desktop/nxd, NO systemd)
+#   2. nexus-desktop-<ver>-<rel>.<arch>.rpm (Slint GUI + private /usr/lib/nexus-desktop/nxd, NO systemd)
 #
 # Usage:
 #   ./scripts/package-linux-rpm.sh \
-#     [--core-bin <nxd>] [--tools-bin <nxc>] \
+#     [--core-bin <nxd>] \
 #     [--desktop-bin <nxui>] \
 #     [--slint-lib <libslint_cpp.so>] \
-#     [--version 0.1.0] [--release 1] [--arch x86_64] [--out-dir dist/rpm] [--only both|core|tools|desktop]
+#     [--version 0.1.0] [--release 1] [--arch x86_64] [--out-dir dist/rpm] [--only both|core|desktop]
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CORE_BIN=""
-TOOLS_BIN=""
 DESKTOP_BIN=""
 SLINT_LIB="${NEXUS_SLINT_LIB:-}"
 VERSION="${NEXUS_PKGVER:-0.1.0}"
@@ -35,8 +33,6 @@ while [ "$#" -gt 0 ]; do
     case "$1" in
         --core-bin) CORE_BIN="${2:?--core-bin requires a path}"; shift 2 ;;
         --core-bin=*) CORE_BIN="${1#*=}"; shift ;;
-        --tools-bin) TOOLS_BIN="${2:?--tools-bin requires a path}"; shift 2 ;;
-        --tools-bin=*) TOOLS_BIN="${1#*=}"; : "${TOOLS_BIN:?--tools-bin requires a path}"; shift ;;
         --desktop-bin) DESKTOP_BIN="${2:?--desktop-bin requires a path}"; shift 2 ;;
         --desktop-bin=*) DESKTOP_BIN="${1#*=}"; shift ;;
         --slint-lib) SLINT_LIB="${2:?--slint-lib requires a path}"; shift 2 ;;
@@ -49,7 +45,7 @@ while [ "$#" -gt 0 ]; do
         --arch=*) ARCH="${1#*=}"; shift ;;
         --out-dir) OUT_DIR="${2:?--out-dir requires a path}"; shift 2 ;;
         --out-dir=*) OUT_DIR="${1#*=}"; shift ;;
-        --only) ONLY="${2:?--only requires both|core|tools|desktop}"; shift 2 ;;
+        --only) ONLY="${2:?--only requires both|core|desktop}"; shift 2 ;;
         --only=*) ONLY="${1#*=}"; shift ;;
         -h|--help)
             sed -n '4,15p' "$0" | sed 's/^# \{0,1\}//'
@@ -66,8 +62,7 @@ case "$ARCH" in
 esac
 case "$ONLY" in
     both|core|desktop) ;;
-    tools) [ -n "$TOOLS_BIN" ] || { echo "error: --tools-bin required" >&2; exit 2; } ;;
-    *) echo "error: --only must be both, core, tools, or desktop" >&2; exit 2 ;;
+    *) echo "error: --only must be both, core or desktop" >&2; exit 2 ;;
 esac
 
 command -v rpmbuild >/dev/null 2>&1 || { echo "error: rpmbuild not found (install rpm / rpm-build)" >&2; exit 1; }
@@ -80,19 +75,11 @@ source "$ROOT/scripts/package-linux-files.sh"
 check_linux_package_names "$VERSION" "$RELEASE"
 
 WITH_CORE=0
-WITH_TOOLS=0
 WITH_DESKTOP=0
 WITH_SLINT=0
 if [[ "$ONLY" == core || "$ONLY" == both ]]; then WITH_CORE=1; fi
-if [[ "$ONLY" != tools ]]; then
-    [ -n "$CORE_BIN" ] && [ -x "$CORE_BIN" ] || { echo "error: executable --core-bin required" >&2; exit 1; }
-    CORE_BIN="$(resolve_abs "$CORE_BIN")"
-fi
-if [ -n "$TOOLS_BIN" ]; then
-    [ -f "$TOOLS_BIN" ] && [ -x "$TOOLS_BIN" ] || { echo "error: executable --tools-bin required" >&2; exit 1; }
-    TOOLS_BIN="$(resolve_abs "$TOOLS_BIN")"
-    WITH_TOOLS=1
-fi
+[ -n "$CORE_BIN" ] && [ -x "$CORE_BIN" ] || { echo "error: executable --core-bin required" >&2; exit 1; }
+CORE_BIN="$(resolve_abs "$CORE_BIN")"
 if [ "$ONLY" = "both" ] || [ "$ONLY" = "desktop" ]; then
     WITH_DESKTOP=1
     [ -n "$DESKTOP_BIN" ] && [ -x "$DESKTOP_BIN" ] || { echo "error: executable --desktop-bin required" >&2; exit 1; }
@@ -127,7 +114,6 @@ RPM_DEFS=(
     --define "pkg_version $VERSION"
     --define "pkg_release $RELEASE"
     --define "with_core $WITH_CORE"
-    --define "with_tools $WITH_TOOLS"
     --define "with_desktop $WITH_DESKTOP"
     --define "with_slint_lib $WITH_SLINT"
 )
@@ -140,7 +126,6 @@ add_rpm_runtime() {
 
 if (( WITH_CORE || WITH_DESKTOP )); then add_rpm_runtime core "$CORE_BIN" nxd; fi
 if (( WITH_CORE )); then install_linux_plugin_sdk "$TOPDIR/SOURCES/sdk"; fi
-if (( WITH_TOOLS )); then add_rpm_runtime tools "$TOOLS_BIN" nxc; fi
 if (( WITH_DESKTOP )); then
     RPM_DEFS+=(--define "desktop_bin $DESKTOP_BIN")
 fi
@@ -150,6 +135,5 @@ rpmbuild -bb --target "${RPM_ARCH}-linux" "${RPM_DEFS[@]}" "$ROOT/packaging/rpm/
 
 packages=()
 [ "$WITH_CORE" -eq 1 ] && packages+=(nexus)
-[ "$WITH_TOOLS" -eq 1 ] && packages+=(nexus-tools)
 [ "$WITH_DESKTOP" -eq 1 ] && packages+=(nexus-desktop)
 collect_linux_packages "$TOPDIR/RPMS/$RPM_ARCH" "$VERSION-$RELEASE.$RPM_ARCH.rpm" "$OUT_DIR" "${packages[@]}"

@@ -259,7 +259,7 @@ namespace cli {
     auto IpListenerRuntime::configure_all(config::Config const& cfg, logging::Runtime const* logs)
         -> std::expected<void, std::string> {
         for (auto const& ep : cfg.endpoints) {
-            if (ep.kind != config::EndpointKind::ip_listener) continue;
+            if (ep.kind() != config::EndpointKind::ip_listener) continue;
             auto const& srv = std::get<config::IpListenerEndpoint>(ep.config);
             if (auto ok = configure_endpoint(ep.name, srv, logs); !ok) return std::unexpected(std::move(ok.error()));
         }
@@ -284,7 +284,7 @@ namespace cli {
         -> std::expected<void, std::string> {
         std::vector<std::pair<std::string, config::IpListenerEndpoint>> next;
         for (auto const& ep : cfg.endpoints) {
-            if (ep.kind == config::EndpointKind::ip_listener) {
+            if (ep.kind() == config::EndpointKind::ip_listener) {
                 auto const& spec = std::get<config::IpListenerEndpoint>(ep.config);
                 if (auto ok = validate_endpoint_spec(ep.name, spec); !ok) return ok;
                 next.emplace_back(ep.name, spec);
@@ -315,7 +315,7 @@ namespace cli {
         staged.owner_anchor_ = anchor_;
         std::vector<std::pair<std::string, config::IpListenerEndpoint>> next;
         for (auto const& ep : cfg.endpoints) {
-            if (ep.kind == config::EndpointKind::ip_listener) {
+            if (ep.kind() == config::EndpointKind::ip_listener) {
                 auto const& spec = std::get<config::IpListenerEndpoint>(ep.config);
                 if (auto ok = validate_endpoint_spec(ep.name, spec); !ok) return std::unexpected(std::move(ok.error()));
                 next.emplace_back(ep.name, spec);

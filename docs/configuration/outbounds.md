@@ -355,7 +355,7 @@ Naive 和支持复用连接的 HTTP CONNECT 可用 `connection-rotation-interval
 | `update-interval-ms` | `1000..604800000`（1 秒至 7 天） | `3600000`（1 小时） | `provider watch` 检查本地文件或刷新 HTTPS 订阅的间隔。 |
 | `filter { ... }`（或直写子节点） | `include "<regex>"`（可重复）、`exclude "<regex>"`（可重复）、`tag-prefix "<str<=128B>"`、`detour "<tag>"`、`ca-file "<abs>"` | 空 | 正则限长 `1..4096` B（按 `\|` 自动拆分为 `<= 64` 段、每段 `<= 255` B）。 |
 
-以下片段在管理清单中引用已配置的 HTTP 客户端 `direct-h2`。若清单已有 `outbounds` 块，只需将 `selector` 加入该块。使用 [`nxc provider sync` 或 `watch`](../reference/cli.md#4-节点提供源-provider) 发布完整原生配置，再交给 `nxd check` 和 `nxd run`。服务自身不监视订阅，托管远程规则集仍由服务刷新。
+以下片段在管理清单中引用已配置的 HTTP 客户端 `direct-h2`。若清单已有 `outbounds` 块，只需将 `selector` 加入该块。使用 [`nxd provider sync` 或 `watch`](../reference/cli.md#4-节点提供源-provider) 发布完整原生配置，再交给 `nxd check` 和 `nxd run`。服务自身不监视订阅，托管远程规则集仍由服务刷新。
 
 ```kdl
 proxy-providers {

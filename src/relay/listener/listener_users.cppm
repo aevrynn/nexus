@@ -1,3 +1,5 @@
+module;
+#include "../../../include/nexus/protocol_listener.h"
 export module relay:listener_users;
 import containers.flat_hash_map;
 import std;
@@ -136,6 +138,15 @@ export namespace relay {
 
     class ListenerUserDirectory {
         using List = std::vector<std::shared_ptr<ListenerAccount>>;
+    public:
+        struct CredentialSnapshot {
+            std::shared_ptr<List const> accounts;
+            std::vector<nx_listener_user> users;
+            std::size_t width;
+            std::uint64_t revision;
+        };
+
+    private:
         using Index = containers::FlatHashMap<std::string, std::size_t, containers::FlatStringHash, std::equal_to<>>;
         static auto next_id() noexcept -> std::uint64_t {
             static std::atomic<std::uint64_t> counter{1};
@@ -145,9 +156,33 @@ export namespace relay {
         List entries_;
         Index index_;
         mutable std::shared_ptr<List const> snap_;
+        mutable std::vector<std::shared_ptr<CredentialSnapshot const>> credentials_;
         // Profiles may be rebound to a new directory with the same number of
         // mutations. A process-wide revision identifies both in one atomic read.
         std::atomic<std::uint64_t> revision_{next_id()};
+        std::atomic<std::uint64_t> credential_revision_{revision_.load(std::memory_order_relaxed)};
+
+        auto changed(bool credentials) noexcept -> void {
+            auto next = next_id();
+            if (credentials) {
+                credentials_.clear();
+                credential_revision_.store(next, std::memory_order_release);
+            }
+            revision_.store(next, std::memory_order_release);
+        }
+
+        [[nodiscard]] auto snapshot_locked() const -> std::shared_ptr<List const> {
+            if (!snap_) {
+                if (entries_.size() == index_.size()) snap_ = std::make_shared<List const>(entries_);
+                else {
+                    auto live = std::make_shared<List>();
+                    live->reserve(index_.size());
+                    for (auto const& entry : entries_) if (entry) live->push_back(entry);
+                    snap_ = std::move(live);
+                }
+            }
+            return snap_;
+        }
 
     public:
         [[nodiscard]] static auto valid_username(std::string_view name) noexcept -> bool {
@@ -179,13 +214,13 @@ export namespace relay {
                     if (old_active == enabled && old_limit == quota) return Result::ok;
                     cur->enabled.store(enabled, std::memory_order_release);
                     cur->byte_quota.store(quota, std::memory_order_release);
-                } else {
-                    auto entry = std::make_shared<ListenerAccount>(
-                        std::string(username), raw_key, next_id(), enabled, quota, cur->usage);
-                    cur->removed.store(true, std::memory_order_release);
-                    cur = std::move(entry);
-                    snap_.reset();
+                    changed(old_active != enabled);
+                    return Result::ok;
                 }
+                auto entry = std::make_shared<ListenerAccount>(
+                    std::string(username), raw_key, next_id(), enabled, quota, cur->usage);
+                cur->removed.store(true, std::memory_order_release);
+                cur = std::move(entry);
             } else {
                 if (mode == Write::update) return Result::missing;
                 auto entry = std::make_shared<ListenerAccount>(std::string(username), raw_key, next_id(),
@@ -198,9 +233,9 @@ export namespace relay {
                     entries_.pop_back();
                     throw;
                 }
-                snap_.reset();
             }
-            revision_.store(next_id(), std::memory_order_release);
+            snap_.reset();
+            changed(true);
             return Result::ok;
         }
 
@@ -220,7 +255,7 @@ export namespace relay {
                 for (std::size_t i = 0; i < entries_.size(); ++i) index_.find(entries_[i]->username)->second = i;
             }
             snap_.reset();
-            revision_.store(next_id(), std::memory_order_release);
+            changed(true);
             return true;
         }
 
@@ -245,20 +280,32 @@ export namespace relay {
 
         [[nodiscard]] auto snapshot() const -> std::shared_ptr<List const> {
             std::lock_guard lock(mu_);
-            if (!snap_) {
-                if (entries_.size() == index_.size()) snap_ = std::make_shared<List const>(entries_);
-                else {
-                    auto live = std::make_shared<List>();
-                    live->reserve(index_.size());
-                    for (auto const& entry : entries_) if (entry) live->push_back(entry);
-                    snap_ = std::move(live);
-                }
+            return snapshot_locked();
+        }
+
+        // The account snapshot pins names and keys through publication. Quota
+        // changes affect live admission, without changing the credential view.
+        [[nodiscard]] auto credentials(std::size_t width) const -> std::shared_ptr<CredentialSnapshot const> {
+            std::lock_guard lock(mu_);
+            for (auto const& cached : credentials_) if (cached->width == width) return cached;
+            auto result = std::make_shared<CredentialSnapshot>(snapshot_locked(), std::vector<nx_listener_user>{},
+                width, credential_revision_.load(std::memory_order_relaxed));
+            result->users.reserve(result->accounts->size());
+            for (auto const& entry : *result->accounts) {
+                if (entry->key_len != width || !entry->enabled.load(std::memory_order_relaxed)) continue;
+                result->users.push_back({entry->username.data(), entry->username.size(),
+                    {entry->key.data(), entry->key_len}, entry->token});
             }
-            return snap_;
+            credentials_.push_back(result);
+            return result;
         }
 
         [[nodiscard]] auto revision() const noexcept -> std::uint64_t {
             return revision_.load(std::memory_order_acquire);
+        }
+
+        [[nodiscard]] auto credential_revision() const noexcept -> std::uint64_t {
+            return credential_revision_.load(std::memory_order_acquire);
         }
 
         // Publish a validated startup directory in one step. Live accounts
@@ -270,8 +317,8 @@ export namespace relay {
             entries_.swap(staged.entries_);
             index_.swap(staged.index_);
             snap_ = std::move(staged.snap_);
-            revision_.store(next_id(), std::memory_order_release);
-            staged.revision_.store(next_id(), std::memory_order_release);
+            changed(true);
+            staged.changed(true);
             return true;
         }
     };

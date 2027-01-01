@@ -13,7 +13,7 @@ namespace openconnect {
         if (equals(text.substr(0, 4), "hex:")) {
             auto const hex = trim(text.substr(4));
             secret.resize(hex.size() / 2);
-            if (secret.empty() || !decode_hex(hex, secret)) return std::unexpected(Error::secret);
+            if (secret.empty() || !decode_hex_exact(hex, secret)) return std::unexpected(Error::secret);
             return {};
         }
 

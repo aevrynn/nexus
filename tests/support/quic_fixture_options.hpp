@@ -13,6 +13,6 @@ namespace quic_test {
         auto block = config::PluginSpec::parse_options(
             std::format("authentication {{ {}; }}\nquic {{ {}; }}\n",auth,fields));
         if (!block) return std::unexpected(std::move(block.error()));
-        return qa::Binding::load({.library="builtin:hysteria2",.structured_options=std::move(*block)},server,nullptr);
+        return qa::Binding::load({.library="module:hysteria2",.structured_options=std::move(*block)},server,nullptr);
     }
 }

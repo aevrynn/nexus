@@ -111,10 +111,9 @@ namespace cli::run_detail {
             control_api::EndpointStatusMetric item{};
             item.name = ep.name; item.display_name = std::string(cfg.outbound_display_name(ep.name));
             item.type = std::string(ep.type_name());
-            item.role = (ep.kind == config::EndpointKind::ip_listener || ep.kind == config::EndpointKind::masque_server)
-                ? "server" : "client";
+            item.role = ep.is_listener() ? "server" : "client";
             item.system = ep.is_system(); item.interface_name = ep.l3().interface_name; item.state = "running";
-            switch (ep.kind) {
+            switch (ep.kind()) {
             case config::EndpointKind::plugin: {
                 // Registration follows configuration order. Never resolve a
                 // missing instance against an older generation or another name.
@@ -143,7 +142,7 @@ namespace cli::run_detail {
                 apply_system_status(item, ep.name);
                 break;
             }
-            case config::EndpointKind::wireguard: {
+            case config::EndpointKind::datagram_ip: {
                 auto const& w = std::get<config::WireGuardEndpoint>(ep.config);
                 item.addresses = w.addresses;
                 item.peers = static_cast<std::uint32_t>(w.peers.empty() ? 1u : w.peers.size());
@@ -152,18 +151,20 @@ namespace cli::run_detail {
             }
             case config::EndpointKind::mesh: {
                 auto const& t = std::get<config::MeshEndpoint>(ep.config);
-                auto mesh = cli::mesh_outbound::endpoint_status(t.exit_parent.empty() ? ep.name : t.exit_parent);
+                item.detail = t.exit_parent.empty() ? (t.hostname.empty() ? t.control_url : t.hostname)
+                    : std::format("{} exit={}", t.exit_parent, t.exit_node);
+                auto mesh = cli::mesh_outbound::endpoint_status(t.exit_parent.empty() ? ep.name : t.exit_parent,
+                    item.detail.empty() ? &item.detail : nullptr);
                 item.state = !mesh.registered ? "stopped" : (mesh.needs_login ? "needs_login" : (mesh.control_connected ? "running" : "disconnected"));
                 item.needs_login = mesh.needs_login;
                 item.auth_url = std::move(mesh.auth_url);
-                auto base = t.exit_parent.empty() ? (t.hostname.empty() ? t.control_url : t.hostname)
-                    : std::format("{} exit={}", t.exit_parent, t.exit_node);
-                item.detail = mesh.home_derp ? std::format("{} derp={}", base, mesh.home_derp) : std::move(base);
+                if (item.detail.empty()) item.detail = ep.name;
+                if (mesh.home_derp) item.detail += std::format(" derp={}", mesh.home_derp);
                 apply_system_status(item, ep.name);
                 break;
             }
-            case config::EndpointKind::openvpn_client: {
-                auto const& c = std::get<config::OpenVpnClientEndpoint>(ep.config);
+            case config::EndpointKind::tls_ip: {
+                auto const& c = std::get<config::TlsIpEndpoint>(ep.config);
                 if (!c.host.empty()) item.detail = std::format("{}:{}", c.host, c.port);
                 apply_system_status(item, ep.name);
                 break;
@@ -188,13 +189,7 @@ namespace cli::run_detail {
                 ++listener_idx;
                 break;
             }
-            case config::EndpointKind::openconnect: {
-                auto const& c = std::get<config::OpenConnectEndpoint>(ep.config);
-                if (!c.host.empty()) item.detail = std::format("{}:{}", c.host, c.port);
-                apply_system_status(item, ep.name);
-                break;
-            }
-            case config::EndpointKind::masque_client: {
+            case config::EndpointKind::http3_client: {
                 auto const& m = std::get<config::Http3ClientEndpoint>(ep.config);
                 item.addresses = m.local_addresses;
                 if (item.system) {
@@ -210,7 +205,7 @@ namespace cli::run_detail {
                 if (!m.host.empty()) item.detail = std::format("{}:{}", m.host, m.port);
                 break;
             }
-            case config::EndpointKind::masque_server: {
+            case config::EndpointKind::http3_server: {
                 auto const& s = std::get<config::Http3ServerEndpoint>(ep.config);
                 item.addresses = s.addresses;
                 bool const ok = masque_srv_idx < rt_health.masque_server_healthy.size()

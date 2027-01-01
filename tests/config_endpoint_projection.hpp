@@ -11,14 +11,14 @@ namespace {
                 wg_options.text("route-exclude") == "192.0.2.0/24" && wg.l3.on_demand && wg.l3.idle_timeout_s == 90,
                 "WireGuard L3 options + tag");
         auto const& ts_a = std::get<config::MeshEndpoint>(full.endpoints[1].config);
-        require(ts_a.l3.tag == "ts-a" && ts_a.control_url == "https://controlplane.tailscale.com" &&
+        require(ts_a.l3.tag == "ts-a" && ts_a.control_url.empty() &&
                 !Profile(ts_a.spec).count("control-key") && !ts_a.ca_file, "Tailscale zero-pin defaults + tag");
         auto const& ts_b = std::get<config::MeshEndpoint>(full.endpoints[2].config);
         require(ts_b.l3.tag == "ts-b" && !ts_b.l3.system && ts_b.l3.mtu == 1360, "Tailscale MTU + tag");
 
-        auto const& ov_c = std::get<config::OpenVpnClientEndpoint>(full.endpoints[3].config);
+        auto const& ov_c = std::get<config::TlsIpEndpoint>(full.endpoints[3].config);
         Profile client(ov_c.application);
-        require(ov_c.l3.tag == "ovpn-c" && ov_c.application.library == "builtin:openvpn" &&
+        require(ov_c.l3.tag == "ovpn-c" && ov_c.application.library == "module:openvpn" &&
                 client.remote_count() == 2 && client.remote_transport(0) == "udp" && client.remote_transport(1) == "tcp" &&
                 client.enabled("remote-random") && client.arity("data-ciphers") == 2 &&
                 client.text("tls-auth-mode") == "tls-crypt-v2" && client.count("pull-filter") == 3 &&
@@ -28,15 +28,15 @@ namespace {
         auto const& ov_s = std::get<config::IpListenerEndpoint>(full.endpoints[4].config);
         Profile server(ov_s.application);
         auto push = server.child("push");
-        require(ov_s.l3.tag == "ovpn-s" && ov_s.application.library == "builtin:openvpn" &&
+        require(ov_s.l3.tag == "ovpn-s" && ov_s.application.library == "module:openvpn" &&
                 server.number("max-clients") == 64 && ov_s.addresses.size() == 2 && server.child("users").count("user") == 1 &&
                 ov_s.verify_client_certificate == config::ClientCertVerify::optional &&
                 push.number("ping-restart") == 86400 && push.enabled("redirect-gateway") &&
                 push.text("dns") == "10.90.0.1" && push.text("search-domains") == "corp.internal", "OpenVPN server fields + tag");
-        auto const& oc_c = std::get<config::OpenConnectEndpoint>(full.endpoints[5].config);
+        auto const& oc_c = std::get<config::TlsIpEndpoint>(full.endpoints[5].config);
         Profile oc(oc_c.application);
         auto auth = oc.child("authentication");
-        require(oc_c.l3.tag == "oc-c" && oc_c.application.library == "builtin:openconnect" &&
+        require(oc_c.l3.tag == "oc-c" && oc_c.application.library == "module:openconnect" &&
                 auth.text("token-mode") == "totp" && auth.text("token-secret-file").ends_with("totp.secret") &&
                 oc.text("user-agent") == "AnyConnect Test 1.0", "OpenConnect fields + tag");
 

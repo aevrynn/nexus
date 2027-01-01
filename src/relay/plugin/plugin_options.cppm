@@ -139,7 +139,7 @@ namespace relay::plugin::options_detail {
 
         State() noexcept
             : nx_options_v1{NX_OPTIONS_ABI, sizeof(nx_options_v1), nullptr, 0, nullptr,
-                            nullptr, read, report, counter},
+                            nullptr, read, report, counter, {}, 0},
               source{NX_PASSWORDS_ABI, sizeof(nx_passwords_v1), nullptr, 0, digest} {
             source.context = context = static_cast<nx_options_v1*>(this);
         }
@@ -286,11 +286,15 @@ export namespace relay::plugin {
         options_detail::State state_;
         options_detail::Projection arrays_;
         config::kdl::OptionBlock block_;
+        nx_option_value scalar_;
+        nx_option_node single_;
 
         auto reset() noexcept -> void {
             state_.nodes = nullptr;
             state_.count = 0;
             state_.passwords = nullptr;
+            state_.server_host = {};
+            state_.server_port = 0;
             state_.source.count = 0;
             state_.files.clear();
             state_.field.clear();
@@ -331,18 +335,32 @@ export namespace relay::plugin {
             return {};
         }
 
-        auto assign(config::PluginSpec const& spec) -> std::expected<void, std::string> {
-            if (spec.structured_options && spec.options.empty()) return assign(spec.structured_options);
+        // The calling factory owns the string for the synchronous invocation.
+        auto assign_scalar(std::string_view input) noexcept -> void {
             reset();
-            if (spec.structured_options) return std::unexpected(config::PluginSpec::mixed_options_error);
-            if (spec.options.empty()) return {};
-            arrays_.arguments = options_detail::array<nx_option_value>(1);
-            arrays_.nodes = options_detail::array<nx_option_node>(1);
-            arrays_.arguments[0] = {.kind = NX_OPTION_STRING, .file = NX_OPTION_NO_FILE,
-                                    .text = options_detail::text(spec.options)};
-            arrays_.nodes[0] = {.arguments = arrays_.arguments.get(), .argument_count = 1};
-            state_.nodes = arrays_.nodes.get();
+            if (input.empty()) return;
+            scalar_ = {.kind = NX_OPTION_STRING, .file = NX_OPTION_NO_FILE, .text = options_detail::text(input)};
+            single_ = {.arguments = &scalar_, .argument_count = 1};
+            state_.nodes = &single_;
             state_.count = 1;
+        }
+
+        auto assign(config::PluginSpec const& spec) -> std::expected<void, std::string> {
+            if (spec.structured_options) {
+                if (spec.options.empty()) return assign(spec.structured_options);
+                reset();
+                return std::unexpected(config::PluginSpec::mixed_options_error);
+            }
+            assign_scalar(spec.options);
+            return {};
+        }
+
+        auto assign(config::PluginSpec const& spec, auto const* server) -> std::expected<void, std::string> {
+            if (auto result = assign(spec); !result) return result;
+            if (server) {
+                state_.server_host = options_detail::text(server->host);
+                state_.server_port = server->port;
+            }
             return {};
         }
 

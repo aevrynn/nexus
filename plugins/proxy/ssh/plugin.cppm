@@ -25,7 +25,7 @@ namespace ssh {
             -> std::expected<void, std::string_view> {
             auto& auth = config.auth;
             std::optional<std::string_view> pem, passphrase;
-            bool keepalive = false, sessions = false;
+            bool keepalive = false, sessions = false, cipher = false;
             for (auto const& node : std::span(options.nodes, options.count)) {
                 auto name = text(node.name);
                 auto invalid = std::unexpected(name);
@@ -62,8 +62,11 @@ namespace ssh {
                         std::ranges::any_of(value, [](unsigned char c) { return c < 33 || c > 126; })) return invalid;
                     auth.user = value;
                 } else if (name == "cipher") {
-                    if (!auth.preferred_cipher.empty() || !parse_cipher_kind(value)) return invalid;
-                    auth.preferred_cipher = value;
+                    if (std::exchange(cipher, true) || !parse_cipher_kind(value)) return invalid;
+                    auto offset = config.ciphers.find(value);
+                    if (offset == config.ciphers.npos) return invalid;
+                    // Retain a slice of the static offer, never option storage.
+                    config.ciphers = config.ciphers.substr(offset, value.size());
                 } else if (name == "client-version") {
                     if (!auth.client_version.empty() || !value.starts_with("SSH-2.0-") || value.size() > 128 ||
                         std::ranges::any_of(value, [](unsigned char c) { return c < 32 || c > 126; })) return invalid;
@@ -104,7 +107,7 @@ namespace ssh {
         auto prepare(nx_host_v1 const* host, std::uint32_t role, nx_options_v1 const* options,
                      nx_multiplex_policy* policy) noexcept -> void* try {
             auto* keys = nx_host_keys(host);
-            if (role != NX_OUTBOUND || !nx_key_services_has_chacha20(keys) || !nx_key_signing(keys) ||
+            if (role != NX_OUTBOUND || !nx_key_signing(keys) ||
                 !host->monotonic_ms || !nx_options_valid(options) || !policy) return nullptr;
             auto config = std::make_unique<Configuration>(*host);
             *policy = {.max_streams = max_channels, .idle_timeout_ms = 120000, .check_interval_ms = 30000,
@@ -178,7 +181,7 @@ NX_PLUGIN_ENTRY(ssh) {
     static constexpr nx_extension extension{NX_MULTIPLEX_EXTENSION, &ssh::multiplex};
     static constexpr nx_protocol_v4 protocol{
         .version = NX_PROTOCOL_ABI, .size = sizeof(nx_protocol_v4),
-        .capabilities = NX_OUTBOUND | NX_KDL_OPTIONS,
+        .capabilities = NX_OUTBOUND,
         .release = [](void* profile) noexcept { delete static_cast<ssh::Configuration*>(profile); },
         .extensions = &extension, .extension_count = 1, .name = "ssh"
     };

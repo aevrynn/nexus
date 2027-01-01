@@ -342,11 +342,11 @@ routing {{ final "auto"; }}
         auto cfg_file = tmp.path / "state_clear.kdl"; write_file(cfg_file, make_cfg(p1));
         std::string a0 = "state", a1 = "clear-cache", a2 = "--config", a3 = cfg_file.string(), a4 = "--rulesets";
         char* argv_state[] = {a0.data(), a1.data(), a2.data(), a3.data(), a4.data()};
-        check(nexus_state(5, argv_state) == 0 && count_nxmm_files(nxmm_dir, bytes) == 0, "R6 P2-4 nxc state clear-cache clears cache/nxmm");
+        check(nexus_state(5, argv_state) == 0 && count_nxmm_files(nxmm_dir, bytes) == 0, "R6 P2-4 nxd state clear-cache clears cache/nxmm");
         load_srs(p2); check(count_nxmm_files(nxmm_dir, bytes) == 1, "R6 P2-4 repopulated cache/nxmm for fetch clear");
         std::string f0 = "fetch", f1 = "--clear-cache", f2 = cache_dir.string();
         char* argv_fetch[] = {f0.data(), f1.data(), f2.data()};
-        check(nexus_rule_fetch(3, argv_fetch) == 0 && count_nxmm_files(nxmm_dir, bytes) == 0, "R6 P2-4 nxc rule fetch --clear-cache clears cache/nxmm");
+        check(nexus_rule_fetch(3, argv_fetch) == 0 && count_nxmm_files(nxmm_dir, bytes) == 0, "R6 P2-4 nxd rule fetch --clear-cache clears cache/nxmm");
     }
 
     auto test_r3_b1_l1_external_fallback_delay(TempDir const& tmp) -> void {

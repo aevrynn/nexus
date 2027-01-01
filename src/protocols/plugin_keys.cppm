@@ -10,6 +10,9 @@ import relay.plugin_aead;
 #ifdef MCPP_FEATURE_PLUGIN_SIGNING
 import relay.plugin_signing;
 #endif
+#ifdef MCPP_FEATURE_PLUGIN_CHACHA20_PACKETS
+import relay.plugin_chacha20;
+#endif
 import crypto.mlkem;
 import platform.ip_address;
 import platform.linux_random;
@@ -275,18 +278,6 @@ namespace relay::plugin::key_detail {
         return 0;
     }
 
-    auto chacha20(Byte const* key, Byte const* nonce, std::uint32_t counter,
-                  nx_key_view data, Byte* output) noexcept -> int {
-        if (!key || !nonce || !valid(data) || !valid(output, data.size)) return -1;
-        if (!data.size) return 0;
-        if ((data.size - 1) / 64 > UINT32_MAX - counter ||
-            (output != data.data && !disjoint(output, data.size, data)) ||
-            !disjoint(output, data.size, {key, 32}) || !disjoint(output, data.size, {nonce, 12}))
-            return -1;
-        boringssl::CRYPTO_chacha_20(output, data.data, data.size, key, nonce, counter);
-        return 0;
-    }
-
     auto x25519_public(Byte const* private_key, Byte* public_key) noexcept -> int {
         if (!private_key || !public_key) return -1;
         boringssl::X25519_public_from_private(public_key, private_key);
@@ -418,9 +409,11 @@ namespace relay::plugin::key_detail {
             .tls10_prf = tls10_prf,
             .seal_detached = detached<true>,
             .open_detached = detached<false>,
-            .chacha20 = chacha20,
 #ifdef MCPP_FEATURE_PLUGIN_SIGNING
             .signing = &signing_services,
+#endif
+#ifdef MCPP_FEATURE_PLUGIN_CHACHA20_PACKETS
+            .openssh_chacha20_poly1305 = &chacha20_packets,
 #endif
         };
     };

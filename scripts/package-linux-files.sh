@@ -119,7 +119,7 @@ linux_module_files() {
     local -A seen=()
     result=()
     case "$program" in
-        nxd|nxc) ;;
+        nxd) ;;
         *) echo "error: unknown Linux runtime $program" >&2; return 1 ;;
     esac
     while read -r name targets; do
@@ -201,7 +201,7 @@ compare_linux_modules() {
 collect_linux_packages() {
     local source_dir="$1" suffix="$2" destination="$3"
     shift 3
-    local name program runtime file paths path other
+    local name program file paths path other
     local -a files=() required=() modules
     local -A owners=()
     for name in "$@"; do
@@ -220,14 +220,10 @@ collect_linux_packages() {
         esac
         case "$name" in
             nexus) program=nxd ;;
-            nexus-tools) program=nxc ;;
             nexus-desktop) program=nxui ;;
             *) echo "FAIL: unexpected package $name" >&2; return 1 ;;
         esac
-        # All three packages own their own copy so releases can be upgraded independently.
-        runtime=$program
-        if [[ "$name" == nexus-desktop ]]; then runtime=nxd; fi
-        linux_module_files "$runtime" modules "/usr/lib/$name/" || return 1
+        linux_module_files nxd modules "/usr/lib/$name/" || return 1
         required=("/usr/bin/$program" "${modules[@]}")
         if [[ "$name" == nexus-desktop ]]; then
             required+=(/usr/lib/nexus-desktop/nxd
@@ -246,9 +242,8 @@ collect_linux_packages() {
             done
             required+=(/usr/lib/sysusers.d/nexus.conf
                 /usr/lib/systemd/system/nxd.service /usr/lib/systemd/system/nxd@.service
+                /usr/lib/systemd/system/nxd-acme.service
                 /usr/share/polkit-1/rules.d/50-nexus.rules)
-        elif [[ "$name" == nexus-tools ]]; then
-            required+=(/usr/lib/systemd/system/nxc-acme.service)
         fi
         for path in "${required[@]}"; do
             grep -qxF "$path" <<< "$paths" || { echo "FAIL: $file missing $path" >&2; return 1; }

@@ -107,7 +107,7 @@ namespace {
             auto uuid_file = [](config::Config const& cfg) -> std::string {
                 if (cfg.tcp_proxy_outbounds.size() != 1) return {};
                 auto const& proxy = cfg.tcp_proxy_outbounds.front().config;
-                if (!proxy.plugin || proxy.plugin->library != "builtin:vless") return {};
+                if (!proxy.plugin || proxy.plugin->library != "module:vless") return {};
                 endpoint_options::Profile options(*proxy.plugin);
                 return std::string(options.child("authentication").text("uuid-file"));
             };

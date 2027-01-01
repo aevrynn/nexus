@@ -58,13 +58,12 @@ namespace relay {
         auto synchronize(plugin::Profile const& profile, ListenerUserDirectory const* users) -> bool {
             if (!width) return true;
             if (!users) return !revision.load(std::memory_order_acquire);
-            if (revision.load(std::memory_order_acquire) == users->revision()) return true;
+            if (revision.load(std::memory_order_acquire) == users->credential_revision()) return true;
             std::lock_guard lock(publishing);
-            auto next = users->revision();
-            if (revision.load(std::memory_order_relaxed) == next) return true;
-            auto snapshot = users->snapshot();
-            if (!plugin::publish_users(profile, *snapshot, width)) return false;
-            revision.store(next, std::memory_order_release);
+            if (revision.load(std::memory_order_relaxed) == users->credential_revision()) return true;
+            auto snapshot = users->credentials(width);
+            if (!plugin::publish_users(profile, snapshot->users)) return false;
+            revision.store(snapshot->revision, std::memory_order_release);
             return true;
         }
 #endif

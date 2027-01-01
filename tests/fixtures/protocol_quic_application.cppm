@@ -132,7 +132,7 @@ namespace fixture {
         {NX_QUIC_TUNNEL_EXTENSION, &tunnel}
     };
     constexpr auto descriptor(char const* name, nx_extension const* entries) -> nx_protocol_v4 {
-        auto api = nexus::plugin::descriptor(name, NX_INBOUND | NX_OUTBOUND | NX_DATAGRAMS | NX_KDL_OPTIONS);
+        auto api = nexus::plugin::descriptor(name, NX_INBOUND | NX_OUTBOUND | NX_DATAGRAMS);
         api.release = [](void* p) { delete static_cast<unsigned*>(p); };
         api.extensions = entries;
         api.extension_count = std::size(tables);

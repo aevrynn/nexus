@@ -1,5 +1,5 @@
 module;
-#include <nexus/protocol_plugin.h>
+#include <nexus/protocol_endpoint.h>
 export module fixture.mesh_runtime;
 import std;
 import fixture.worker;
@@ -11,7 +11,13 @@ namespace fixture {
         nx_host_v1 const& host;
         Mesh* parent = nullptr;
         unsigned children = 0;
-        std::optional<std::uint32_t> worker;
+        struct PortWorker {
+            nx_ip_host_v1 const& host;
+            Id generation;
+            bool published = false;
+            bool stopped = false;
+        };
+        std::optional<PortWorker> worker;
         Id connection = 0;
         bool stopped = false;
         explicit Mesh(nx_host_v1 const& api) noexcept : Worker(api), host(api) {}
@@ -46,7 +52,8 @@ namespace fixture {
             auto& m = *static_cast<Mesh*>(cfg);
             check(!m.stopped && !m.parent);
             if (Text{id, length} != "west") return nullptr;
-            auto* exit = new Mesh(m.host);
+            auto* exit = new(std::nothrow) Mesh(m.host);
+            if (!exit) return nullptr;
             exit->parent = &m;
             ++m.children;
             return exit;
@@ -61,37 +68,60 @@ namespace fixture {
         }
     };
 
-    constexpr nx_endpoint_v2 endpoint{
-        .version = NX_ENDPOINT_ABI, .size = sizeof(nx_endpoint_v2),
+    constexpr nx_endpoint_control_v1 endpoint{
+        .version = NX_ENDPOINT_CONTROL_ABI, .size = sizeof(nx_endpoint_control_v1),
         .network = [](void*, nx_endpoint_network* out) {
             *out = {.revision = 1, .has_ipv4 = 1, .ipv4 = {10, 99, 2, 1}};
             return 1;
         },
-        .failed = [](void* cfg) { return cfg ? 0 : 1; },
-        .bind_worker = [](void* cfg, std::uint32_t id, Port mtu, nx_endpoint_wake wake, void* user) {
+        .stop = Mesh::detach, .derive_exit = Mesh::derive,
+    };
+    constexpr nx_ip_port_v1 packets{
+        .version = NX_IP_PORT_ABI, .size = sizeof(nx_ip_port_v1),
+        .create = [](void* cfg, nx_ip_host_v1 const* host, Id generation) noexcept -> void* {
             auto& m = *static_cast<Mesh*>(cfg);
-            check(!m.worker && mtu == 1420 && wake && user);
-            m.worker = id;
-            return 0;
+            check(!m.stopped && !m.worker && generation && host && host->version == NX_IP_HOST_ABI &&
+                  host->size >= sizeof(*host) && host->mtu == 1420 && host->wake && host->context &&
+                  host->publish && host->emit_ip && !host->io);
+            m.worker.emplace(*host, generation);
+            return cfg;
         },
-        .unbind_worker = [](void* cfg, std::uint32_t id) {
+        .stop = [](void* cfg) noexcept {
             auto& m = *static_cast<Mesh*>(cfg);
-            check(m.worker == id);
+            check(m.worker && !std::exchange(m.worker->stopped, true));
+        },
+        .destroy = [](void* cfg) noexcept {
+            auto& m = *static_cast<Mesh*>(cfg);
+            check(m.worker && m.worker->stopped);
             m.worker.reset();
         },
-        .send = [](void*, std::uint32_t, Id, Byte const*, std::size_t) { return 0; },
-        .receive_batch = [](void*, std::uint32_t, Id, Byte*, Port, Port*, std::size_t) { return 0; },
-        .stop = Mesh::detach, .derive_exit = Mesh::derive,
+        .send_ip = [](void*, Id, nx_ip_packet const*, std::size_t, Id) noexcept { return 0; },
+        .poll = [](void* cfg, Id, Id, Id* next) noexcept {
+            auto& w = *static_cast<Mesh*>(cfg)->worker;
+            check(!w.stopped);
+            *next = UINT64_MAX;
+            if (!std::exchange(w.published, true)) {
+                constexpr nx_ip_prefix address{{4, {10, 99, 2, 1}}, 32};
+                nx_ip_network net{.revision = 1, .mtu = w.host.mtu, .addresses = &address, .address_count = 1};
+                check(!w.host.publish(w.host.context, w.generation, &net));
+            }
+            return 0;
+        },
     };
 }
 
 NX_PLUGIN_ENTRY(mesh_runtime) {
     using Runtime = fixture::Runtime<fixture::Mesh>;
+    static constexpr nx_extension extensions[]{
+        Runtime::factory_entry,
+        {NX_ENDPOINT_CONTROL_EXTENSION, &fixture::endpoint},
+        {NX_IP_EXTENSION, &fixture::packets},
+    };
     static constexpr nx_protocol_v4 descriptor{
         .version = NX_PROTOCOL_ABI, .size = sizeof(nx_protocol_v4),
         .capabilities = NX_ENDPOINT | NX_HOST_STREAM | NX_HOST_QUIC | NX_HOST_QUIC_SERVER,
-        .configure = Runtime::configure, .release = Runtime::release,
-        .endpoint = &fixture::endpoint, .lifecycle = &Runtime::life, .name = "test-mesh",
+        .release = Runtime::release, .lifecycle = &Runtime::life,
+        .extensions = extensions, .extension_count = std::size(extensions), .name = "test-mesh",
     };
     return &descriptor;
 }

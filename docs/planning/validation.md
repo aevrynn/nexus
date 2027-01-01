@@ -18,18 +18,18 @@
 
 ### 用发行内核复现专项测试
 
-分别核对 Linux glibc 构建的 `./nxd --help`、`./nxc --help`。桌面与服务使用相同的内核和协议模块，分别验证私有目录与服务目录中的文件。Linux 的 18 个 `nxd-*.so` 需放在[加载器可找到的目录](../../packaging/README.md#随包协议模块)。
+核对 Linux glibc 构建的 `./nxd --help` 和管理子命令。桌面与服务使用相同的内核和协议模块，分别验证私有目录与服务目录中的文件。Linux 的 18 个 `nxd-*.so` 需放在[加载器可找到的目录](../../packaging/README.md#随包协议模块)。
 
 ```sh
 python3 scripts/generate-protocol-manifest.py --check
 python3 tests/ci_changes_test.py
-python3 tests/runtime_entry.py ./nxd --tools ./nxc
+python3 tests/runtime_entry.py ./nxd --management
 python3 tests/plugin_sdk.py --require-modules --wireguard ./nxd
 ```
 
 清单校验覆盖插件源文件、静态入口、平台打包、配置和运行时类型，以及离线表单。独立 SDK 检查在临时目录解包并构建随包插件。用 `NEXUS_IO_BACKEND=epoll` 和 `NEXUS_IO_BACKEND=io_uring` 分别执行 `python3 tests/protocol_plugin_e2e.py ./nxd`，检查每个选中协议的实际映射、直连、短表拒绝、依赖加载与回滚。
 
-下表的 7 个脚本使用同一份 Linux 全协议内核和本机回环。使用分开的发行程序时，先执行 `export NEXUS_TOOLS_BIN="$PWD/nxc"`，让工作区和控制命令调用配套管理工具。开发版组合入口可省略该变量。用 OpenSSL 生成临时测试证书。ECH 用例需要支持服务端 ECH 的 Go 工具链，HTTP 测试需要 `/usr/bin/curl` 支持 `--proxy-http2`。
+下表的 7 个脚本使用同一份 Linux 全协议内核和本机回环。用 OpenSSL 生成临时测试证书。ECH 用例需要支持服务端 ECH 的 Go 工具链，HTTP 测试需要 `/usr/bin/curl` 支持 `--proxy-http2`。
 
 | 场景 | 命令 |
 | --- | --- |
@@ -53,21 +53,21 @@ python3 tests/wireguard_multi_peer_e2e.py ./nxd
 
 ## 2. DNS 与持久状态验证
 
-执行 `python3 tests/rules_format.py ./nxc`，核对 BEVE 容器版本、数组长度、嵌套规则、KDL 双向转换和损坏文件拒绝行为。组合构建使用 `./nxd`。
+执行 `python3 tests/rules_format.py ./nxd`，核对 BEVE 容器版本、数组长度、嵌套规则、KDL 双向转换和损坏文件拒绝行为。
 
 - **可控测试优先**：使用可编程假上游、虚拟时钟与可注入故障的存储适配器验证 TTL、负缓存、并发请求合并（singleflight）与双栈并发 `A`/`AAAA`、RFC 6891 EDNS0 响应兼容、FakeIP 无 IPv6 池时的合成 `AAAA` `NOERROR/NODATA`、带作用域链路本地 IPv6 hosts 跳过、乐观刷新、视图隔离与清空屏障；再在隔离 netns / 临时目录验证真实 `local` / DoT / DoH / DoQ / DoH3 / `resolved` / `dhcp` / `mdns`。
 - **原子落盘与崩溃恢复**：FakeIP WAL、DNS 缓存快照、规则集缓存与策略组状态均验证断电/写失败回滚、旧版兼容迁移与损坏文件降级恢复，确保故障时不破坏上次已提交状态。
 
 ## 3. Linux 系统集成验证
 
-互通对端的获取方式见本节下方。运行 `NEXUS_BIN="$PWD/nxd" NEXUS_TOOLS_BIN="$PWD/nxc" python3 tests/interop_singbox_xray.py` 时，Snell 用同一份出站 JSON 分别启动 sing-box 和通过 `nxc convert-config` 导入的 Nexus 客户端，交换两端角色。v4 到 v5 覆盖无混淆、HTTP、TLS，v6 覆盖三种模式，每组依次执行 TCP、UDP 和第二次 TCP。每轮保留完整提交和对端摘要，见[上游记录](upstream-parity-watch.md)。
+互通对端的获取方式见本节下方。运行 `NEXUS_BIN="$PWD/nxd" NEXUS_TOOLS_BIN="$PWD/nxd" python3 tests/interop_singbox_xray.py` 时，Snell 用同一份出站 JSON 分别启动 sing-box 和通过 `nxd convert-config` 导入的 Nexus 客户端，交换两端角色。v4 到 v5 覆盖无混淆、HTTP、TLS，v6 覆盖三种模式，每组依次执行 TCP、UDP 和第二次 TCP。每轮保留完整提交和对端摘要，见[上游记录](upstream-parity-watch.md)。
 
 以下命令需要 Linux 网络命名空间。TUN 用例还需要 `/dev/net/tun`，WireGuard 用例需要 `iproute2`、`wireguard-tools` 和内核支持。CI 使用 `epoll`，本地可通过 `NEXUS_IO_BACKEND` 切换后端。
 
 | 命令 | 检查内容 |
 | --- | --- |
 | `python3 tests/tun_hot_reload_e2e.py ./nxd` | IPv4 TUN 热重载、绑定回环或隧道地址时的 DNS 切换和严格路由 |
-| `NEXUS_TOOLS_BIN="$PWD/nxc" python3 tests/tun_inbound_e2e.py ./nxd` | 双栈 TUN 入站、严格路由、崩溃恢复和转发。需将 `sing-box` 放入 `PATH`。使用 `sudo env` 时显式传入工具路径 |
+| `NEXUS_TOOLS_BIN="$PWD/nxd" python3 tests/tun_inbound_e2e.py ./nxd` | 双栈 TUN 入站、严格路由、崩溃恢复和转发。需将 `sing-box` 放入 `PATH`。使用 `sudo env` 时显式传入工具路径 |
 | `python3 tests/wireguard_multi_peer_e2e.py ./nxd` | 与 Linux WireGuard 多个对端双向互通，覆盖双栈、IPv4 和 IPv6 单栈、512 KiB 连续写入及空闲后恢复 |
 | `python3 tests/soak_handover_stability_e2e.py ./nxd --isolated --duration 60` | 同时运行 DNS、UDP、TCP 和控制流，检查切网、重载和资源回收 |
 
@@ -143,7 +143,7 @@ NEXUS_IO_BACKEND=epoll taskset -c 4,5,7 python3 tests/bench_wireguard.py ./new/n
 
 | 场景 | 预期行为 |
 | --- | --- |
-| Linux 服务与工具 | 仅安装 `nexus` 包即可用 `nxd` 校验和运行原生配置，检查 `nxd.service` 的启动和重载。管理清单须先由 `nxc provider sync` 或 `watch` 展开。检查 `--reload` 的成功确认、明确拒绝后的文件恢复和应答丢失时的结果提示。 |
+| Linux 服务与工具 | 仅安装 `nexus` 包即可用 `nxd` 校验和运行原生配置，检查 `nxd.service` 的启动和重载。管理清单须先由 `nxd provider sync` 或 `watch` 展开。检查 `--reload` 的成功确认、明确拒绝后的文件恢复和应答丢失时的结果提示。 |
 | 连接管理与重载 | 按 ID 批量断开时区分空集合、重复、过期和部分失败。重载超时后跟踪原操作，忙碌或失败时保留可恢复的状态。 |
 | 选路与流量 | 修改规则后检查既有 TCP 连接和后续 UDP 选路。用重名出站验证切换按标签生效，流量按实际出站累计。 |
 | 网络变化与测速 | 检查超时、取消、切网、断线重连和迟到结果。旧结果不能覆盖新一轮测速。检查 DNS 和策略组刷新、WireGuard 重新握手、Tailscale 直连恢复与 DERP 回退。 |

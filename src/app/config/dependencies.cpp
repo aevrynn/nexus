@@ -308,7 +308,7 @@ namespace config {
                 continue;
             }
             if (ep.is_exit_view()) {
-                auto parent = physical(ep.kind == EndpointKind::plugin
+                auto parent = physical(ep.kind() == EndpointKind::plugin
                     ? std::get<PluginEndpoint>(ep.config).exit_parent : std::get<MeshEndpoint>(ep.config).exit_parent);
                 if (!parent || *parent < 2 || *parent >= next) return kdl::error("invalid exit parent");
                 dependencies.push_back({next, *parent});
@@ -346,12 +346,9 @@ namespace config {
         if (config.dns) {
             for (std::size_t i = 0; i < config.dns->servers.size(); ++i) {
                 auto const& srv = config.dns->servers[i];
-                if (srv.kind != DnsServerKind::tailscale && !uses_ip_lease(srv.kind)) continue;
-                auto expected = srv.kind == DnsServerKind::tailscale ? EndpointKind::mesh :
-                                srv.kind == DnsServerKind::openvpn ? EndpointKind::openvpn_client :
-                                srv.kind == DnsServerKind::openconnect ? EndpointKind::openconnect : EndpointKind::plugin;
+                if (srv.kind != DnsServerKind::mesh && !uses_ip_lease(srv.kind)) continue;
                 auto ep = std::ranges::find(config.endpoints, srv.endpoint_tag, &NamedEndpoint::name);
-                if (ep == config.endpoints.end() || ep->kind != expected || ep->is_exit_view())
+                if (ep == config.endpoints.end() || !ep->supplies_dns(srv.kind))
                     return kdl::error({"DNS server '", srv.name, "' references missing or mismatched endpoint '", srv.endpoint_tag, "'"});
                 if (auto plugin = std::get_if<PluginEndpoint>(&ep->config)) plugin->dns_lease = true;
                 // A lookup may start its own endpoint. Its bootstrap path

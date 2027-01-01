@@ -4,6 +4,7 @@ module;
 #include "../../include/nexus/protocol_admission.h"
 #include "../../include/nexus/protocol_control.h"
 #include "../../include/nexus/protocol_control_http.h"
+#include "../../include/nexus/protocol_endpoint.h"
 #include "../../include/nexus/protocol_http_channel.h"
 #include "../../include/nexus/protocol_ip_listener.h"
 #include "../../include/nexus/protocol_listener.h"
@@ -36,28 +37,17 @@ namespace relay::contract {
     }
 
     auto endpoint(Api api, bool application) noexcept -> bool {
-        if (auto* port = nx_protocol_ip(api)) {
-            if (api->endpoint || application || !api->release || !nx_ip_port_valid(port)) return false;
-            if (auto* listener = nx_protocol_ip_listener(api); listener && !nx_ip_listener_valid(listener)) return false;
-            if (auto* mesh = nx_protocol_mesh(api); mesh && !nx_mesh_valid(mesh)) return false;
-            return true;
-        }
-        if (application) return !api->endpoint;
-        auto* ep = api->endpoint;
-        if (!api->configure || !api->release || !ep || ep->version != NX_ENDPOINT_ABI ||
-            ep->size < offsetof(nx_endpoint_v2, receive_batch) + sizeof(ep->receive_batch) ||
-            !ep->network || !ep->failed || !ep->bind_worker || !ep->unbind_worker || !ep->send || !ep->receive_batch)
-            return false;
-        if (ep->size >= offsetof(nx_endpoint_v2, actions) + sizeof(ep->actions)) {
-            constexpr auto targeted = NX_ENDPOINT_SELECT_EXIT | NX_ENDPOINT_PING;
-            if ((ep->actions & ~targeted) &&
-                (ep->size < offsetof(nx_endpoint_v2, command) + sizeof(ep->command) || !ep->command)) return false;
-            if ((ep->actions & targeted) &&
-                (ep->size < offsetof(nx_endpoint_v2, target_command) + sizeof(ep->target_command) || !ep->target_command))
-                return false;
-        }
-        auto* packets = api->datagram;
-        return !packets || (packets->version == NX_DATAGRAM_ABI && packets->size >= sizeof(*packets) && packets->send_batch);
+        auto* port = nx_protocol_ip(api);
+        auto* control = nx_protocol_endpoint_control(api);
+        if (application) return !port && !control;
+        if (!api->release) return false;
+        auto* listener = nx_protocol_ip_listener(api);
+        auto* mesh = nx_protocol_mesh(api);
+        if (control)
+            return !listener && !mesh && nx_endpoint_control_valid(control) && nx_protocol_configure(api) &&
+                   nx_ip_worker_valid(port) && !port->prepare && !port->udp;
+        return nx_ip_port_valid(port) && (!listener || nx_ip_listener_valid(listener)) &&
+               (!mesh || nx_mesh_valid(mesh));
     }
 
     auto service(Api api) noexcept -> bool {
@@ -69,7 +59,7 @@ namespace relay::contract {
             s->size < offsetof(nx_service_v1, stop) + sizeof(s->stop) || !s->start || !s->stop) return false;
         auto* listener = nx_service_listener(s);
         if (auto* control = nx_protocol_control(api)) return !listener && nx_control_valid(control);
-        return listener ? nx_service_listener_valid(listener) : api->configure != nullptr;
+        return listener ? nx_service_listener_valid(listener) : nx_protocol_configure(api) != nullptr;
     }
 
     auto stream(Api api, std::uint32_t role) noexcept -> bool {
@@ -92,7 +82,7 @@ namespace relay::contract {
         if (exchange) return nx_exchange_valid(exchange, role) && api->open && api->close && api->decode &&
             nx_stream_valid(api->stream) && !api->handshake && !api->transport && !api->records && !api->encode &&
             !(api->capabilities & (NX_DATAGRAMS | NX_DECODE_IN_PLACE));
-        if (keyed ? !nx_keyed_valid(keyed) : !api->configure) return false;
+        if (keyed ? !nx_keyed_valid(keyed) : !nx_protocol_configure(api)) return false;
         if (auto* t = api->transport) {
             if (!nx_transport_valid(t, role)) return false;
             if (role == NX_INBOUND && t->accept_local)
@@ -119,6 +109,7 @@ namespace relay::contract {
     auto incompatible_table(Api api) noexcept -> Error {
         struct Known { char const* name; std::uint32_t version; };
         static constexpr Known known[] = {
+            {NX_CONFIGURE_EXTENSION, NX_CONFIGURE_ABI},
             {NX_SETUP_EXTENSION, NX_SETUP_ABI}, {NX_ADMISSION_EXTENSION, NX_ADMISSION_ABI},
             {NX_KEYED_EXTENSION, NX_KEYED_ABI}, {NX_LISTENER_EXTENSION, NX_LISTENER_ABI},
             {NX_STREAM_POOL_EXTENSION, NX_STREAM_POOL_ABI}, {NX_MULTIPLEX_EXTENSION, NX_MULTIPLEX_ABI},
@@ -130,7 +121,7 @@ namespace relay::contract {
             {NX_QUIC_APPLICATION_EXTENSION, NX_QUIC_APPLICATION_ABI}, {NX_QUIC_PROFILE_EXTENSION, NX_QUIC_PROFILE_ABI},
             {NX_QUIC_TUNNEL_EXTENSION, NX_QUIC_TUNNEL_ABI}, {NX_QUIC_IP_EXTENSION, NX_QUIC_IP_ABI},
             {NX_IP_EXTENSION, NX_IP_PORT_ABI}, {NX_IP_LISTENER_EXTENSION, NX_IP_LISTENER_ABI},
-            {NX_MESH_EXTENSION, NX_MESH_PORT_ABI}
+            {NX_ENDPOINT_CONTROL_EXTENSION, NX_ENDPOINT_CONTROL_ABI}, {NX_MESH_EXTENSION, NX_MESH_PORT_ABI}
         };
         for (auto const& ext : std::span(api->extensions, api->extension_count)) {
             for (auto const& item : known) {
@@ -143,8 +134,15 @@ namespace relay::contract {
     }
 
     export auto invalid(nx_protocol_v4 const* api) noexcept -> std::string_view {
+        if (api && api->version == NX_PROTOCOL_ABI && api->size >= sizeof(*api) && api->reserved_configure)
+            return "obsolete text configuration callback, use nexus.configure";
+        if (api && api->version == NX_PROTOCOL_ABI && api->size >= sizeof(*api) &&
+            (api->reserved_endpoint || api->reserved_datagram))
+            return "obsolete endpoint packet tables, use nexus.ip";
         if (!nx_protocol_valid(api)) return "invalid protocol plugin ABI";
         if (auto name = incompatible_table(api); !name.empty()) return name;
+        if (auto* factory = nx_protocol_configure(api); factory && !nx_configure_valid(factory))
+            return "invalid configuration factory ABI";
         auto capacity = api->handshake_capacity ? api->handshake_capacity : 65536u;
         if (capacity > 65536 || api->result_capacity > 65536 ||
             (api->handshake_limit && (api->handshake_limit < capacity || api->handshake_limit > 131072)))
@@ -159,7 +157,8 @@ namespace relay::contract {
             nx_protocol_exchange(api) || nx_protocol_multiplex(api) || nx_protocol_setup(api) ||
             nx_protocol_admission(api) || api->transport || api->handshake))
             return "invalid QUIC application ABI";
-        if ((api->capabilities & NX_ENDPOINT) && !endpoint(api, application)) return "invalid endpoint plugin ABI";
+        if ((api->capabilities & NX_ENDPOINT) ? !endpoint(api, application) : nx_protocol_endpoint_control(api) != nullptr)
+            return "invalid endpoint plugin ABI";
         if ((api->capabilities & NX_SERVICE) ? !service(api) : nx_protocol_control_http(api) != nullptr)
             return "invalid service plugin ABI";
         if (!application) {

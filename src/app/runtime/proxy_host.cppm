@@ -127,7 +127,7 @@ export namespace cli::run_detail {
         std::shared_ptr<relay::GroupRuntimeHooks> const& group_hooks, std::uint64_t config_generation = 0)
         -> std::expected<std::shared_ptr<relay::Server>, std::string> {
         bool needed = std::ranges::any_of(cfg.endpoints, [](auto const& ep) {
-            return ep.kind == config::EndpointKind::masque_server || ep.is_system();
+            return ep.kind() == config::EndpointKind::http3_server || ep.is_system();
         });
         if (!needed) return std::shared_ptr<relay::Server>{};
         auto created = relay::Server::create_routing_only();
@@ -146,14 +146,14 @@ export namespace cli::run_detail {
         std::shared_ptr<void> const& acme_credential, cli::CertReloaderHub* cert_reloaders, logging::Runtime const* logs)
         -> std::expected<void, std::string> {
         for (auto const& ep : cfg.endpoints) {
-            if (ep.kind == config::EndpointKind::masque_server) {
+            if (ep.kind() == config::EndpointKind::http3_server) {
                 auto const& srv = std::get<config::Http3ServerEndpoint>(ep.config);
                 if (auto ok = masque.configure_endpoint(ep.name, srv, acme_credential, cert_reloaders, logs); !ok)
                     return std::unexpected("MASQUE server endpoint configuration: " + ok.error());
-            } else if (ep.kind == config::EndpointKind::masque_client && ep.is_system()) {
+            } else if (ep.kind() == config::EndpointKind::http3_client && ep.is_system()) {
                 if (auto ok = tun.configure_endpoint(ep, cfg); !ok)
                     return std::unexpected("MASQUE TUN endpoint configuration: " + ok.error());
-            } else if (ep.kind == config::EndpointKind::ip_listener) {
+            } else if (ep.kind() == config::EndpointKind::ip_listener) {
                 auto const& srv = std::get<config::IpListenerEndpoint>(ep.config);
                 if (auto ok = ip_listeners.configure_endpoint(ep.name, srv, logs); !ok)
                     return std::unexpected("IP listener configuration: " + ok.error());

@@ -185,7 +185,7 @@ namespace fixture {
     constexpr nx_extension invalid[]{{NX_IP_EXTENSION, &ip}, {NX_MESH_EXTENSION, &short_mesh}};
 
     constexpr auto descriptor(char const* name, nx_extension const* entries) -> nx_protocol_v4 {
-        auto api = nexus::plugin::descriptor(name, NX_ENDPOINT | NX_KDL_OPTIONS);
+        auto api = nexus::plugin::descriptor(name, NX_ENDPOINT);
         api.release = [](void* p) { delete static_cast<Endpoint*>(p); };
         api.extensions = entries;
         api.extension_count = std::size(tables);

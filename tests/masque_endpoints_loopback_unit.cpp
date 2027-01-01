@@ -177,7 +177,7 @@ address "10.99.0.1/24"
 advertise-routes "10.99.0.0/24"
 )", env.bearer_file);
         bad_srv.application = {
-            .library = "builtin:masque", .protocol = "masque-server",
+            .library = "module:masque", .protocol = "masque-server",
             .structured_options = config::PluginSpec::parse_options(server_options).value()
         };
         auto ver_rej = rt.configure_endpoint("ms-bad-ver", bad_srv);
@@ -200,13 +200,13 @@ advertise-routes "10.99.0.0/24"
             auto mc_blk = std::get<config::Http3ClientEndpoint>(system_cfg->endpoints.front().config);
             require(mc_blk.l3.system, "system endpoint projection");
             mc_blk.detour = "block"; mc_blk.detour_index = 1;
-            config::NamedEndpoint ep_blk{"mc-det-blk", config::EndpointKind::masque_client, mc_blk};
+            config::NamedEndpoint ep_blk{"mc-det-blk", mc_blk};
             auto r_blk = tun_rt.configure_endpoint(ep_blk, det_cfg);
             require(!r_blk.has_value(), "B-H5 reject system masque-client detour=block");
 
             config::Http3ClientEndpoint mc_bad = mc_blk;
             mc_bad.detour = "missing"; mc_bad.detour_index = 99;
-            config::NamedEndpoint ep_bad{"mc-det-bad", config::EndpointKind::masque_client, mc_bad};
+            config::NamedEndpoint ep_bad{"mc-det-bad", mc_bad};
             auto r_bad = tun_rt.configure_endpoint(ep_bad, det_cfg);
             require(!r_bad.has_value(), "B-H5 reject system masque-client unresolved detour_index");
 
@@ -217,7 +217,7 @@ advertise-routes "10.99.0.0/24"
             det_cfg.tcp_proxy_outbounds.push_back(hop);
             config::Http3ClientEndpoint mc_ok = mc_blk;
             mc_ok.detour = "lower-hop"; mc_ok.detour_index = 2;
-            config::NamedEndpoint ep_ok{"mc-det-ok", config::EndpointKind::masque_client, mc_ok};
+            config::NamedEndpoint ep_ok{"mc-det-ok", mc_ok};
             auto r_ok = tun_rt.configure_endpoint(ep_ok, det_cfg);
             require(r_ok.has_value(), r_ok ? "" : "B-H5 accept valid detour lower-hop: " + r_ok.error());
 #endif

@@ -393,7 +393,7 @@ routing {{
         relay::plugin::ListenerResources resources;
         auto bind = [&](std::filesystem::path const& path, unsigned window) {
             auto block = std::format("psk-file {:?}; replay-window-seconds {}", path.generic_string(), window);
-            config::PluginSpec spec{.library = "builtin:snell",
+            config::PluginSpec spec{.library = "module:snell",
                 .structured_options = config::PluginSpec::parse_options(block).value()};
             return relay::plugin::load(spec, true, false, false, nullptr, &resources);
         };

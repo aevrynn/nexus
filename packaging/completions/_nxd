@@ -3,10 +3,8 @@
 _nxd() {
     local -a top_cmds
     top_cmds=(
-        # @nexus runtime
         'run:Run proxy server from KDL configuration'
         'check:Validate KDL configuration without starting'
-        # @nexus tools
         'dashboard:Export dashboard assets'
         'acme:Issue and renew certificates'
         'rule:Convert, merge, explain, fetch, or watch rule sets'
@@ -19,10 +17,8 @@ _nxd() {
         'provider:Inspect, publish or watch subscriptions'
         'system-proxy:Manage OS system proxy settings'
         'service:Manage systemd, launchd, or Windows service'
-        # @nexus both
         'version:Print Nexus version and build features'
     )
-    # @nexus tools
     local -a rule_cmds control_cmds state_cmds provider_cmds workspace_cmds generate_cmds tools_cmds sysproxy_cmds service_cmds
     rule_cmds=(
         'convert:Convert rules between kdl, beve, nxmm, srs, json, and text formats'
@@ -106,7 +102,6 @@ _nxd() {
         'status:Show service status'
     )
 
-    # @nexus both
     _arguments -C \
         '(-D --directory)'{-D,--directory}'[Change working directory]:dir:_files -/' \
         '(-V --version)'{-V,--version}'[Show version]' \
@@ -119,7 +114,6 @@ _nxd() {
             ;;
         args)
             case "$words[1]" in
-                # @nexus runtime
                 run)
                     _arguments \
                         '(-c --config)'{-c,--config}'[Configuration file]:config file:_files -g "*.kdl"' \
@@ -137,7 +131,6 @@ _nxd() {
                         '--help[Show help]' \
                         '*:config file:_files -g "*.kdl"'
                     ;;
-                # @nexus tools
                 dashboard)
                     _arguments '1:subcommand:(export)' '2:new directory:_files -/' '--help[Show help]'
                     ;;
@@ -298,7 +291,6 @@ _nxd() {
                             '--help[Show help]'
                     fi
                     ;;
-                # @nexus both
                 version)
                     _arguments '--json[JSON output]' '--help[Show help]'
                     ;;

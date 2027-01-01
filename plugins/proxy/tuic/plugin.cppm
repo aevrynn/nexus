@@ -428,7 +428,7 @@ namespace tuic_plugin {
 NX_PLUGIN_ENTRY(tuic) {
     static constexpr nx_protocol_v4 api{
         .version = NX_PROTOCOL_ABI, .size = sizeof(nx_protocol_v4),
-        .capabilities = NX_INBOUND | NX_OUTBOUND | NX_DATAGRAMS | NX_KDL_OPTIONS,
+        .capabilities = NX_INBOUND | NX_OUTBOUND | NX_DATAGRAMS,
         .release = [](void* p) noexcept { delete static_cast<tuic_plugin::Profile*>(p); },
         .extensions = tuic_plugin::extensions, .extension_count = std::size(tuic_plugin::extensions),
         .name = "tuic"

@@ -54,7 +54,7 @@ auto main() -> int {
     auto const& client=with_flow->tcp_proxy_outbounds.front().config;
     if (!server.admission || !server.admission->transport || !client.transport) return 5;
     for (auto const* spec : {&client.plugin, &server.plugin}) {
-        if (!*spec || (*spec)->library!="builtin:vless") return 5;
+        if (!*spec || (*spec)->library!="module:vless") return 5;
         endpoint_options::Profile fields(**spec);
         auto files = fields.block.files();
         if (fields.nodes.size()!=2 || !fields.find("authentication") || fields.text("flow")!="xtls-rprx-vision" ||

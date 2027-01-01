@@ -7,7 +7,7 @@
 | C++ 核心 | [本地索引](../../3rdparty/mcpp-index/pkgs/)中的配方声明归档地址、版本和 SHA-256。[补丁目录](../../3rdparty/patches/)保存精确补丁，[根锁文件](../../mcpp.lock)记录解析结果。 |
 | 协议插件 | [随包声明](../../plugins/plugins.toml)记录各库的 SDK 模块和第三方编译依赖。[独立构建脚本](../../scripts/build-protocol-modules.py)读取生成的[源码清单](../../plugins/plugins.list)，通过[工具链脚本](../../scripts/protocol_toolchain.py)使用固定源码和补丁。插件不链接宿主对象。 |
 | 桌面 | [桌面锁文件](../../desktop/mcpp.lock)固定 [Slint SDK](../../3rdparty/mcpp-index/pkgs/s/slint-cpp-sdk.lua) 等依赖。[SQLite 源码](../../3rdparty/vendor/sqlite3/README.md)单独维护，仅供桌面桥接层保存工作区。 |
-| Web | [包清单](../../web/package.json)声明依赖，[pnpm 锁文件](../../web/pnpm-lock.yaml)固定版本。构建后预压缩静态资源，通过 `#embed` 打包进管理工具 `nxc`，运行时无需 Node.js。 |
+| Web | [包清单](../../web/package.json)声明依赖，[pnpm 锁文件](../../web/pnpm-lock.yaml)固定版本。构建后预压缩静态资源，通过 `#embed` 打包进管理工具 `nxd`，运行时无需 Node.js。 |
 
 升级时固定发布归档或完整提交，核对摘要和[上游补丁状态](../development/upstream-issues.md)，更新受影响的锁文件。工具链和构建步骤见 [mcpp 工作区](mcpp-workspace.md)。
 

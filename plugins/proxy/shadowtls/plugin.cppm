@@ -88,7 +88,7 @@ NX_PLUGIN_ENTRY(shadowtls) {
     static constexpr nx_extension extension{NX_EXCHANGE_EXTENSION, &shadowtls::exchange};
     static constexpr nx_protocol_v4 protocol{
         .version = NX_PROTOCOL_ABI, .size = sizeof(nx_protocol_v4),
-        .capabilities = NX_INBOUND | NX_OUTBOUND | NX_KDL_OPTIONS,
+        .capabilities = NX_INBOUND | NX_OUTBOUND,
         .release = [](void* state) noexcept { delete static_cast<shadowtls::Configuration*>(state); },
         .open = [](void const* config) noexcept -> void* {
             try { return new shadowtls::Session(*static_cast<shadowtls::Configuration const*>(config)); } catch (...) { return nullptr; }

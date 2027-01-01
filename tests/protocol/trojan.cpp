@@ -30,8 +30,9 @@ auto main() -> int {
             std::fill_n(out, size, 0xaa);
             return 0;
         }};
+    nx_options_v1 options{.version = NX_OPTIONS_ABI, .size = sizeof(nx_options_v1), .passwords = &passwords};
     nx_admission_config settings{
-        .version = NX_ADMISSION_ABI, .size = sizeof(nx_admission_config), .passwords = &passwords,
+        .version = NX_ADMISSION_ABI, .size = sizeof(nx_admission_config), .options = &options,
         .equal = [](std::uint8_t const* a, std::uint8_t const* b, std::size_t n) -> int {
             return std::equal(a, a + n, b);
         }

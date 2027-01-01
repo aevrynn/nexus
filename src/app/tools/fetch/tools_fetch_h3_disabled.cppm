@@ -1,4 +1,4 @@
-// Disabled HTTP/3 stub for `nxc tools fetch` when http-client-h3 is not enabled.
+// Disabled HTTP/3 stub for `nxd tools fetch` when http-client-h3 is not enabled.
 export module cli.tools_fetch_h3;
 import std;
 import capy;

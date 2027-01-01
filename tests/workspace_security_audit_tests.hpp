@@ -115,8 +115,8 @@ namespace {
         require(ref.ok && ref.added_nodes == 1, "C-M2/C-M4 .ovpn refresh ok");
         auto [ov_res, ov_cfg] = compose_ok(ref.workspace_json);
         require(ov_cfg.endpoints.size() == 1, "C-M4 1 ovpn endpoint");
-        auto const* ov = std::get_if<config::OpenVpnClientEndpoint>(&ov_cfg.endpoints[0].config);
-        require(ov && ov->application.library == "builtin:openvpn", "OpenVPN client plugin");
+        auto const* ov = std::get_if<config::TlsIpEndpoint>(&ov_cfg.endpoints[0].config);
+        require(ov && ov->application.library == "module:openvpn", "OpenVPN client plugin");
         endpoint_options::Profile profile(ov->application);
         require(profile.text("transport") == "udp" &&
                 profile.remote_count() == 2 && profile.remote_transport(0) == "tcp" &&
@@ -254,7 +254,7 @@ namespace {
                 mq1->l3.on_demand && mq1->l3.idle_timeout_s == 180,
                 "C-M14 masque_disable_version_fallback + l3 options parsed");
         auto const& snell = ap_cfg.tcp_proxy_outbounds[0].config.plugin;
-        require(snell && snell->library == "builtin:snell" && endpoint_options::Profile(*snell).text("obfs-uri") == "/v4-custom",
+        require(snell && snell->library == "module:snell" && endpoint_options::Profile(*snell).text("obfs-uri") == "/v4-custom",
                 "C-M14 snell_obfs_uri parsed");
 
         // Share round-trip preserves Apple settings

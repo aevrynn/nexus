@@ -216,7 +216,8 @@ export namespace cli::run_detail {
         if (!config::Config::visit_outbound_members(same)) return false;
         if (running.endpoints.size() != requested.endpoints.size()) return false;
         for (std::size_t i = 0; i < running.endpoints.size(); ++i)
-            if (running.endpoints[i].kind != requested.endpoints[i].kind ||
+            if (running.endpoints[i].kind() != requested.endpoints[i].kind() ||
+                running.endpoints[i].type_name() != requested.endpoints[i].type_name() ||
                 running.endpoints[i].bootstrap_index() != requested.endpoints[i].bootstrap_index()) return false;
         if (running.inbounds.size() != requested.inbounds.size()) return false;
         for (std::size_t i = 0; i < running.inbounds.size(); ++i) {

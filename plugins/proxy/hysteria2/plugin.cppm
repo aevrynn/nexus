@@ -272,7 +272,7 @@ namespace hy2_plugin {
 NX_PLUGIN_ENTRY(hysteria2) {
     static constexpr nx_protocol_v4 api{
         .version = NX_PROTOCOL_ABI, .size = sizeof(nx_protocol_v4),
-        .capabilities = NX_INBOUND | NX_OUTBOUND | NX_DATAGRAMS | NX_KDL_OPTIONS,
+        .capabilities = NX_INBOUND | NX_OUTBOUND | NX_DATAGRAMS,
         .release = [](void* p) noexcept { delete static_cast<hy2_plugin::Profile*>(p); },
         .extensions = hy2_plugin::extensions, .extension_count = std::size(hy2_plugin::extensions),
         .name = "hysteria2"

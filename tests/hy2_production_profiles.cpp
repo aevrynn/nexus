@@ -22,7 +22,7 @@ namespace {
             }}
 )",a.path.generic_string(),b.path.generic_string()));
         if (!block) throw std::runtime_error(block.error());
-        config::PluginSpec spec{.library="builtin:hysteria2",.structured_options=std::move(*block)};
+        config::PluginSpec spec{.library="module:hysteria2",.structured_options=std::move(*block)};
         relay::plugin::Options options;
         if (!options.assign(spec)) return {};
         nx_quic_settings settings{};

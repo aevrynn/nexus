@@ -47,6 +47,32 @@ export namespace wireguard {
         std::uint64_t policy_epoch=0;
     };
     namespace port_detail {
+        struct Input {
+            EndpointAddress source;
+            Bytes wire;
+            bool valid;
+        };
+        using InputResult = std::expected<std::optional<Input>,std::error_code>;
+        inline auto input(EndpointAddress source,std::size_t count,bool valid,Bytes storage) noexcept -> Input {
+            if (!valid || count>storage.size()) return {source,{},false};
+            return {source,storage.first(count),true};
+        }
+
+        // A borrowed input survives only until the next receive. The port
+        // processes it and takes ownership of any admitted candidate first.
+        inline auto receive(auto& outer,std::span<std::uint8_t> storage,std::size_t room,bool initial)
+            -> InputResult {
+            if constexpr (requires { outer.receive_ready(storage,room,initial); }) {
+                return outer.receive_ready(storage,room,initial);
+            } else {
+                auto datagram=outer.receive(storage);
+                if (!datagram) return std::unexpected(datagram.error());
+                if (!*datagram) return std::nullopt;
+                auto const& packet=**datagram;
+                return input(packet.source,packet.size,packet.valid,storage);
+            }
+        }
+
         // Counts only handshake-shaped UDP packets, not ordinary transport
         // traffic. This is a conservative pressure signal, not authentication
         // or an estimate of actual CPU load. Owned by a single port executor.
@@ -94,6 +120,44 @@ export namespace wireguard {
             }
             slot.sending.reset();
         }
+
+        // Endpoints retain ciphertext and its serial until the socket
+        // actually accepts it. No queue owns a second copy of a datagram.
+        class DirectBatch {
+            std::array<PeerSlot*,32> slots_;
+            std::size_t count_=0;
+        public:
+            auto add(PeerSlot& slot) noexcept -> bool {
+                slots_[count_++]=&slot;
+                return count_==slots_.size();
+            }
+            auto flush(auto& outer,auto& complete) -> std::expected<bool,PortFailure> {
+                auto pending=std::span(slots_).first(std::exchange(count_,0));
+                while (!pending.empty()) {
+                    if (pending.size()==1) {
+                        auto& item=*pending.front()->sending;
+                        return complete(*pending.front(),outer.send(item.destination,item.bytes));
+                    }
+                    auto result=outer.send_batch(pending);
+                    if (result == -1) {
+                        // A terminal error applies only to the head. Keep the
+                        // following peers eligible, as on the scalar path.
+                        auto done=complete(*pending.front(),std::unexpected(std::make_error_code(std::errc::io_error)));
+                        if (!done || !*done) return done;
+                        pending=pending.subspan(1);
+                        continue;
+                    }
+                    if (result<0 || static_cast<std::size_t>(result)>pending.size()) return failure(PortError::io);
+                    auto accepted=static_cast<std::size_t>(result);
+                    for (auto* slot:pending.first(accepted)) {
+                        auto done=complete(*slot,{});
+                        if (!done) return done;
+                    }
+                    return accepted==pending.size();
+                }
+                return true;
+            }
+        };
 
         enum class IngressAction { drop, challenge, indexed, selected };
         // Admission is only entered for a handshake. Transport traffic goes

@@ -241,7 +241,7 @@ def check_snell(tmp: pathlib.Path, echo_port: int, client_version: int, server_v
         client += ' obfs-host "cdn.example.net";'
     if mode == "http":
         client += ' obfs-uri "/test";'
-    library = 'libraries { library "tunnel" builtin="snell"; }'
+    library = 'libraries { - "tunnel" module="snell"; }'
     listener = 'inbound "sn" type="snell"'
     upstream = 'outbound "up" type="snell"'
     if mode == "http":
@@ -450,7 +450,7 @@ routing {
     assert r3.returncode == 0 and "udp-timeout-ms=10000" in r3.stdout, f"expected 10000ms: {r3.stdout}"
     r4 = run_ex("udp", "1.1.1.1:443", "--expect-outbound=direct")
     assert r4.returncode == 0 and "udp-timeout-ms=30000" in r4.stdout, f"expected 30000ms: {r4.stdout}"
-    print("  [PASS] 149.7 nxc rule explain --oneline DNS+route+adaptive UDP timeout assertions")
+    print("  [PASS] 149.7 nxd rule explain --oneline DNS+route+adaptive UDP timeout assertions")
 
 
 def main() -> None:

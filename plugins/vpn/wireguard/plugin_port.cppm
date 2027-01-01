@@ -152,12 +152,24 @@ export namespace wireguard {
             cookie_.reset();
         }
         auto flush(Clock::time_point now,PortProgress& progress) -> std::expected<void,PortFailure> {
-            auto handled=[&](std::expected<void,std::error_code> const& result) {
-                if (result) { ++progress.sent; ++metrics_.sent; return true; }
-                if (result.error()==std::errc::resource_unavailable_try_again || result.error()==std::errc::operation_would_block || result.error()==std::errc::interrupted) {
-                    progress.write_blocked=true; return false;
-                }
-                ++metrics_.send_errors; progress.send_error=result.error(); return true;
+            using Sent=std::expected<void,std::error_code>;
+            auto complete=[&](PeerSlot& slot,Sent result) -> std::expected<bool,PortFailure> {
+                if (result) { ++progress.sent; ++metrics_.sent; }
+                else if (result.error()==std::errc::resource_unavailable_try_again ||
+                         result.error()==std::errc::operation_would_block || result.error()==std::errc::interrupted)
+                    return false;
+                else { ++metrics_.send_errors; progress.send_error=result.error(); }
+                auto done=slot.endpoint->complete_send(slot.sending->serial,result.has_value(),now);
+                if (!done) return port_detail::endpoint_failure(done.error());
+                if (slot.sending->kind == OutboundKind::data && slot.sending->bytes.capacity() > spare_.capacity())
+                    spare_ = std::move(slot.sending->bytes);
+                clear_sending(slot);
+                return true;
+            };
+            port_detail::DirectBatch direct;
+            auto drain=[&]() -> std::expected<bool,PortFailure> {
+                if constexpr (requires { outer_.batched(); }) return direct.flush(outer_,complete);
+                return true;
             };
             if (!progress.write_blocked) flush_cookie(progress);
             for (std::size_t offset=0;offset<PeerCapacity;++offset) {
@@ -165,15 +177,32 @@ export namespace wireguard {
                 if (!slot.endpoint || !slot.sending) continue;
                 if (!slot.endpoint->output_valid(slot.sending->serial)) { clear_sending(slot); continue; }
                 auto handle=slot_handle(position); if (!handle) return port_detail::failure(PortError::stale_peer);
-                auto sent = slot.sending->relay ? outer_.send_relay(*handle, slot.sending->bytes)
-                                                : send(slot.sending->destination, slot.sending->bytes);
-                if (!handled(sent)) return {};
-                auto complete=slot.endpoint->complete_send(slot.sending->serial,sent.has_value(),now);
-                if (!complete) return port_detail::endpoint_failure(complete.error());
-                if (slot.sending->kind == OutboundKind::data && slot.sending->bytes.capacity() > spare_.capacity())
-                    spare_ = std::move(slot.sending->bytes);
-                clear_sending(slot);
+                auto& packet=*slot.sending;
+                bool direct_allowed=!packet.relay && outer_.allows(packet.destination);
+                if constexpr (requires { outer_.batched(); }) {
+                    if (outer_.batched() && direct_allowed) {
+                        if (!direct.add(slot)) continue;
+                        auto done=drain();
+                        if (!done) return std::unexpected(done.error());
+                        if (!*done) { progress.write_blocked=true; return {}; }
+                        continue;
+                    }
+                    // A relay or a policy rejection ends the direct prefix.
+                    // Never overtake a blocked item on either path.
+                    auto done=drain();
+                    if (!done) return std::unexpected(done.error());
+                    if (!*done) { progress.write_blocked=true; return {}; }
+                }
+                Sent sent = packet.relay ? outer_.send_relay(*handle,packet.bytes) :
+                    direct_allowed ? outer_.send(packet.destination,packet.bytes) :
+                    Sent{std::unexpected(std::make_error_code(std::errc::permission_denied))};
+                auto done=complete(slot,sent);
+                if (!done) return std::unexpected(done.error());
+                if (!*done) { progress.write_blocked=true; return {}; }
             }
+            auto done=drain();
+            if (!done) return std::unexpected(done.error());
+            if (!*done) progress.write_blocked=true;
             return {};
         }
     public:
@@ -348,13 +377,17 @@ export namespace wireguard {
             if (cookie_) flush_cookie(progress);
             for (std::size_t count=0;count<PacketCapacity;++count) {
                 if (delivery_count_==PacketCapacity || (host_.queued_packets()==PacketCapacity && host_.status().packets==PacketCapacity)) { progress.read_paused=true; break; }
-                auto datagram=outer_.receive(input_); if (!datagram) return port_detail::failure(PortError::io,datagram.error());
+                // A single input can consume at most one candidate or one
+                // delivery. Do not take a suffix we may have to leave unread.
+                auto room=PacketCapacity-std::max({count,delivery_count_,host_.queued_packets()});
+                auto datagram=port_detail::receive(outer_,input_,room,count==0);
+                if (!datagram) return port_detail::failure(PortError::io,datagram.error());
                 if (!*datagram) break; ++progress.received; ++metrics_.received;
                 auto const& packet=**datagram;
                 if (!packet.valid) { ++metrics_.dropped; continue; }
                 static_assert(noexcept(outer_.allows(packet.source)));
                 if (!outer_.allows(packet.source)) { ++metrics_.dropped; ++metrics_.source_rejects; continue; }
-                auto wire=std::span(input_).first(packet.size);
+                auto wire=packet.wire;
                 if constexpr (requires { outer_.receive_auxiliary(packet.source,wire,now); })
                     if (outer_.receive_auxiliary(packet.source,wire,now)) continue;
                 PacketFields fields;

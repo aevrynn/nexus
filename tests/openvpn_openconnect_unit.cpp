@@ -216,8 +216,8 @@ namespace {
 
     auto prepare_openconnect(config::NamedEndpoint const& endpoint, std::string_view expected_error = {})
         -> std::unique_ptr<openconnect::Profile> {
-        auto const& client = std::get<config::OpenConnectEndpoint>(endpoint.config);
-        require(client.application.library == "builtin:openconnect" && client.application.options.empty() &&
+        auto const& client = std::get<config::TlsIpEndpoint>(endpoint.config);
+        require(client.application.library == "module:openconnect" && client.application.options.empty() &&
                 client.application.structured_options && !client.application.structured_options.nodes().empty(),
                 "native OpenConnect projects structured plugin options");
         relay::plugin::Options options;
@@ -236,8 +236,8 @@ namespace {
     }
 
     auto prepare_ovpn(config::NamedEndpoint const& endpoint) -> std::unique_ptr<ovpn::Profile> {
-        auto const& client = std::get<config::OpenVpnClientEndpoint>(endpoint.config);
-        require(client.application.library == "builtin:openvpn" && client.application.options.empty() &&
+        auto const& client = std::get<config::TlsIpEndpoint>(endpoint.config);
+        require(client.application.library == "module:openvpn" && client.application.options.empty() &&
                 client.application.structured_options && !client.application.structured_options.nodes().empty(),
                 "native OpenVPN projects structured plugin options");
         relay::plugin::Options options;
@@ -307,7 +307,7 @@ routing {{ final "ov"; }}
         auto mtls_cfg = config::parse_kdl(std::string(pfx) +
             "outbounds { outbound \"direct\" type=\"direct\"; }\n"
             "endpoints { endpoint \"oc\" type=\"openconnect\" { server host=\"gw.example\" port=443; tls { server-name \"gw.example\"; ca-file \"/etc/nexus/ca.pem\"; client-cert-file \"/etc/nexus/cli.crt\"; client-key-file \"/etc/nexus/cli.key\"; }; }; }\nrouting { final \"oc\"; }\n");
-        require(mtls_cfg && std::get<config::OpenConnectEndpoint>(mtls_cfg->endpoints[0].config).client_cert_file == "/etc/nexus/cli.crt",
+        require(mtls_cfg && std::get<config::TlsIpEndpoint>(mtls_cfg->endpoints[0].config).client_cert_file == "/etc/nexus/cli.crt",
             "OpenConnect endpoint mTLS client-cert-file parsed");
         require(prepare_openconnect(mtls_cfg->endpoints.front()) != nullptr, "OpenConnect certificate-only auth");
         // The trusted plugin setup applies strict DTLS policy after host dependency resolution.

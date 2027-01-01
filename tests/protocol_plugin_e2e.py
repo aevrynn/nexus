@@ -32,7 +32,7 @@ def server_config(port, library, options="server"):
     return f'''
 workers 2
 shutdown-grace-ms 200
-libraries {{ library "example" path={json.dumps(str(library))}; }}
+libraries {{ - "example" path={json.dumps(str(library))}; }}
 log {{ privacy "verbose"; }}
 inbounds {{
     example "entry" {{
@@ -50,7 +50,7 @@ def client_config(proxy, server, library):
     return f'''
 workers 1
 shutdown-grace-ms 200
-libraries {{ library "example" path={json.dumps(str(library))}; }}
+libraries {{ - "example" path={json.dumps(str(library))}; }}
 log {{ privacy "verbose"; }}
 inbounds {{ socks5 "local" {{ listen host="{HOST}" port={proxy}; authentication "none"; }} }}
 outbounds {{
@@ -315,13 +315,13 @@ async def verify_external(binary, root, build_fixture):
                 assert await asyncio.wait_for(reader.read(1), 2) == b""
         writer.close()
         await writer.wait_closed()
-    await reject(binary, server, server_config(port, "relative.so"), "absolute library path", "check")
+    await reject(binary, server, server_config(port, "relative.so"), "expected a libraries entry", "check")
     await reject(binary, server, server_config(port, invalid), "invalid protocol plugin ABI", "check")
     await reject(binary, server, server_config(port, invalid), "invalid protocol plugin ABI")
     await reject(binary, server, server_config(port, library, "wrong"), "plugin rejected configuration")
-    mesh = 'endpoints { example "mesh" { options "mesh"; mtu 1420; }; }'
+    mesh = 'endpoints { example "mesh" { options { mode "mesh"; }; mtu 1420; }; }'
     await reject(binary, server, server_config(port, library) + mesh.replace("mtu 1420", "mtu 900"),
-                 "endpoint options require an IP port", "check")
+                 "plugin endpoint MTU must be 1280..1500", "check")
     # Read independent endpoint instances in a single generation.
     # A short endpoint table reports addresses without exposing its optional tail.
     token = root / "token"
@@ -336,7 +336,7 @@ async def verify_external(binary, root, build_fixture):
 workers 1
 log {{ privacy "verbose"; }}
 control http-listen="{HOST}:{control}" bearer-token-file="{token}"
-libraries {{ library "example" path="{library}"; }}
+libraries {{ - "example" path="{library}"; }}
 inbounds {{ socks5 "local" {{ listen host="{HOST}" port={proxy}; authentication "none"; }} }}
 outbounds {{
     direct "direct"
@@ -344,9 +344,9 @@ outbounds {{
     reference "east-view" endpoint="mesh" exit-node="east"
 }}
 endpoints {{
-    example "mesh" {{ options "mesh"; mtu 1420; }}
-    example "pending" {{ options "login"; mtu 1420; }}
-    example.basic "basic" {{ options "mesh"; mtu 1420; }}
+    example "mesh" {{ options {{ mode "mesh"; }}; mtu 1420; }}
+    example "pending" {{ options {{ mode "login"; }}; mtu 1420; }}
+    example.basic "basic" {{ options {{ mode "mesh"; }}; mtu 1420; }}
 }}
 routing {{ final "direct"; }}
 """)
@@ -367,12 +367,12 @@ routing {{ final "direct"; }}
         assert "network_revision" not in row and "addresses" not in row and "auth_url" not in row
         await verify_actions(control, auth)
     # Exercise the actual L3 mux. The endpoint echoes two IP datagrams
-    # in a single receive callback and never opens an upstream socket.
+    # in a single emit_ip callback and never opens an upstream socket.
     proxy = free_port(socket.SOCK_STREAM)
     client.write_text(f"""
 workers 1
 log {{ privacy "verbose"; }}
-libraries {{ library "example" path={json.dumps(str(library))}; }}
+libraries {{ - "example" path={json.dumps(str(library))}; }}
 inbounds {{ socks5 "local" {{ listen host="{HOST}" port={proxy}; authentication "none"; }} }}
 outbounds {{ direct "direct"; }}
 {mesh}
@@ -407,14 +407,17 @@ routing {{ final "mesh"; }}
     await reject(binary, server, valid.replace('example "entry"', 'example.missing "entry"'),
                  "unknown plugin protocol", "check")
     await reject(binary, server, valid.replace('options "server"', 'options { mode "x"; }'),
-                 "options format mismatch", "check")
+                 "invalid plugin option: mode", "check")
     await reject(binary, server, valid + "libraries {}\n", "duplicate libraries", "check")
-    await reject(binary, server, valid.replace('library "example" path=', 'library "example" path="/unused"; library "example" path='),
+    await reject(binary, server, valid.replace('- "example" path=', '- "example" path="/unused"; - "example" path='),
                  "duplicate library", "check")
+    for declaration in ('library "example" path=', '- "example" builtin=', '- "example" module="ssh" path='):
+        await reject(binary, server, valid.replace('- "example" path=', declaration),
+                     "expected a libraries entry", "check")
     for ref in ("missing", "plugin"):
         await reject(binary, server, valid.replace('example "entry"', f'{ref} "entry"'),
                      "unsupported type in inbounds", "check")
-    server.write_text(valid.replace("libraries {", 'libraries { library "unused" path="/not-installed.so";') + mesh)
+    server.write_text(valid.replace("libraries {", 'libraries { - "unused" path="/not-installed.so";') + mesh)
     async with running(binary, server, port):
         proxy = free_port(socket.SOCK_STREAM)
         client.write_text(client_config(proxy, port, library).replace(

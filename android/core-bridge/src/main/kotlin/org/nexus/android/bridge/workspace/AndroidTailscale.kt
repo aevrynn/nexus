@@ -60,7 +60,7 @@ internal fun WorkspaceDocument.bindTailscaleState(paths: RuntimeSocketPaths): Wo
 private fun RuntimeSocketPaths.identityDirectory(id: String, control: String): File {
     // Keep an identity through renames and key rotations, but never present it
     // to a different control server. No user-supplied path segments are used.
-    val server = control.ifBlank { "https://controlplane.tailscale.com" }.trimEnd('/')
+    val server = control.ifBlank { TAILSCALE_CONTROL_URL }.trimEnd('/')
     val digest = MessageDigest.getInstance("SHA-256")
     digest.update(id.encodeToByteArray())
     digest.update(0.toByte())

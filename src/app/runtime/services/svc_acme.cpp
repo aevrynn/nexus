@@ -66,7 +66,7 @@ namespace cli {
         st->hooks = std::move(hooks);
         st->reload(logs);
         if (!cert_provider_detail::credential_generation(st->hooks.shared_credential))
-            logs.emit(logging::Level::warn, logging::Domain::core, 108, {}, "Waiting for nxc acme watch to publish {}", st->file);
+            logs.emit(logging::Level::warn, logging::Domain::core, 108, {}, "Waiting for nxd acme watch to publish {}", st->file);
         return ServiceHandle::create(std::move(st), &tick_acme_consumer);
     }
 

@@ -56,7 +56,7 @@ namespace config {
                     if (!self.selected) return error("HTTP/3 application requires a transport binding");
                     if (auto ok = parse_transport_plugin(node, spec); !ok) return ok;
                 } else {
-                    spec.library = "builtin:masque";
+                    spec.library = "module:masque";
                     spec.protocol = protocol;
                 }
                 spec.structured_options = std::move(self.document);

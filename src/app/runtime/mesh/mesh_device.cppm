@@ -15,6 +15,8 @@ import cli.mesh_registry;
 import cli.mesh_system_link;
 #endif
 import net.udp_socket;
+import net.datagram_driver;
+import platform.udp_batch;
 import platform.socket_options;
 import platform.platform_defaults;
 import relay;
@@ -42,6 +44,77 @@ export namespace cli::mesh_endpoint::driver {
     }
     inline auto endpoint(nx_socket_address const& ep) noexcept -> net::UdpEndpoint {
         return {ep.ip.family,std::to_array(ep.ip.bytes),ep.port};
+    }
+
+    // Both address families use the same protected, dual-stack socket. Its
+    // mapped IPv4 addresses must have the same representation as UdpSocket.
+    namespace udp {
+        namespace wire=net::datagram_detail;
+        static_assert(platform::kUdpBatchMax>=NX_UDP_BATCH_MAX);
+        struct Access {
+            net::UdpSocket* socket{};
+        };
+        inline auto receive(void* context,nx_udp_received* out,std::uint8_t* data,
+                            std::size_t stride,std::size_t count) noexcept -> int {
+            if (!context || !out || !data || !stride || stride>65535 || !count || count>NX_UDP_BATCH_MAX) return -1;
+            auto* socket=static_cast<Access*>(context)->socket;
+            if (!socket) return 0;
+            std::array<platform::UdpRecvSlot,NX_UDP_BATCH_MAX> slots;
+            for (std::size_t i=0;i<count;++i) {
+                slots[i].data=data+i*stride;
+                slots[i].capacity=stride;
+            }
+            auto received=platform::recv_udp_batch(socket->native_handle(),std::span(slots).first(count));
+            if (!received) return ip::transient(received.error()) ? 0 : -1;
+            for (std::size_t i=0;i<*received;++i) {
+                auto const& slot=slots[i];
+                out[i]={{},stride+1};
+                if (slot.truncated || slot.received>stride) continue;
+                auto ep=wire::decode_udp_peer(&slot.peer,slot.peer_len);
+                if (!ep || !ep->is_v6()) continue;
+                auto v6=ep->address().to_v6();
+                if (v6.scope_id()) continue;
+                auto& peer=out[i].peer;
+                peer.port=ep->port();
+                if (v6.is_v4_mapped()) {
+                    peer.ip.family=4;
+                    std::ranges::copy(v6.to_v4().to_bytes(),peer.ip.bytes);
+                } else {
+                    peer.ip.family=6;
+                    std::ranges::copy(v6.to_bytes(),peer.ip.bytes);
+                }
+                out[i].length=slot.received;
+            }
+            return static_cast<int>(*received);
+        }
+
+        inline auto send(void* context,nx_ip_datagram const* packets,std::size_t count) noexcept -> int {
+            if (!context || !packets || !count || count>NX_UDP_BATCH_MAX) return -1;
+            auto* socket=static_cast<Access*>(context)->socket;
+            if (!socket) return 0;
+            std::array<wire::SockAddrStorage,NX_UDP_BATCH_MAX> peers;
+            std::array<platform::UdpSendSlot,NX_UDP_BATCH_MAX> slots;
+            for (std::size_t i=0;i<count;++i) {
+                auto const& item=packets[i];
+                auto const& peer=item.peer;
+                if (!peer.port || peer.scope_id || (!item.data && item.length)) return -1;
+                auto bytes=std::to_array(peer.ip.bytes);
+                if (peer.ip.family==4) {
+                    if (item.length>65507 || std::ranges::any_of(std::span(bytes).subspan(4),[](auto b){return b!=0;}))
+                        return -1;
+                    std::copy_n(peer.ip.bytes,4,bytes.begin()+12);
+                    std::fill_n(bytes.begin(),4,0);
+                    bytes[10]=bytes[11]=255;
+                } else if (peer.ip.family!=6 || item.length>65527) return -1;
+                auto length=wire::endpoint_to_sockaddr({io::ipv6_address(bytes),peer.port},peers[i]);
+                if (!length) return -1;
+                auto& slot=slots[i];
+                slot={reinterpret_cast<decltype(slot.peer)>(&peers[i]),length,item.data,item.length};
+            }
+            auto sent=platform::send_udp_batch(socket->native_handle(),std::span(slots).first(count));
+            if (!sent) return ip::transient(sent.error()) ? 0 : -1;
+            return static_cast<int>(*sent);
+        }
     }
 
     // The endpoint owner supplies exactly one link for this generation.
@@ -76,6 +149,8 @@ export namespace cli::mesh_endpoint::driver {
                 std::cerr << std::format("Mesh endpoint {} requires login at {}\n",services_.tag(),url);
         }
         nx_mesh_host_v1 mesh_{};
+        udp::Access access_{};
+        nx_udp_batch_v1 udp_batch_{};
         nx_extension extension_{};
         nx_ip_host_v1 host_{};
 
@@ -137,11 +212,15 @@ export namespace cli::mesh_endpoint::driver {
                 .version=NX_MESH_HOST_ABI,.size=sizeof(nx_mesh_host_v1),.local=address(prepared_.bound),
                 .http=&http_client::api,
                 .send_udp=[](void* c,nx_ip_datagram const* packet) -> int {
-                    auto result=owner(c).prepared_.socket.send(endpoint(packet->peer),{packet->data,packet->length});
+                    auto* socket=owner(c).access_.socket;
+                    if (!socket) return 0;
+                    auto result=socket->send(endpoint(packet->peer),{packet->data,packet->length});
                     return result ? 1 : ip::transient(result.error()) ? 0 : -1;
                 },
                 .receive_udp=[](void* c,nx_socket_address* ep,std::uint8_t* data,std::size_t n,std::size_t* size) -> int {
-                    auto result=owner(c).prepared_.socket.receive({data,n});
+                    auto* socket=owner(c).access_.socket;
+                    if (!socket) return 0;
+                    auto result=socket->receive({data,n});
                     if (!result) return ip::transient(result.error()) ? 0 : -1;
                     if (!*result) return 0;
                     *ep=address((*result)->source);
@@ -161,6 +240,10 @@ export namespace cli::mesh_endpoint::driver {
                     try { owner(c).login(view(url)); } catch (...) { owner(c).fail(); }
                 }
             };
+            if constexpr (platform::host_os_name()=="linux" || platform::host_os_name()=="android") {
+                udp_batch_={NX_UDP_BATCH_ABI,sizeof(nx_udp_batch_v1),&access_,udp::send,udp::receive};
+                mesh_.udp_batch=&udp_batch_;
+            }
 #ifdef MCPP_FEATURE_MESH_SYSTEM_TUN
             if (link_.system) {
                 mesh_.reachable=[](void* c,nx_ip_address const* ip) noexcept {
@@ -215,6 +298,7 @@ export namespace cli::mesh_endpoint::driver {
                 wake->attach(context);
             }
             initialize_host();
+            if (prepared_.config->tcp_options.binding.protect_path.empty()) enable_udp();
             worker=binding.ip->create(binding.configuration,&host_,generation);
             if (!worker) return false;
             services_.bind(prepared_.binding);
@@ -229,9 +313,13 @@ export namespace cli::mesh_endpoint::driver {
 #endif
             return true;
         }
+        // The socket becomes reachable only after the asynchronous VPN
+        // protection step. A replacement worker starts with a fresh gate.
+        auto enable_udp() noexcept -> void { access_.socket=&prepared_.socket; }
         auto stop() noexcept -> void {
             if (std::exchange(stopped,true)) return;
             if (worker) binding.ip->stop(worker);
+            access_.socket=nullptr;
             // A retiring plugin need not publish a final withdrawal. Do not
             // let its queued traffic or leases escape into the next worker.
             if (revision) withdraw();

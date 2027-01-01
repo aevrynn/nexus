@@ -21,7 +21,7 @@ Nexus 为自有规则集提供 **KDL 2.0 文本格式**与 **BEVE 二进制格�
 - `src/net/rules/beve_profile.cpp` 在分配规则树前检查数组、字段、长度与嵌套层数。`glaze-kdl` 解码后，Nexus 再校验谓词语义并归一化。写入时先计算完整编码大小，写出的文件不含缓冲区填充。
 - 文件读写上限为 256 MiB，整棵规则树最多包含 4,000,000 个节点，最多嵌套 32 层。单个字符串最多 4095 字节，具体谓词还需满足各自长度限制。
 
-**迁移**　v2 读取器拒绝 v1 容器和旧的顶层对象。可用 `nxc rule convert kdl beve rules.kdl rules-v2.beve` 从当前 KDL 重新生成。只有 v1 文件时，先用旧版 Nexus 导出 KDL，按[规则集说明](../configuration/rule-sets.md)迁移文本后再转换。
+**迁移**　v2 读取器拒绝 v1 容器和旧的顶层对象。可用 `nxd rule convert kdl beve rules.kdl rules-v2.beve` 从当前 KDL 重新生成。只有 v1 文件时，先用旧版 Nexus 导出 KDL，按[规则集说明](../configuration/rule-sets.md)迁移文本后再转换。
 
 ## 2. 零拷贝映射格式（`NXMM`）
 

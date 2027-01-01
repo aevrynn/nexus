@@ -109,7 +109,7 @@ namespace fixture {
     constexpr auto truncated = [] { auto value = listener; --value.size; return value; }();
     constexpr nx_extension invalid[]{{NX_IP_EXTENSION, &port}, {NX_IP_LISTENER_EXTENSION, &truncated}};
     constexpr auto descriptor(char const* name, nx_extension const* entries) -> nx_protocol_v4 {
-        auto api = nexus::plugin::descriptor(name, NX_ENDPOINT | NX_KDL_OPTIONS);
+        auto api = nexus::plugin::descriptor(name, NX_ENDPOINT);
         api.release = [](void* state) { delete static_cast<Configuration*>(state); };
         api.extensions = entries;
         api.extension_count = std::size(tables);

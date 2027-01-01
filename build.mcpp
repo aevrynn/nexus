@@ -159,10 +159,6 @@ void configure_named_runners() {
 }  // namespace
 
 int main() {
-    if (mcpp::has_feature("split-tools") && mcpp::has_feature("runtime-only")) {
-        std::println("nexus build.mcpp: split-tools and runtime-only are mutually exclusive");
-        return 1;
-    }
     if (int rc = nexus::mplugin::pgo::apply({.link = true, .warn_non_clang = true}); rc != 0) return rc;
     configure_linux_pack_formats();
     configure_opt_in_checks();

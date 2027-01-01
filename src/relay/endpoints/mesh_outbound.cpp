@@ -1,6 +1,5 @@
 module relay;
 import std;
-import relay.plugin;
 import containers.flat_hash_map;
 import containers.flat_hash_set;
 import proxy.v4;
@@ -169,7 +168,7 @@ namespace relay {
         };
     }
 
-    auto Server::add_mesh(MeshLink link, std::uint16_t mtu, EndpointMonitor monitor, plugin::Handle runtime) -> std::expected<std::size_t,std::string> {
+    auto Server::add_mesh(MeshLink link, std::uint16_t mtu) -> std::expected<std::size_t,std::string> {
         if(!link || mtu<1280 || mtu>1500 || !can_mutate_outbounds())
             return std::unexpected("invalid mesh endpoint or routing state");
         auto profile=std::make_shared<MeshProfile>(std::move(link),mtu);
@@ -182,14 +181,12 @@ namespace relay {
             },
             10000
         };
-        factory.plugin_profile = std::move(runtime);
         factory.self_detour = true;
         factory.network_change = [profile](std::uint64_t id) noexcept {
             profile->link->request_network_change(id);
         };
         l3_detail::attach_l3_factory_lifecycle(factory, profile);
         auto index=outbounds.size()+2;
-        if (monitor.snapshot) endpoint_monitors.push_back(std::move(monitor));
         outbounds.push_back(std::move(factory));
         return index;
     }

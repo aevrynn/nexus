@@ -176,8 +176,8 @@ namespace control_api {
                     return -1;
                 }
                 try {
-                    self.response = inject_cors_headers(build_http_response(static_cast<int>(code),
-                        reason(code), "application/json", json), self.origin);
+                    self.response = build_http_response(static_cast<int>(code), reason(code),
+                        "application/json", json, self.origin);
                     if (!self.limit || self.response.size() <= self.limit) {
                         self.status = code;
                         return 0;

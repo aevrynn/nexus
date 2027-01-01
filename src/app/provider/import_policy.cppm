@@ -14,7 +14,7 @@ export namespace provider {
         };
         using namespace std::string_view_literals;
         return std::ranges::equal(value, "plugin"sv, equal) ||
-               std::ranges::starts_with(value, "builtin:"sv, equal) ||
+               std::ranges::starts_with(value, "module:"sv, equal) ||
                value.starts_with('/') || value.starts_with('\\') ||
                (value.size() >= 3 && value[1] == ':' && (value[2] == '/' || value[2] == '\\'));
     }

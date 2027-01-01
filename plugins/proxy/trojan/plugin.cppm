@@ -7,13 +7,21 @@ import plugin.trojan.wire;
 import plugin.trojan.listener;
 
 namespace trojan {
-    auto prepare(nx_host_v1 const*, char const*, std::size_t length, nx_passwords_v1 const* source) noexcept
-        -> void* {
-        if (length || !nx_passwords_valid(source) || source->count != 1) return nullptr;
+    auto prepare(nx_host_v1 const*, nx_options_v1 const* options) noexcept -> void* try {
+        if (!nx_options_valid(options)) return nullptr;
+        if (options->count) {
+            nx_options_error(options, "options");
+            return nullptr;
+        }
+        auto const* source = options->passwords;
+        if (!source || source->count != 1) return nullptr;
         auto key = std::make_unique_for_overwrite<Key>();
-        if (!derive(*source, 0, *key)) return nullptr;
+        if (!derive(*source, 0, *key)) {
+            nx_options_error(options, "host-password-file");
+            return nullptr;
+        }
         return key.release();
-    }
+    } catch (...) { return nullptr; }
 
     enum class Phase : std::uint64_t { initial, written, done };
 
@@ -43,19 +51,23 @@ namespace trojan {
         return NX_WRITE;
     }
 
-    auto prepare_listener(nx_host_v1 const* host, nx_admission_config const* settings, void** output) noexcept -> int {
+    auto prepare_listener(nx_host_v1 const* host, nx_admission_config const* settings, void** output) noexcept -> int try {
         if (!output) return NX_INVALID_USERS;
         *output = nullptr;
         if (!host || host->version != NX_HOST_ABI ||
             host->size < offsetof(nx_host_v1, secure_random) + sizeof(host->secure_random) ||
             !host->secure_random || !settings || settings->version != NX_ADMISSION_ABI ||
             settings->size < sizeof(*settings) || !settings->equal ||
-            !nx_passwords_valid(settings->passwords) || settings->options.size) return NX_INVALID_USERS;
+            !nx_options_valid(settings->options) || !settings->options->passwords) return NX_INVALID_USERS;
+        if (settings->options->count) {
+            nx_options_error(settings->options, "options");
+            return NX_INVALID_USERS;
+        }
         auto listener = Listener::create(*host, *settings);
         if (!listener) return std::to_underlying(listener.error());
         *output = listener->release();
         return NX_READY;
-    }
+    } catch (...) { return NX_ADMISSION_MEMORY; }
 
     auto preferences(void const* state, std::size_t* count, int* required) noexcept -> nx_text_view const* {
         if (!state || !count || !required) return nullptr;
@@ -101,12 +113,12 @@ namespace trojan {
         return result->fallback == NX_NO_INDEX ? NX_ADMISSION_REJECT : NX_ADMISSION_FALLBACK;
     }
 
-    constexpr nx_admission_v1 admission{
-        NX_ADMISSION_ABI, sizeof(nx_admission_v1), 1, max_header, prepare_listener,
+    constexpr nx_admission_v2 admission{
+        NX_ADMISSION_ABI, sizeof(nx_admission_v2), 1, max_header, prepare_listener,
         [](void* state) noexcept { delete static_cast<Listener*>(state); }, preferences, admit
     };
-    constexpr nx_setup_v1 setup{
-        NX_SETUP_ABI, sizeof(nx_setup_v1), 1, NX_SETUP_TLS | NX_SETUP_PASSWORD, prepare, setup_step
+    constexpr nx_setup_v2 setup{
+        NX_SETUP_ABI, sizeof(nx_setup_v2), 1, NX_SETUP_TLS | NX_SETUP_PASSWORD, prepare, setup_step
     };
     constexpr std::array extensions{
         nx_extension{NX_ADMISSION_EXTENSION, &admission},

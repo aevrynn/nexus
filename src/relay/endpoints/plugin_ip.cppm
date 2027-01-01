@@ -1,9 +1,10 @@
 // Host transport policy and immutable configuration for the public IP role.
 module;
-#include "../../../include/nexus/protocol_ip.h"
+#include "../../../include/nexus/protocol_endpoint.h"
 module relay:plugin_ip;
 import std;
 import platform.socket_options;
+import relay.plugin;
 import relay.endpoints.vpn_dns_registry;
 #ifdef MCPP_FEATURE_TLS_DIAL
 import tls.profiles;
@@ -28,6 +29,22 @@ namespace relay {
         bool monitor = false;
     };
 
+    // Only shared identities need pre-dial status and coordinated source
+    // ports. Workers hold the same identity through their last callback.
+    struct IpIdentity {
+        plugin::Handle profile;
+        nx_endpoint_control_v1 const& api;
+        std::string name;
+        std::stop_source failure;
+        L3PortPool ports;
+        std::mutex mutex;
+        MeshNetwork last{};
+        bool online = false;
+
+        IpIdentity(plugin::Handle owner, nx_endpoint_control_v1 const& control, std::string const& tag)
+            : profile(std::move(owner)), api(control), name(tag) {}
+    };
+
     struct IpPort {
         IpBinding binding;
         std::uint64_t dns_generation;
@@ -36,7 +53,11 @@ namespace relay {
         std::unique_ptr<void, void (*)(void*)> object;
         std::span<nx_destination const> peers;
         std::optional<std::array<std::uint8_t, 32>> certificate;
+        std::shared_ptr<IpIdentity> identity;
         [[nodiscard]] auto system() const noexcept -> bool { return flags & NX_IP_SYSTEM; }
+        [[nodiscard]] auto configuration() const noexcept -> void* {
+            return identity ? identity->profile->configuration : object.get();
+        }
     };
 
     namespace endpoints {

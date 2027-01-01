@@ -35,19 +35,19 @@ namespace control_r2_b2_detail {
         config::MeshEndpoint ts{};
         ts.hostname = "ts-node";
         ts.l3.interface_name = "ts0";
-        cfg.endpoints.push_back(config::NamedEndpoint{"ep-ts", config::EndpointKind::mesh, ts});
+        cfg.endpoints.push_back(config::NamedEndpoint{"ep-ts", ts});
 
         config::Http3ServerEndpoint msrv{};
         msrv.listen_port = 8443;
         msrv.addresses = {"10.99.0.1/24"};
-        cfg.endpoints.push_back(config::NamedEndpoint{"ep-msrv", config::EndpointKind::masque_server, msrv});
+        cfg.endpoints.push_back(config::NamedEndpoint{"ep-msrv", msrv});
 
         config::Http3ClientEndpoint msys{};
         msys.l3.system = true;
         msys.l3.interface_name = "msq0";
         msys.host = "127.0.0.1";
         msys.port = 8443;
-        cfg.endpoints.push_back(config::NamedEndpoint{"ep-msys", config::EndpointKind::masque_client, msys});
+        cfg.endpoints.push_back(config::NamedEndpoint{"ep-msys", msys});
 
         // 1) Unregistered Tailscale -> state="stopped"; healthy MASQUE server & TUN -> "running".
         cli::run_detail::EndpointRuntimeHealth health_ok{};

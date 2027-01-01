@@ -255,8 +255,8 @@ outbounds {
 }
 routing { final "exit"; }
 libraries {
-    library "acceptor" path="/opt/nexus/in.so"
-    library "dialer" path="/opt/nexus/out.so"
+    - "acceptor" path="/opt/nexus/in.so"
+    - "dialer" path="/opt/nexus/out.so"
 }
 )kdl";
         std::string root = "/opt/nexus/";
@@ -287,7 +287,7 @@ libraries {
         auto tcp = config::parse_kdl(change("udp #true", tls));
         if (!tcp || config::outbound_supports_udp(*tcp, "exit") || !tcp->tcp_proxy_outbounds.front().config.tls ||
             tcp->tcp_proxy_outbounds.front().config.tls->alpn != std::vector<std::string>{"custom"}) return false;
-        if (config::parse_kdl(change(R"(library "dialer")", R"(library "direct")"))) return false;
+        if (config::parse_kdl(change(R"(- "dialer")", R"(- "direct")"))) return false;
         auto before = config::reload_identities(input);
         auto changed_in = config::reload_identities(change("in-v1", "in-v2"));
         auto changed_out = config::reload_identities(change("/opt/nexus/out.so", "/opt/nexus/other.so"));

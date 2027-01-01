@@ -32,15 +32,16 @@ namespace config {
             for (auto const& entry : block.children) {
                 auto name = argument(entry);
                 auto path = text_property(entry, "path");
-                auto builtin = text_property(entry, "builtin");
+                auto module_id = text_property(entry, "module");
                 if (path && !plugins_supported) return error("libraries require Linux with glibc, macOS or Windows");
-                if (entry.name != "library" || !name || !valid_name(*name) || name->find_first_of("/\\") != name->npos ||
+                if (entry.name != "-" || !name || !valid_name(*name) ||
                     !entry.children.empty() || entry.properties.size() != 1 ||
-                    (builtin ? !PluginSpec::valid_builtin(*builtin) : !path || !absolute_path(*path)))
-                    return error("library requires a name and either an absolute library path or a builtin ID");
+                    (module_id ? !PluginSpec::valid_protocol_id(*module_id) : !path || !absolute_path(*path)))
+                    return error("expected a libraries entry '- \"alias\" path=\"/absolute/library\"' or '- \"alias\" module=\"id\"'");
                 if (reserved(*name) || name->contains('.') || !PluginSpec::valid_alias(*name))
                     return error("reserved or invalid library name: ", *name);
-                if (!libraries.emplace(*name, builtin ? "builtin:" + *builtin : *path).second) return error("duplicate library: ", *name);
+                if (!libraries.emplace(*name, module_id ? "module:" + *module_id : *path).second)
+                    return error("duplicate library: ", *name);
             }
         }
         auto resolve_library = [&libraries](Node& child, std::string_view group) -> std::expected<void, std::string> {
@@ -55,7 +56,7 @@ namespace config {
                 })) return error("plugin ", child.name, " already selects its library and protocol");
             if (dot != type.npos) {
                 auto protocol = type.substr(dot + 1);
-                if (!PluginSpec::valid_builtin(protocol)) return error("invalid plugin protocol: ", child.name);
+                if (!PluginSpec::valid_protocol_id(protocol)) return error("invalid plugin protocol: ", child.name);
                 child.children.push_back(Node{.name = "protocol", .arguments = {{std::string(protocol), {}}}});
             }
             child.children.push_back(Node{.name = "library", .arguments = {{found->second, {}}}});
@@ -140,7 +141,7 @@ namespace config {
                     }
                 }
             } else if (!provider_manifest && node.name == "proxy-providers") {
-                return error("proxy-providers requires expansion before loading. Run nxc provider sync first");
+                return error("proxy-providers requires expansion before loading. Run nxd provider sync first");
             } else if (node.name == "outbound" || node.name == "endpoint") {
                 if (auto ok = hoist_display_name(node); !ok) return ok;
             } else if (node.name == "services") {

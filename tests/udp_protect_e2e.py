@@ -191,7 +191,7 @@ def socks_udp(core, cfg, path):
 
 
 def main(core):
-    tools = Path(os.environ.get("NEXUS_TOOLS_BIN", core.with_name("nxc"))).resolve(strict=True)
+    tools = Path(os.environ.get("NEXUS_TOOLS_BIN", core)).resolve(strict=True)
     with TemporaryDirectory(prefix="nx-udp-") as tmp:
         root = Path(tmp)
         cert, _ = make_cert(root)

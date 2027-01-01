@@ -13,6 +13,9 @@ export namespace cli {
         std::span<DnsProtection const> = {},std::uint64_t config_generation = 0) -> relay::DnsRouting;
     [[gnu::cold]] auto configure_outbounds(relay::Server&,config::Config const&,std::span<DnsProtection const>,
         std::uint64_t config_generation = 0) -> std::expected<void,std::string>;
+    [[nodiscard, gnu::cold]] auto start_outbound_context(config::Config const&, std::span<DnsProtection const>,
+        std::size_t selected_outbound)
+        -> std::expected<std::unique_ptr<relay::Server>, std::string>;
     // Build all outbound TunnelFactories once per generation so multiple listeners
     // share one immutable SharedOutboundsHandle without duplicating profiles or credentials.
     [[nodiscard, gnu::cold]] auto build_shared_outbounds(config::Config const&,std::span<DnsProtection const>,
@@ -123,7 +126,7 @@ export namespace cli {
             };
             auto const* a = find(running, left);
             auto const* b = find(candidate, right);
-            if (!a || !b || a->name != b->name || a->kind != b->kind || a->config != b->config) return {};
+            if (!a || !b || a->name != b->name || a->config != b->config) return {};
             Dependencies deps(running, *a);
             if (deps != Dependencies(candidate, *b)) return {};
             return deps;
@@ -242,7 +245,7 @@ export namespace cli {
         config::Config const& running, config::Config const& candidate) noexcept -> bool {
         using namespace masque_reload_detail;
         auto is_nonreload_ep = [](config::NamedEndpoint const& ep) noexcept {
-            return ep.kind == config::EndpointKind::masque_server || ep.is_system();
+            return ep.kind() == config::EndpointKind::http3_server || ep.is_system();
         };
         std::size_t ri = 0, ci = 0;
         bool has_sys_client = false;
@@ -253,9 +256,8 @@ export namespace cli {
             if (rd != cd) return false;
             if (rd) break;
             auto const &re = running.endpoints[ri++], &ce = candidate.endpoints[ci++];
-            if (re.name != ce.name || re.kind != ce.kind) return false;
-            if (re.config != ce.config) return false;
-            if (re.kind == config::EndpointKind::masque_server) {
+            if (re.name != ce.name || re.config != ce.config) return false;
+            if (re.kind() == config::EndpointKind::http3_server) {
                 auto const& server = std::get<config::Http3ServerEndpoint>(re.config);
                 auto host = host_stream(server.application);
                 if (host && !same_chain(running, candidate, host, {})) return false;
@@ -270,7 +272,7 @@ export namespace cli {
                 }
                 continue;
             }
-            if (re.kind == config::EndpointKind::ip_listener) continue;
+            if (re.kind() == config::EndpointKind::ip_listener) continue;
             has_sys_client = true;
             Dependencies deps(running, re);
             if (deps != Dependencies(candidate, ce) ||
@@ -360,7 +362,7 @@ namespace cli {
                     maybe(value.ca_file);
                     self.add(value.auth_key_file);
                     for (auto const& path : value.profile_ca_files) self.add(path);
-                } else if constexpr (std::derived_from<T, config::TlsIpEndpoint>) {
+                } else if constexpr (std::same_as<T, config::TlsIpEndpoint>) {
                     self.add(value.ca_file);
                 } else if constexpr (std::same_as<T, config::IpListenerEndpoint>) {
                     self.add(value.certificate_file);

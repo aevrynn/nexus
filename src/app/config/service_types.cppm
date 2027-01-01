@@ -31,8 +31,17 @@ export namespace config {
             return kdl::OptionBlock::parse(text);
         }
         static constexpr auto mixed_options_error = "plugin options cannot combine opaque text with a KDL block";
-        // Only the generic text ABI and the mesh configuration fingerprint
-        // need the wire representation. Other factories borrow the subtree.
+        // A credential listener uses this exact method as part of its UDP
+        // replay identity. Never discard extra fields when normalizing it.
+        [[nodiscard]] auto listener_method() const noexcept -> std::string_view {
+            if (!structured_options) return options;
+            auto fields = structured_options.nodes();
+            if (!options.empty() || fields.size() != 1 || fields.front().name != "method") return {};
+            auto* value = kdl::scalar(fields.front());
+            return value && !value->contains('\0') ? std::string_view(*value) : std::string_view{};
+        }
+        // Only the mesh configuration fingerprint needs the wire
+        // representation. All factories borrow option views.
         [[nodiscard]] auto option_text(std::string& storage) const -> std::expected<std::string_view, std::string> {
             if (!structured_options) return options;
             if (!options.empty()) return std::unexpected(mixed_options_error);
@@ -41,7 +50,7 @@ export namespace config {
             storage = std::move(*result);
             return storage;
         }
-        static auto valid_builtin(std::string_view id) noexcept -> bool {
+        static auto valid_protocol_id(std::string_view id) noexcept -> bool {
             return nx_protocol_id_valid(id.data(), id.size());
         }
         static constexpr auto valid_alias(std::string_view id) noexcept -> bool {
@@ -167,18 +176,6 @@ export namespace config {
         auto operator==(BridgeServiceConfig const&) const -> bool = default;
     };
 
-    struct TorServiceConfig {
-        std::string socks_host = "127.0.0.1";
-        std::uint16_t socks_port = 9050;
-        std::string control_host = "127.0.0.1";
-        std::uint16_t control_port = 9051;
-        std::string control_password;
-        std::string cookie_hex;
-        bool isolate_streams = true;
-        bool allow_remote_socks = false;
-        auto operator==(TorServiceConfig const&) const -> bool = default;
-    };
-
     struct ServicesConfig {
         std::vector<PluginService> plugins;
         std::optional<MemoryWatchdogConfig> memory_watchdog;
@@ -187,12 +184,11 @@ export namespace config {
         std::optional<AcmeServiceConfig> acme;
         std::optional<ReverseTunnelServiceConfig> reverse_tunnel;
         std::optional<BridgeServiceConfig> bridge;
-        std::optional<TorServiceConfig> tor;
         auto operator==(ServicesConfig const&) const -> bool = default;
 
         [[nodiscard]] auto any_configured() const noexcept -> bool {
             return !plugins.empty() || memory_watchdog || listener_users || sni_demux ||
-                   acme || reverse_tunnel || bridge || tor;
+                   acme || reverse_tunnel || bridge;
         }
     };
 }

@@ -33,6 +33,5 @@ export namespace relay::plugin {
         -> std::expected<PreparedListener, std::string>;
 
     // The owner must keep its input snapshot alive through the synchronous call.
-    [[nodiscard]] auto publish_users(Profile const& profile,
-        std::span<std::shared_ptr<ListenerAccount> const> users, std::size_t width) -> bool;
+    [[nodiscard]] auto publish_users(Profile const& profile, std::span<nx_listener_user const> users) -> bool;
 }

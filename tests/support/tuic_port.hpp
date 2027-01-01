@@ -32,7 +32,7 @@ namespace tuic_test {
             std::format("authentication {{ {}; }}\n{}\n",authentication,fields));
         if (!block) throw std::runtime_error(block.error());
         auto bound = qa::Binding::load(
-            {.library="builtin:tuic",.structured_options=std::move(*block)},server,nullptr);
+            {.library="module:tuic",.structured_options=std::move(*block)},server,nullptr);
         if (!bound) throw std::runtime_error(bound.error());
         return std::move(*bound);
     }

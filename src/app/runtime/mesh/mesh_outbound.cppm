@@ -126,7 +126,7 @@ export namespace cli::mesh_outbound {
         bool needs_login = false;
         std::string auth_url;
     };
-    [[nodiscard]] auto endpoint_status(std::string_view endpoint_tag) noexcept -> EndpointStatus;
+    [[nodiscard]] auto endpoint_status(std::string_view endpoint_tag, std::string* default_url = nullptr) noexcept -> EndpointStatus;
     [[nodiscard]] auto endpoint_generation(std::string_view endpoint_tag) noexcept -> std::uint64_t;
 
     class ScopedRegistryStaging {

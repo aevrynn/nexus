@@ -103,7 +103,7 @@ namespace naive_test {
             static constexpr nx_extension extension{NX_HTTP_STREAM_EXTENSION, &wrapper};
             static constexpr nx_protocol_v4 probe{
                 .version = NX_PROTOCOL_ABI, .size = sizeof(nx_protocol_v4),
-                .capabilities = NX_INBOUND | NX_OUTBOUND | NX_KDL_OPTIONS,
+                .capabilities = NX_INBOUND | NX_OUTBOUND,
                 .extensions = &extension, .extension_count = 1, .name = "test-naive-http"
             };
             static bool const installed = relay::register_module(&probe);
@@ -113,9 +113,9 @@ namespace naive_test {
         template<class Config, class F>
         static auto run(Config cfg, F fn) -> std::expected<void, std::string> {
             if (!install()) return std::unexpected("HTTP stream plugin unavailable");
-            if (!cfg.plugin || cfg.plugin->library != "builtin:naive")
+            if (!cfg.plugin || cfg.plugin->library != "module:naive")
                 return std::unexpected("missing Naive HTTP plugin binding");
-            cfg.plugin->library = "builtin:test-naive-http";
+            cfg.plugin->library = "module:test-naive-http";
             bool reached = false;
             auto check = [&](Binding binding) { reached = true; fn(binding); };
             auto invoke = +[](void* ptr, Binding b) { (*static_cast<decltype(check)*>(ptr))(b); };

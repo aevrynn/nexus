@@ -1,4 +1,5 @@
 #include "../include/nexus/protocol_multiplex.h"
+#include "../include/nexus/protocol_keyed.h"
 import std;
 import config;
 import config.kdl_common;
@@ -19,7 +20,7 @@ namespace {
     int failures = 0;
 
     auto ssh_field(config::PluginSpec const& spec, std::string_view name, std::string_view expected) -> bool {
-        if (spec.library != "builtin:ssh" || !spec.options.empty()) return false;
+        if (spec.library != "module:ssh" || !spec.options.empty()) return false;
         auto nodes = spec.structured_options.nodes();
         auto it = std::ranges::find(nodes, name, &config::kdl::Node::name);
         auto value = it != nodes.end() ? config::kdl::scalar(*it) : nullptr;
@@ -87,7 +88,8 @@ namespace {
         auto reference = crypto::digest(crypto::Hash::sha256, transcript.buf);
         expect(reference && std::ranges::equal(*reference, hash), "150A: exchange transcript digest");
 
-        ssh::PacketPadding padding{ssh_test::services()};
+        auto const& services = ssh_test::services();
+        ssh::PacketPadding padding{services, nx_key_openssh_chacha20_poly1305(&services)};
         for (auto kind : {ssh::CipherKind::chacha20_poly1305, ssh::CipherKind::aes256_gcm, ssh::CipherKind::aes128_gcm}) {
             auto keys = [&]() { return ssh_test::direction(kind, secret, hash, hash, true); };
             ssh::PacketCipher enc(padding), dec(padding);
@@ -104,12 +106,19 @@ namespace {
                     expect(!enc.needs_rekey(remaining) && enc.needs_rekey(remaining + 1),
                            "150A: rekey before crossing the 1 GiB boundary");
                 }
-                auto length = dec.length(std::span(packet).first<4>());
-                expect(length && *length == packet.size(), "150A: AEAD length");
                 auto tampered = packet;
+                std::size_t length{};
+                auto prefix = dec.open_prefix(std::span(packet).first<4>(), length);
+                expect(prefix && prefix->empty() && length == packet.size() && packet == tampered,
+                       "150A: AEAD length from an untouched header");
                 tampered.back() ^= 0x01;
-                expect(!dec.open(tampered), "150A: reject tampered tag at the correct sequence number");
-                auto plain = dec.open(packet);
+                expect(!dec.open_prefix(tampered, length), "150A: reject tampered tag at the correct sequence number");
+                if (kind == ssh::CipherKind::chacha20_poly1305) {
+                    tampered.back() ^= 0x01;
+                    expect(tampered == packet, "150A: authentication failure leaves the SSH ciphertext intact");
+                }
+                auto plain = dec.open_prefix(packet, length);
+                expect(plain && length == packet.size(), "150A: consume one complete packet");
                 if (peer) {
                     ssh::Writer frame;
                     frame.message(ssh::Message::data).u32(*peer).string(payload);
@@ -132,9 +141,11 @@ namespace {
             expect(active && !enc.needs_rekey() && enc.seal(packet, payload), "non-strict rekey above 2^30");
             if (packet.size() >= 20) {
                 auto copy = packet;
-                expect(!reset.open(copy), "strict rekey resets the nonce sequence");
-                auto data = dec.open(packet);
-                expect(data && std::ranges::equal(*data, payload), "non-strict high sequence roundtrip");
+                std::size_t length{};
+                expect(!reset.open_prefix(copy, length) && copy == packet, "strict rekey resets the nonce sequence");
+                auto data = dec.open_prefix(packet, length);
+                expect(data && length == packet.size() && std::ranges::equal(*data, payload),
+                       "non-strict high sequence roundtrip");
             }
         }
 

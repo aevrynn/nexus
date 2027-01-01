@@ -3,7 +3,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "protocol_inline.h"
-#include "protocol_runtime.h"
+#include "protocol_udp_batch.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -63,6 +63,23 @@ typedef struct nx_wg_callbacks {
     int (*send_udp)(void *, const nx_socket_address *, const uint8_t *, size_t);
     int (*receive_udp)(void *, nx_socket_address *, uint8_t *, size_t capacity, size_t *length);
 } nx_wg_callbacks;
+
+/* Optional factory paired with NX_WIREGUARD_PORT_ABI on the same descriptor.
+   Do not append fields to nx_wg_callbacks: create copies it by value.
+   The batch table and its context are borrowed until port destruction.
+   Policy, auxiliary packets and relay dispatch still use the base callbacks.
+   Use the original port's operations, including destroy, for this handle. */
+#define NX_WIREGUARD_BATCH_EXTENSION "nexus.wireguard.batch"
+#define NX_WIREGUARD_BATCH_ABI 1u
+typedef struct nx_wireguard_batch_v1 {
+    uint32_t version, size;
+    nx_wg_port *(*create)(const struct nx_host_v1 *, const uint8_t key[32], const nx_wg_callbacks *,
+                          const nx_udp_batch_v1 *);
+} nx_wireguard_batch_v1;
+
+NX_SDK_INLINE int nx_wireguard_batch_valid(const nx_wireguard_batch_v1 *p) {
+    return p && p->version == NX_WIREGUARD_BATCH_ABI && p->size >= sizeof(*p) && p->create;
+}
 
 /* All int results return 1 on success, 0 otherwise, except enqueue_ip.
    A generation of zero denotes no peer. create copies key and callbacks.

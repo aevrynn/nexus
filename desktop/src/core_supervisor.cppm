@@ -71,7 +71,7 @@ export namespace desktop {
         [[nodiscard]] auto elevated_session(this CoreSupervisor const& self) noexcept -> bool;
         [[nodiscard]] auto using_persistent_helper(this CoreSupervisor const& self) noexcept -> bool;
         [[nodiscard]] auto last_start_cancelled(this CoreSupervisor const& self) noexcept -> bool;
-        [[nodiscard]] auto binary_path(this CoreSupervisor const& self) noexcept -> std::filesystem::path const&;
+        [[nodiscard]] auto binary_path(this CoreSupervisor const& self) -> std::filesystem::path;
         auto set_binary_path(this CoreSupervisor& self, std::filesystem::path binary) -> void;
         auto set_runtime_dirs(this CoreSupervisor& self, std::filesystem::path data_dir, std::filesystem::path log_dir) -> void;
         [[nodiscard]] auto start(

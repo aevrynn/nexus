@@ -40,13 +40,13 @@ routing { final "grp"; }
             require(proxy.plugin && proxy.plugin->library == library && proxy.multiplex, "multiplex on expected plugin");
             return *proxy.multiplex;
         };
-        auto const& vless = multiplex(0, "builtin:vless");
+        auto const& vless = multiplex(0, "module:vless");
         require(vless.protocol == config::MultiplexProtocol::smux_v2 &&
                 vless.max_connections == 4 && vless.min_streams == 2 &&
                 vless.max_streams == 16 && vless.padding && vless.only_tcp, "vless outbound multiplex");
-        require(multiplex(1, "builtin:shadowsocks").protocol == config::MultiplexProtocol::smux_v2, "ss mux v2");
-        require(!multiplex(2, "builtin:trojan").enabled, "trojan mux disabled");
-        require(multiplex(3, "builtin:snell").protocol == config::MultiplexProtocol::smux_v2, "snell mux");
+        require(multiplex(1, "module:shadowsocks").protocol == config::MultiplexProtocol::smux_v2, "ss mux v2");
+        require(!multiplex(2, "module:trojan").enabled, "trojan mux disabled");
+        require(multiplex(3, "module:snell").protocol == config::MultiplexProtocol::smux_v2, "snell mux");
 
         auto wrap_out = [](std::string_view body) {
             return std::string(R"kdl(

@@ -30,7 +30,7 @@ def write_pw(path: pathlib.Path, pw: str) -> pathlib.Path:
 
 
 def check_fetch(nexus, port, config=None, *, expect_timeout=False):
-    tools = os.environ.get("NEXUS_TOOLS_BIN") or nexus.with_name("nxc")
+    tools = os.environ.get("NEXUS_TOOLS_BIN") or nexus
     args = [tools, "tools", "fetch", f"http://127.0.0.1:{port}/", "--json"]
     if config:
         args += ["--config", config, "--outbound", "hc"]

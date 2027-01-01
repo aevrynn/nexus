@@ -95,7 +95,7 @@ namespace cli {
             return acme_cache_dir(root, {}, domain);
         }
 
-        struct TailscaleCertProviderState {
+        struct MeshCertProviderState {
             std::string name;
             std::string endpoint_tag;
             std::shared_ptr<void> credential;
@@ -110,8 +110,8 @@ namespace cli {
             auto publish_validated_bundle(std::string_view domain, cert_provider_detail::IssuedCertBundle const& bundle,
                                           logging::Runtime* logs, std::uint64_t expected_generation = 0)
                 -> std::expected<std::uint64_t, std::string> {
-                // M-10: Validate PEM pair on a temporary slot AND authorize/store against Tailscale CertDomains
-                // and endpoint generation BEFORE mutating the live TLS AtomicServerCredential!
+                // Validate the PEM pair, authorized domains and endpoint generation
+                // before replacing the active TLS credential.
                 if (auto valid = cert_provider_detail::validate_credential_pem(bundle.cert_pem, bundle.key_pem); !valid)
                     return std::unexpected(valid.error());
                 mesh_outbound::CertPem cert;
@@ -137,7 +137,7 @@ namespace cli {
                 }
                 if (logs) {
                     logs->emit(logging::Level::info, logging::Domain::core, 102, {},
-                        "Tailscale certificate-provider '{}' updated for '{}' from endpoint '{}' (generation={})",
+                        "Mesh certificate-provider '{}' updated for '{}' from endpoint '{}' (generation={})",
                         name, domain, endpoint_tag, published_gen);
                 }
                 return published_gen;
@@ -197,15 +197,15 @@ namespace cli {
                 }
                 if (logs) {
                     logs->emit(logging::Level::info, logging::Domain::core, 102, {},
-                        "Tailscale certificate-provider '{}' updated from endpoint '{}' (generation={})",
+                        "Mesh certificate-provider '{}' updated from endpoint '{}' (generation={})",
                         name, endpoint_tag, published_gen);
                 }
                 return true;
             }
         };
 
-        auto tick_tailscale_cert_provider(void* raw, std::uint64_t now_ms, logging::Runtime& logs) noexcept -> void {
-            auto* st = static_cast<TailscaleCertProviderState*>(raw);
+        auto tick_mesh_cert_provider(void* raw, std::uint64_t now_ms, logging::Runtime& logs) noexcept -> void {
+            auto* st = static_cast<MeshCertProviderState*>(raw);
             if (!st) return;
             if (st->last_poll_ms != 0 && now_ms - st->last_poll_ms < 500) return;
             st->last_poll_ms = now_ms;
@@ -260,39 +260,37 @@ namespace cli {
         return it == reg.entries.end() ? nullptr : it->second;
     }
 
-    auto init_tailscale_certificate_provider(config::CertificateProviderConfig const& cfg, logging::Runtime& logs,
+    auto init_mesh_certificate_provider(config::CertificateProviderConfig const& cfg, logging::Runtime& logs,
                                              std::shared_ptr<void> shared_credential)
         -> std::expected<ServiceHandle, std::string> {
-        if (cfg.kind != config::CertificateProviderKind::tailscale)
-            return std::unexpected("unsupported certificate-provider kind");
         if (cfg.endpoint_tag.empty())
-            return std::unexpected("Tailscale certificate-provider '" + cfg.name + "' requires endpoint tag");
+            return std::unexpected("Mesh certificate-provider '" + cfg.name + "' requires endpoint tag");
         auto cred = shared_credential ? std::move(shared_credential) : cert_provider_detail::make_credential_erased();
         if (!cred)
-            return std::unexpected("Tailscale certificate-provider '" + cfg.name + "' requires the tls build feature");
-        auto st = std::make_unique<TailscaleCertProviderState>();
+            return std::unexpected("Mesh certificate-provider '" + cfg.name + "' requires the tls build feature");
+        auto st = std::make_unique<MeshCertProviderState>();
         st->name = cfg.name;
         st->endpoint_tag = cfg.endpoint_tag;
         st->credential = std::move(cred);
         (void)st->sync_now({}, &logs);
-        return ServiceHandle::create(std::move(st), &tick_tailscale_cert_provider);
+        return ServiceHandle::create(std::move(st), &tick_mesh_cert_provider);
     }
 
-    auto tailscale_cert_provider_generation(ServiceHandle const& handle) noexcept -> std::uint64_t {
-        auto const* st = static_cast<TailscaleCertProviderState const*>(handle.state.get());
+    auto mesh_cert_provider_generation(ServiceHandle const& handle) noexcept -> std::uint64_t {
+        auto const* st = static_cast<MeshCertProviderState const*>(handle.state.get());
         return st ? cert_provider_detail::credential_generation(st->credential) : 0;
     }
 
-    auto tailscale_cert_provider_domains(ServiceHandle const& handle) -> std::vector<std::string> {
-        auto const* st = static_cast<TailscaleCertProviderState const*>(handle.state.get());
+    auto mesh_cert_provider_domains(ServiceHandle const& handle) -> std::vector<std::string> {
+        auto const* st = static_cast<MeshCertProviderState const*>(handle.state.get());
         return st ? mesh_outbound::cert_domains(st->endpoint_tag) : std::vector<std::string>{};
     }
 
-    auto tailscale_cert_provider_install_pem(
+    auto mesh_cert_provider_install_pem(
         ServiceHandle& handle, std::string_view domain, std::string_view cert_pem, std::string_view key_pem,
         std::int64_t not_before_epoch, std::int64_t not_after_epoch) -> std::expected<std::uint64_t, std::string> {
-        auto* st = static_cast<TailscaleCertProviderState*>(handle.state.get());
-        if (!st) return std::unexpected("Tailscale certificate-provider handle is empty");
+        auto* st = static_cast<MeshCertProviderState*>(handle.state.get());
+        if (!st) return std::unexpected("Mesh certificate-provider handle is empty");
         cert_provider_detail::IssuedCertBundle bundle;
         bundle.cert_pem.assign(cert_pem);
         bundle.key_pem.assign(key_pem);
@@ -302,13 +300,13 @@ namespace cli {
         return st->publish_validated_bundle(domain, bundle, nullptr);
     }
 
-    auto tailscale_cert_provider_set_dns01(
+    auto mesh_cert_provider_set_dns01(
         ServiceHandle& handle, std::string_view domain, std::string_view txt_value,
         std::chrono::steady_clock::time_point deadline,
         functional::move_only_function<void(std::expected<void, std::string>)> done) -> void {
-        auto* st = static_cast<TailscaleCertProviderState*>(handle.state.get());
+        auto* st = static_cast<MeshCertProviderState*>(handle.state.get());
         if (!st) {
-            if (done) done(std::unexpected("Tailscale certificate-provider handle is empty"));
+            if (done) done(std::unexpected("Mesh certificate-provider handle is empty"));
             return;
         }
         mesh_outbound::cert_set_dns_txt(st->endpoint_tag, domain, txt_value, deadline, std::move(done));
@@ -325,34 +323,34 @@ namespace cli {
         -> std::expected<std::string, std::string> {
         if (args.size() < 2) return std::unexpected("missing ACME action or endpoint");
         auto [action, tag] = std::pair{args[0], args[1]};
-        TailscaleCertProviderState* state = nullptr;
+        MeshCertProviderState* state = nullptr;
         for (auto& handle : services_) {
-            if (handle.tick != &tick_tailscale_cert_provider || !handle.state) continue;
-            auto* st = static_cast<TailscaleCertProviderState*>(handle.state.get());
+            if (handle.tick != &tick_mesh_cert_provider || !handle.state) continue;
+            auto* st = static_cast<MeshCertProviderState*>(handle.state.get());
             if (st->endpoint_tag == tag) { state = st; break; }
         }
-        if (!state) return std::unexpected("unknown Tailscale certificate provider");
+        if (!state) return std::unexpected("unknown Mesh certificate provider");
         auto generation = mesh_outbound::endpoint_generation(tag);
         auto domains = mesh_outbound::cert_domains(tag);
-        if (!generation || domains.empty()) return std::unexpected("Tailscale certificate domains are not ready");
+        if (!generation || domains.empty()) return std::unexpected("Mesh certificate domains are not ready");
         auto id = std::to_string(generation);
         if (action == "domains" && args.size() == 2) {
             for (auto const& name : domains) {
                 if (name.empty() || name.find_first_of("\r\n") != std::string::npos)
-                    return std::unexpected("invalid Tailscale certificate domain");
+                    return std::unexpected("invalid Mesh certificate domain");
                 id += "\n" + name;
             }
             return id;
         }
-        if (args.size() < 3 || args[2] != id) return std::unexpected("stale Tailscale endpoint generation");
+        if (args.size() < 3 || args[2] != id) return std::unexpected("stale Mesh endpoint generation");
         using Clock = std::chrono::steady_clock;
         if (action == "txt" && args.size() == 5) {
             if (!std::ranges::contains(domains, args[3]) || args[4].size() != 43 ||
                 !std::ranges::all_of(args[4], [](unsigned char c) {
                     return std::isalnum(c) || c == '-' || c == '_';
-                })) return std::unexpected("invalid Tailscale ACME challenge");
+                })) return std::unexpected("invalid Mesh ACME challenge");
             if (state->dns_result && !state->dns_result->load() && Clock::now() < state->dns_deadline)
-                return std::unexpected("Tailscale DNS update in progress");
+                return std::unexpected("Mesh DNS update in progress");
             state->dns_deadline = Clock::now() + std::chrono::seconds(15);
             state->dns_result = std::make_shared<std::atomic<int>>(0);
             mesh_outbound::cert_set_dns_txt(tag, args[3], args[4], state->dns_deadline,
@@ -363,17 +361,17 @@ namespace cli {
             int status = state->dns_result->load();
             if (status > 0) return std::string("done");
             if (!status && Clock::now() < state->dns_deadline) return std::string("pending");
-            return std::unexpected("Tailscale DNS update failed or timed out");
+            return std::unexpected("Mesh DNS update failed or timed out");
         }
         if (action == "install" && args.size() == 3) {
             auto dir = acme_cache_dir(mesh_outbound::cert_state_dir(tag), socket, domains.front());
             auto bundle = cert_provider_detail::load_persisted_cert_bundle(dir);
             auto now = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
             if (!bundle || bundle->not_before_epoch > now || bundle->not_after_epoch <= now)
-                return std::unexpected("Tailscale credential unavailable or expired");
+                return std::unexpected("Mesh credential unavailable or expired");
             for (auto const& name : domains)
                 if (!std::ranges::contains(bundle->domains, name))
-                    return std::unexpected("Tailscale credential missing authorized domain");
+                    return std::unexpected("Mesh credential missing authorized domain");
             for (auto const& name : domains) {
                 auto live = mesh_outbound::cert_get(tag, name, now);
                 if (live && live->cert_pem == bundle->cert_pem &&
@@ -409,7 +407,6 @@ namespace cli {
         }
         if (auto ok = add(cfg.reverse_tunnel, init_reverse_tunnel_service); !ok) return ok;
         if (auto ok = add(cfg.bridge, init_bridge_service); !ok) return ok;
-        if (auto ok = add(cfg.tor, init_tor_service); !ok) return ok;
         for (auto const& service : cfg.plugins) {
             // Mounted handlers belong to the HTTP control executor. Their
             // directory and cache outlive the ordinary service stop phase.
@@ -464,7 +461,7 @@ namespace cli {
         CertificateProviderScope const& scope,
         logging::Runtime& logs) -> std::expected<void, std::string> {
         for (auto const& cp : providers) {
-            auto h = init_tailscale_certificate_provider(cp, logs, scope.find(cp.name));
+            auto h = init_mesh_certificate_provider(cp, logs, scope.find(cp.name));
             if (!h) { stop(); return std::unexpected(std::move(h.error())); }
             services_.push_back(std::move(*h));
         }

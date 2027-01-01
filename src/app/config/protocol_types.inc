@@ -12,9 +12,8 @@
             "openconnect", "wireguard", "tailscale", "openvpn-client", "openvpn-server", "masque-client",
             "masque-server"
         };
-        static constexpr std::array<std::string_view, 8> service_types{
-            "memory-watchdog", "listener-users", "sni-demux", "acme", "reverse-tunnel", "bridge", "tor",
-            "derp-server"
+        static constexpr std::array<std::string_view, 6> service_types{
+            "memory-watchdog", "listener-users", "sni-demux", "acme", "reverse-tunnel", "bridge"
         };
         static constexpr std::array<std::string_view, 13> reserved_names{
             "plugin", "library", "libraries", "reference", "default", "inbound", "outbound", "endpoint",

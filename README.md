@@ -26,8 +26,7 @@ Nexus 是用 C++26 编写的代理内核和多端客户端。独立内核 `nxd` 
 
 | 用途 | 软件包 | 安装的程序 |
 | --- | --- | --- |
-| 独立运行或部署[系统服务](docs/operations/linux-service.md) | `nexus` | 全协议内核 `nxd`，提供 `run`、`check` 和 `version`。系统服务为 `nxd.service`。 |
-| 导入配置、管理订阅或查询本地控制面 | `nexus-tools` | 可独立安装的[管理工具 `nxc`](docs/reference/cli.md)，自带按需加载的协议模块。 |
+| 独立运行或部署[系统服务](docs/operations/linux-service.md) | `nexus` | 全协议内核 `nxd`，包含运行、校验和[管理命令](docs/reference/cli.md)。系统服务为 `nxd.service`。 |
 | 使用桌面应用 | `nexus-desktop` | 图形界面 `nxui` 和随包的转发内核 `nxd`。 |
 
 从旧版升级时，先查看[服务迁移说明](packaging/README.md)。配置目录仍为 `/etc/nexus`。请将脚本、服务覆盖和监控中引用的旧命令改成上表中的名称。TLS 浏览器指纹使用 `chrome`、`firefox` 等[规范名称](docs/configuration/outbounds.md#22-utls-fingerprint-规范名称)，不再接受带版本号的 KDL 名称。
@@ -36,7 +35,7 @@ Linux 发布包动态链接 glibc 2.39 或更高版本，使用系统分配器�
 
 [插件 SDK](tools/plugin-sdk/README.md) 提供公共 ABI 头文件、C++26 模块源码、安装工具和离线 KDL 表单。Linux、Windows 和 macOS 允许在本地原生配置中声明可信的[外部协议插件](docs/reference/protocol-plugins.md)。Android 和 iOS 仅使用应用签名包内提供的协议。
 
-含 `proxy-providers` 或策略组 `use` 的清单先用 `nxc provider sync -c manifest.kdl -o config.kdl` 生成原生配置，再交给 `nxd check` 和 `nxd run`。macOS、Windows 独立命令行版和默认开发构建使用 `nxd` 执行管理命令。
+含 `proxy-providers` 或策略组 `use` 的清单先用 `nxd provider sync -c manifest.kdl -o config.kdl` 生成原生配置，再交给 `nxd check` 和 `nxd run`。
 
 ## 选择客户端
 
@@ -47,7 +46,7 @@ Linux 发布包动态链接 glibc 2.39 或更高版本，使用系统分配器�
 | [Linux 与 Windows 桌面](desktop/README.md) | 启动 `nxui`，使用随包内核 `nxd`，或[连接本机服务](desktop/README.md#连接已有服务)。 |
 | [Android](android/README.md) | 通过系统 `VpnService` 接管流量，支持快捷设置。 |
 | [macOS 与 iOS](apple/README.md) | 使用 SwiftUI 客户端和系统隧道扩展。安装要求见平台说明。 |
-| [Web 控制台](web/README.md) | 用 `nxc dashboard export <新目录>` 导出页面，将 `dashboard-root` 指向该目录。 |
+| [Web 控制台](web/README.md) | 用 `nxd dashboard export <新目录>` 导出页面，将 `dashboard-root` 指向该目录。 |
 
 ## 配置和运维
 

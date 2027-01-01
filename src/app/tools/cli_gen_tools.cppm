@@ -24,7 +24,6 @@ export namespace cli {
         -> std::expected<std::string, std::string>;
 
     auto nexus_tools_udp_probe(int argc, char** argv) -> int;
-    auto nexus_tools_fetch(int argc, char** argv) -> int;
 
     auto nexus_generate(int argc, char** argv) -> int;
     auto nexus_tools(int argc, char** argv) -> int;

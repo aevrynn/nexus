@@ -200,7 +200,7 @@
             R"(derp-server max-peers=32 listen-host="127.0.0.1" listen-port=0 stun-enabled=#true stun-port=0 config-path="{}")",
             path.string()));
         require(options.has_value(), "DERP service options");
-        services.plugins.push_back({"relay", {.library = "builtin:derp", .structured_options = std::move(*options)}});
+        services.plugins.push_back({"relay", {.library = "module:derp", .structured_options = std::move(*options)}});
         cli::OptionalServicesRuntime runtime;
         auto started = runtime.start(services, logs, {.defer_admission = true});
         require(started.has_value(), started ? "" : started.error());

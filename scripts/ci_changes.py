@@ -29,7 +29,7 @@ LIVE_TESTS = {
 }
 
 # Include the plugins and import paths exercised by linux-live, including
-# Snell profiles converted by nxc. Match complete names so STUN does not select TUN.
+# Snell profiles converted by nxd. Match complete names so STUN does not select TUN.
 LIVE_IMPLEMENTATION = re.compile(
     r"plugins/(?:vpn/(?:masque|openconnect|openvpn|wireguard)"
     r"|proxy/(?:anytls|hysteria2|naive|shadowsocks|shadowtls|snell|trojan|tuic|vless))/"

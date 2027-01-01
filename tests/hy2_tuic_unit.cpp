@@ -172,7 +172,7 @@ routing {{ final "tuic-out" }}
             auto id_in = tuic ? std::format(R"(uuid-file="{}")",tmp.uuid) : std::string{};
             auto id_out = tuic ? std::format(R"(uuid-file "{}";)",tmp.uuid) : std::string{};
             auto document = std::format(R"kdl(
-libraries {{ library "sample" builtin="{}"; }}
+libraries {{ - "sample" module="{}"; }}
 inbounds {{
     sample "entry" {{
         transport "quic"
@@ -198,7 +198,7 @@ routing {{ final "exit"; }}
             auto& in = *parsed->inbounds[0].quic_app;
             auto& out = parsed->quic_app_outbounds[0].config;
             if (in.label != config::QuicAppInbound::Label::plugin || in.principals != std::vector<std::string>{"u1"} ||
-                in.plugin.library != "builtin:" + std::string(type) || out.plugin.library != in.plugin.library ||
+                in.plugin.library != "module:" + std::string(type) || out.plugin.library != in.plugin.library ||
                 !in.plugin.structured_options || !out.plugin.structured_options) return 24;
             // Only the application subtree is projected. The credential index
             // must preserve the order of properties and child arguments alike.

@@ -263,15 +263,15 @@ namespace {
             return entry && entry->protocol == config::TcpProxyProtocol::plugin && entry->plugin &&
                 entry->plugin->library == library;
         };
-        check(matches(find("stls-v3"), "builtin:shadowtls"), "parsed ShadowTLS plugin outbound");
+        check(matches(find("stls-v3"), "module:shadowtls"), "parsed ShadowTLS plugin outbound");
         auto* vless = find("vl-ws");
-        check(matches(vless, "builtin:vless") && vless->tls && !vless->tls->tls_fragment.enabled &&
+        check(matches(vless, "module:vless") && vless->tls && !vless->tls->tls_fragment.enabled &&
               vless->tls->tls_fragment.record_fragment, "VLESS record fragmentation only");
         auto* trojan = find("tr-grpc");
-        check(matches(trojan, "builtin:trojan") && trojan->tls && trojan->tls->tls_fragment.enabled &&
+        check(matches(trojan, "module:trojan") && trojan->tls && trojan->tls->tls_fragment.enabled &&
               !trojan->tls->tls_fragment.record_fragment, "Trojan TCP segmentation only");
         check(conv->first.contains("tls-record-fragment=#true"), "route-options preserves TLS record fragmentation");
-        check(matches(find("snell-v4"), "builtin:snell") && matches(find("snell-v6"), "builtin:snell"),
+        check(matches(find("snell-v4"), "module:snell") && matches(find("snell-v6"), "module:snell"),
               "parsed Snell v4 and v6 plugin outbounds");
         auto* tor = find("tor-out");
         check(tor && tor->protocol == config::TcpProxyProtocol::socks5 && !tor->udp && tor->port == 9150,

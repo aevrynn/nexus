@@ -38,7 +38,9 @@ namespace ss_test {
             services_.monotonic_ns = [] { return tick_; };
             services_.unique_id = [](std::uint64_t* out) { *out = next_++; return 0; };
             std::array keys{ss2022::view(key), ss2022::view(identity)};
-            auto config = ss2022::Profile::create(services_, NX_OUTBOUND, NX_PACKET_NATIVE, method,
+            auto crypto = ss2022::Crypto::resolve(services_, method);
+            if (!crypto) return;
+            auto config = ss2022::Profile::create(*crypto, NX_OUTBOUND, NX_PACKET_NATIVE,
                 std::span{keys}.first(identity.empty() ? 1 : 2));
             if (!config) return;
             profile_ = std::move(*config);

@@ -10,20 +10,21 @@ import relay.module_loader;
 
 namespace relay::plugin {
     auto ListenerBinding::load(config::PluginSpec const& spec) -> std::expected<ListenerBinding, std::string> {
-        if (!spec.host || spec.host->key_files.size() != 1 || spec.structured_options || spec.options.empty() ||
+        auto method = spec.listener_method();
+        if (!spec.host || spec.host->key_files.size() != 1 || method.empty() ||
             !spec.host->outbound.empty() || !spec.host->password_file.empty() || spec.host->tls ||
             spec.host->quic || spec.host->server)
-            return std::unexpected("credential listener requires one host-key-file and scalar options");
+            return std::unexpected("credential listener requires one host-key-file and one method");
         auto descriptor = plugin_descriptor(spec.library, spec.protocol, NX_INBOUND);
         if (!descriptor) return std::unexpected(std::move(descriptor.error()));
         auto const* keyed = nx_protocol_keyed(*descriptor);
         auto const* listener = nx_protocol_listener(*descriptor);
-        if (!nx_keyed_valid(keyed) || !keyed->prepare || (listener && !nx_listener_valid(listener)))
+        if (!nx_keyed_valid(keyed) || !keyed->max_keys || (listener && !nx_listener_valid(listener)))
             return std::unexpected("invalid credential listener ABI");
         if (spec.native_datagrams && (!(keyed->modes & NX_PACKET_NATIVE) || !listener || !listener->packets ||
                 listener->packets->framing != NX_SOCKS_ADDRESS || !((*descriptor)->capabilities & NX_DATAGRAMS)))
             return std::unexpected("credential listener does not support native UDP");
-        return ListenerBinding{*descriptor, listener, spec.options, keyed->modes};
+        return ListenerBinding{*descriptor, listener, std::string(method), keyed->modes};
     }
 
     auto ListenerBinding::prepare(std::span<std::uint8_t const> key,
@@ -54,19 +55,10 @@ namespace relay::plugin {
         return handle;
     }
 
-    auto publish_users(Profile const& profile, std::span<std::shared_ptr<ListenerAccount> const> users,
-        std::size_t width) -> bool {
-        std::vector<nx_listener_user> entries;
-        entries.reserve(users.size());
-        for (auto const& entry : users) {
-            if (entry->key_len != width || entry->removed.load(std::memory_order_acquire) ||
-                !entry->enabled.load(std::memory_order_acquire)) continue;
-            entries.push_back({entry->username.data(), entry->username.size(),
-                {entry->key.data(), entry->key_len}, entry->token});
-        }
+    auto publish_users(Profile const& profile, std::span<nx_listener_user const> users) -> bool {
         // An empty overlay still requires directory authentication. In
         // particular, removing the last user must never admit the main key.
-        return profile.listener->users(profile.configuration, entries.data(), entries.size(), 1) == NX_READY;
+        return profile.listener->users(profile.configuration, users.data(), users.size(), 1) == NX_READY;
     }
 
     auto prepare_listener(config::PluginSpec const& spec, config::KeyedInbound const& settings)

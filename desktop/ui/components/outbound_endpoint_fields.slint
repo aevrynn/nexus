@@ -68,7 +68,7 @@ export component OutboundEndpointFields inherits VerticalLayout {
         HorizontalLayout {
             spacing: 6px;
             Text { width: 62px; text: I18n.t("控制面", "Control"); font-size: 12px; color: Theme.text-secondary; vertical-alignment: center; }
-            NexusInput { horizontal-stretch: 1; mono: true; text: root.ep.ts-control-url; placeholder-text: "https://controlplane.tailscale.com"; edited(v) => { root.ep.ts-control-url = v; } }
+            NexusInput { horizontal-stretch: 1; mono: true; text: root.ep.ts-control-url; placeholder-text: I18n.t("留空使用默认服务器", "Leave blank for the default server"); edited(v) => { root.ep.ts-control-url = v; } }
         }
         HorizontalLayout {
             spacing: 6px;

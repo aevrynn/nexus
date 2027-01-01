@@ -53,7 +53,7 @@ The executable paths below select the forwarding program. Slint clients link the
 - **Strict Package & Service Separation**:
   - Standalone Core packages (`nexus` `.deb` / `.rpm` / `.pkg.tar.zst`) install `/usr/bin/nxd` and ship `systemd` units (`/usr/lib/systemd/system/nxd.service`, `nxd@.service`, and `/usr/lib/sysusers.d/nexus.conf` for static `User=nexus`/`Group=nexus`) using `/etc/nexus`, `/var/lib/nexus`, `/var/cache/nexus`, and `/run/nexus` (user-invoked CLI uses `~/.config/nexus`, `~/.local/share/nexus`, `~/.cache/nexus`, `~/.local/state/nexus`, `$XDG_RUNTIME_DIR/nexus`).
   - Linux 的 18 个公共 C ABI 协议模块随包安装。独立服务使用 `/usr/lib/nexus/`，桌面包使用 `/usr/lib/nexus-desktop/`。手动部署时请保留[目录结构](../../packaging/README.md#随包协议模块)。
-  - The optional `nexus-tools` package installs `/usr/bin/nxc` for management commands and local IPC.
+  - The service package uses `/usr/bin/nxd` for management commands and local IPC.
   - Desktop GUI packages (`nexus-desktop` `.deb` / `.rpm` / `.pkg.tar.zst`) install `/usr/bin/nxui` without systemd service units. They bundle a private core binary at `/usr/lib/nexus-desktop/nxd` (or `/usr/libexec/nexus-desktop/nxd` on libexec-convention distros) and supervise it strictly as a user-session child process (or via the desktop TUN helper when TUN is enabled).
 - **Core Binary Resolution Order (`nxui`)**:
   1. Explicit user override (`core_binary_path` in host bootstrap settings).

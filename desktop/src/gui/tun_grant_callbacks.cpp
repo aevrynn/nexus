@@ -10,7 +10,7 @@ import :controls;
 namespace desktop_ui_helpers {
     auto bind_tun_grant_callbacks(WorkspaceUiContext& ws_ctx) -> void {
         ws_ctx.ui.on_grant_tun_privilege([&ws_ctx] {
-            if (ws_ctx.lifecycle_busy.exchange(true, std::memory_order_acq_rel)) return;
+            if (ws_ctx.applying_config || ws_ctx.lifecycle_busy.exchange(true, std::memory_order_acq_rel)) return;
             auto busy_guard = std::make_shared<ScopedBusyGuards>(&ws_ctx.lifecycle_busy);
             bool const en = is_en_ui(ws_ctx.ui);
             auto const data_dir = ws_ctx.paths.data_dir;
@@ -47,7 +47,7 @@ namespace desktop_ui_helpers {
         });
 
         ws_ctx.ui.on_revoke_tun_privilege([&ws_ctx] {
-            if (ws_ctx.lifecycle_busy.exchange(true, std::memory_order_acq_rel)) return;
+            if (ws_ctx.applying_config || ws_ctx.lifecycle_busy.exchange(true, std::memory_order_acq_rel)) return;
             auto busy_guard = std::make_shared<ScopedBusyGuards>(&ws_ctx.lifecycle_busy);
             bool const en = is_en_ui(ws_ctx.ui);
             bool const tun_active = ws_ctx.ui.get_tun_enabled();

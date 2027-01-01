@@ -125,10 +125,10 @@ async def verify_loader(binary, root, reject, running, build_fixture):
     symlink = stage / "nxd-same.so"
     symlink.symlink_to(installed)
     declarations = f'''libraries {{
-    library "image" path="{installed}"
-    library "linked" path="{alias}"
-    library "again" path="{symlink}"
-    library "package" builtin="wireguard"
+    - "image" path="{installed}"
+    - "linked" path="{alias}"
+    - "again" path="{symlink}"
+    - "package" module="wireguard"
 }}'''
     def selected(name):
         return document(proxy, declarations, f'image.{name} "vpn" {{ options {{ reflect #true; }} }}')
@@ -212,7 +212,7 @@ async def verify_listener(binary, root, reject, running, build_fixture):
     os.link(root / binary.name, host)
     plugin = build_fixture(stage / "nxd-openvpn.so", source="protocol_listener.cppm")
     cfg = stage / "gateway.kdl"
-    declarations = f'libraries {{ library "gateway" path="{plugin}"; }}'
+    declarations = f'libraries {{ - "gateway" path="{plugin}"; }}'
     for network in ("tcp", "udp"):
         front = free_port(socket.SOCK_STREAM)
         port = free_port(socket.SOCK_STREAM if network == "tcp" else socket.SOCK_DGRAM)
@@ -262,7 +262,7 @@ log { privacy "verbose"; }
 
     for inbound in ("tuic", "echo"):
         outbound = "echo" if inbound == "tuic" else "tuic"
-        declaration = f'libraries {{ library "echo" path="{image}"; }}\n'
+        declaration = f'libraries {{ - "echo" path="{image}"; }}\n'
         server.write_text(common + (declaration if inbound == "echo" else "") + f'''
 inbounds {{ {inbound} "gateway" {{
     listen host="{HOST}" port={gateway}
@@ -313,7 +313,7 @@ async def verify_mesh(binary, root, reject, running, build_fixture):
     ephemeral #true
     ca-file "{root}/server.crt"
 '''
-    libraries = f'libraries {{ library "custom" path="{image}"; }}'
+    libraries = f'libraries {{ - "custom" path="{image}"; }}'
     external = f'custom "vpn" {{ {fields} transport "mesh"; options {{ echo #true; }} }}'
     native = f'tailscale "vpn" {{ {fields} echo #true; }}'
     # Both mesh implementations must reject a truncated WireGuard port,
@@ -411,7 +411,7 @@ async def verify_control_service(binary, root, reject, running, loaded, control,
     panel = control.rstrip() + ' cors-allow-origin="https://panel.example"\n' + f'''
 workers 1
 log {{ privacy "verbose"; }}
-libraries {{ library "panel" builtin="ssmapi"; }}
+libraries {{ - "panel" module="ssmapi"; }}
 services {{
     listener-users cache-path="{target}"
     panel "users" {{ control-http "/server/v1" "/manage" users=#true; }}

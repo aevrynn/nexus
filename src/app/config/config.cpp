@@ -155,13 +155,7 @@ namespace config {
                 if (!parsed) return std::unexpected(std::move(parsed.error()));
                 result.ntp=std::move(*parsed);
             } else if (node.name == "services") {
-                bool derp = std::ranges::contains(node.children, "derp-server", &Node::name);
                 if (auto ok=parse_services_node(node,result.services); !ok) return ok;
-                if (derp) require("derp-server", ProtocolRole::service);
-                if (result.services.tor) {
-                    require("tor", ProtocolRole::service);
-                    require("tor", ProtocolRole::outbound);
-                }
             } else if (node.name == "certificate-providers") {
                 if (auto ok=parse_certificate_providers_node(node,result.certificate_providers); !ok)
                     return ok;
@@ -219,7 +213,7 @@ namespace config {
             } else if (node.name == "endpoint") {
                 if (auto parsed = append_endpoint(node, result.endpoints); !parsed) return parsed;
                 if (auto type = text_property(node, "type"); type && *type != "plugin")
-                    require(endpoint_kind_name(result.endpoints.back().kind), ProtocolRole::endpoint);
+                    require(*type, ProtocolRole::endpoint);
             } else if (node.name == "routing") {
                 if (route) return error("only one routing node is supported");
                 if (auto parsed = routing(node, route.emplace()); !parsed) return parsed;
@@ -232,7 +226,7 @@ namespace config {
         document->clear();
         if (auto mounts = validate_service_mounts(result.services, result.control_http.has_value()); !mounts)
             return mounts;
-        if (result.workers > 16 && std::ranges::any_of(result.endpoints, [](auto const& ep) { return ep.kind == EndpointKind::mesh; }))
+        if (result.workers > 16 && std::ranges::any_of(result.endpoints, [](auto const& ep) { return ep.kind() == EndpointKind::mesh; }))
             return error("Mesh endpoint supports at most 16 workers");
         if (auto applied=apply_state_options(result); !applied) return applied;
         if (auto certs=apply_certificate_defaults(result); !certs) return certs;

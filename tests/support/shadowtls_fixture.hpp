@@ -86,7 +86,7 @@ namespace shadowtls_test {
     }
 
     inline auto plugin_spec(std::string_view options) -> config::PluginSpec {
-        return {.library = "builtin:shadowtls",
+        return {.library = "module:shadowtls",
                 .structured_options = config::PluginSpec::parse_options(options).value()};
     }
 

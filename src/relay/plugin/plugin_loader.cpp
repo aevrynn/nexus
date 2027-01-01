@@ -4,6 +4,7 @@ module;
 #include "../../../include/nexus/protocol_admission.h"
 #include "../../../include/nexus/protocol_control.h"
 #include "../../../include/nexus/protocol_control_http.h"
+#include "../../../include/nexus/protocol_endpoint.h"
 #include "../../../include/nexus/protocol_services.h"
 #include "../../../include/nexus/protocol_multiplex.h"
 #include "../../../include/nexus/protocol_secure_stream.h"
@@ -111,16 +112,6 @@ namespace relay::plugin {
         return {};
     }
 
-    auto bind_control(std::string_view name, nx_options_v1 const* options) -> std::expected<Handle,std::string> {
-        auto root = module_descriptor(name, NX_SERVICE);
-        if (!root) return std::unexpected(std::move(root.error()));
-        if (!nx_protocol_control(*root)) return std::unexpected("service has no control commands");
-        auto profile = new_profile(*root);
-        if (!profile) return std::unexpected(std::move(profile.error()));
-        if (auto ok = prepare_service(**profile, options); !ok) return std::unexpected(std::move(ok.error()));
-        return std::move(*profile);
-    }
-
     static auto reject_host_options(config::PluginSpec const& spec, bool password, bool keys) noexcept -> bool {
         if (!spec.host) return false;
         auto const& host = *spec.host;
@@ -131,7 +122,7 @@ namespace relay::plugin {
     [[gnu::cold, clang::minsize]] static auto bind_role(Descriptor api, config::PluginSpec const& spec, std::uint32_t role, bool udp,
                           bool tls_carrier, std::string_view password_file,
                           config::TcpProxyTls const* tls_options = nullptr, ListenerResources* resources = nullptr,
-                          ConfigurationBatch* batch = nullptr)
+                          ConfigurationBatch* batch = nullptr, config::TcpProxyOutbound const* server = nullptr)
         -> std::expected<Handle, std::string> {
         if (!(api->capabilities & role) || (udp && !(api->capabilities & NX_DATAGRAMS)))
             return std::unexpected("unsupported plugin role or transport");
@@ -167,7 +158,7 @@ namespace relay::plugin {
             }
             auto mode = spec.native_datagrams ? NX_PACKET_NATIVE :
                 (udp || (keyed && role == NX_INBOUND && (keyed->modes & NX_PACKET_STREAM))) ? NX_PACKET_STREAM : 0u;
-            auto ok = prepare_filter(*profile, role, mode, spec, resources, {}, batch);
+            auto ok = prepare_filter(*profile, role, mode, spec, resources, batch, server);
             if (!ok) return std::unexpected(std::move(ok.error()));
             if (role == NX_INBOUND && !tls_carrier &&
                 (profile->requirements & (NX_REQUIRE_TLS | NX_REQUIRE_TLS13 |
@@ -183,7 +174,7 @@ namespace relay::plugin {
 #endif
             if (mux && role == NX_INBOUND) return std::unexpected("multiplex listener requires TLS and authentication");
             Options options;
-            if (auto ok = options.assign(spec); !ok) return std::unexpected(std::move(ok.error()));
+            if (auto ok = options.assign(spec, server); !ok) return std::unexpected(std::move(ok.error()));
             if (!password_file.empty()) options.add_password(password_file);
             auto ready = mux ? prepare_multiplex(*profile, role, tls_carrier, options.get())
                              : prepare_service(*profile, options.get());
@@ -194,13 +185,13 @@ namespace relay::plugin {
             }
             return profile;
         }
-        if (!setup && !api->configure)
+        auto const* factory = setup ? nullptr : nx_protocol_configure(api);
+        if (!setup && !nx_configure_valid(factory))
             return std::unexpected("plugin requires a different carrier");
-        if (bool(spec.structured_options) != bool(api->capabilities & NX_KDL_OPTIONS))
-            return std::unexpected("plugin options format mismatch");
         auto transport = !setup && connection ? api->transport : nullptr;
         bool const local_accept = transport && role == NX_INBOUND && transport->accept_local;
-        if (role == NX_ENDPOINT && !api->endpoint)
+        auto* endpoint = role == NX_ENDPOINT ? nx_protocol_endpoint_control(api) : nullptr;
+        if (role == NX_ENDPOINT && !endpoint)
             return std::unexpected("plugin requires an IP port carrier");
         if (setup) {
             if ((setup->requirements & NX_SETUP_TLS) && !tls_carrier)
@@ -278,19 +269,20 @@ namespace relay::plugin {
             credential = std::make_shared<Credential>(std::move(*hash));
         }
         auto host = credential ? &credential->host : &services;
-        std::string storage;
-        auto text = spec.option_text(storage);
-        if (!text) return std::unexpected(std::move(text.error()));
-        if (setup) {
-            Options options;
-            if (passwords) options.add_password(password_file);
-            profile->configuration = setup->prepare(host, text->data(), text->size(), options.get()->passwords);
-        } else {
-            profile->configuration = api->configure(host, role, text->data(), text->size());
+        Options options;
+        if (auto ok = options.assign(spec, server); !ok) return std::unexpected(std::move(ok.error()));
+        if (passwords) {
+            if (options.get()->passwords) return std::unexpected("setup options cannot add password files");
+            options.add_password(password_file);
         }
-        if (!profile->configuration) return std::unexpected("plugin rejected configuration");
-        if (role == NX_ENDPOINT && api->endpoint->size >= offsetof(nx_endpoint_v2, stop) + sizeof(api->endpoint->stop))
-            profile->stop_endpoint = api->endpoint->stop;
+        profile->configuration = setup ? setup->prepare(host, options.get())
+                                       : factory->configure(host, role, options.get());
+        if (!profile->configuration) {
+            if (auto field = options.error(); !field.empty()) return std::unexpected("invalid plugin option: " + field);
+            return std::unexpected("plugin rejected configuration");
+        }
+        if (endpoint && NX_ENDPOINT_CONTROL_HAS(endpoint, stop))
+            profile->stop_endpoint = endpoint->stop;
 #ifdef NEXUS_PLUGIN_QUIC
         profile->quic_identity = std::move(quic_identity);
         profile->quic_server = std::move(quic_server);
@@ -309,28 +301,31 @@ namespace relay::plugin {
             profile->records = api->records;
             if (nx_stream_has_encode_into(api->stream)) profile->encode_into = api->stream->encode_into;
         }
-        profile->datagram = role == NX_ENDPOINT ? api->datagram : nullptr;
         return profile;
     }
     static auto load_role(config::PluginSpec const& spec, std::uint32_t role, bool udp, bool tls_carrier = false,
                           config::TcpProxyTls const* tls_options = nullptr, ListenerResources* resources = nullptr,
-                          ConfigurationBatch* batch = nullptr)
+                          ConfigurationBatch* batch = nullptr, config::TcpProxyOutbound const* server = nullptr)
         -> std::expected<Handle, std::string> {
         auto loaded = plugin_descriptor(spec.library, spec.protocol, role | (udp ? NX_DATAGRAMS : 0u));
         if (!loaded) return std::unexpected(std::move(loaded.error()));
         return bind_role(*loaded, spec, role, udp, tls_carrier,
-                         spec.host ? std::string_view(spec.host->password_file) : std::string_view{}, tls_options, resources, batch);
+                         spec.host ? std::string_view(spec.host->password_file) : std::string_view{},
+                         tls_options, resources, batch, server);
     }
     auto load(config::PluginSpec const& spec, bool inbound, bool udp, bool tls_carrier,
-              config::TcpProxyTls const* tls_options, ListenerResources* resources, ConfigurationBatch* batch)
+              config::TcpProxyTls const* tls_options, ListenerResources* resources, ConfigurationBatch* batch,
+              config::TcpProxyOutbound const* server)
         -> std::expected<Handle, std::string> {
-        return load_role(spec, inbound ? NX_INBOUND : NX_OUTBOUND, udp, tls_carrier, tls_options, resources, batch);
+        return load_role(spec, inbound ? NX_INBOUND : NX_OUTBOUND, udp, tls_carrier, tls_options, resources,
+                         batch, inbound ? nullptr : server);
     }
     auto load_service(config::PluginSpec const& spec) -> std::expected<Handle, std::string> {
         return load_role(spec, NX_SERVICE, false);
     }
-    auto load_endpoint(config::PluginSpec const& spec) -> std::expected<Handle, std::string> {
-        return load_role(spec, NX_ENDPOINT, false);
+    auto load_endpoint(Descriptor api, config::PluginSpec const& spec) -> std::expected<Handle, std::string> {
+        return bind_role(api, spec, NX_ENDPOINT, false, false,
+                         spec.host ? std::string_view(spec.host->password_file) : std::string_view{});
     }
 
 }

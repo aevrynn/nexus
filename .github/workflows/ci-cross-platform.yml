@@ -446,7 +446,7 @@ jobs:
         run: |
           mkdir -p dist-glibc
           bash scripts/build-linux-glibc.sh --arch x86_64 \
-            --profile release --features io-uring --split-tools --out "dist-glibc/$BINARY"
+            --profile release --features io-uring --out "dist-glibc/$BINARY"
       - uses: ./.github/actions/linux-runtime
         id: runtime
         with:
@@ -459,9 +459,9 @@ jobs:
           retention-days: 1
 
   linux-glibc-verify:
-    name: Verify cores and management tools (io_uring/epoll)
+    name: Verify the Linux runtime and management commands (io_uring/epoll)
     env:
-      NEXUS_TOOLS_BIN: ${{ github.workspace }}/dist-glibc/nxc
+      NEXUS_TOOLS_BIN: ${{ github.workspace }}/dist-glibc/nxd
     needs: [linux-glibc-build]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -485,17 +485,17 @@ jobs:
         working-directory: mcpp/linux-glibc
         run: |
           mcpp --locked build --configure-only --profile release --target x86_64-linux-gnu \
-            --strict --features split-tools,protocol-modules,io-uring nxd nxc
+            --strict --features full,protocol-modules,io-uring nxd
       - uses: actions/download-artifact@v8
         with:
           pattern: glibc-build-*
           merge-multiple: true
           path: dist-glibc
-      - name: Verify the service, tools and protocol module digests
+      - name: Verify the executable and protocol module digests
         working-directory: dist-glibc
         run: |
           sha256sum -c nxd.sha256
-          chmod +x nxd nxc
+          chmod +x nxd
       - name: Prepare SDK loopback peers
         run: |
           if ! dpkg-query -W -f='${db:Status-Status}\n' libsodium23 openssh-server | grep -xc installed | grep -qx 2; then
@@ -506,7 +506,7 @@ jobs:
         run: |
           dist-glibc/nxd --version --json | grep -q '"io-uring"'
           NEXUS_IO_BACKEND=epoll dist-glibc/nxd --version --json | tee /dev/stderr | grep -q '"backend":"epoll"'
-          python3 tests/runtime_entry.py dist-glibc/nxd --tools "$NEXUS_TOOLS_BIN"
+          python3 tests/runtime_entry.py dist-glibc/nxd --management
           NEXUS_IO_BACKEND=epoll python3 tests/standalone_tools.py "$NEXUS_TOOLS_BIN" --layout both
           NEXUS_IO_BACKEND=epoll NEXUS_BIN="$PWD/dist-glibc/nxd" python3 tests/vless_pq_finalmask_e2e.py
           NEXUS_IO_BACKEND=epoll python3 tests/udp_protect_e2e.py dist-glibc/nxd
@@ -545,14 +545,11 @@ jobs:
             echo '| Binary | Executable bytes | Modules bytes | Total MiB |'
             echo '| --- | ---: | ---: | ---: |'
             source "$GITHUB_WORKSPACE/scripts/package-linux-files.sh"
-            for program in nxd nxc; do
-              modules=()
-              linux_module_files "$program" modules
-              stat -Lc '%n %s' "$program" "${modules[@]}" | awk '
-                NR == 1 { name = $1; exe = $2; next }
-                { modules += $2 }
-                END { printf "| `%s` | %d | %d | %.2f |\n", name, exe, modules, (exe + modules) / 1048576 }'
-            done
+            linux_module_files nxd modules
+            stat -Lc '%n %s' nxd "${modules[@]}" | awk '
+              NR == 1 { name = $1; exe = $2; next }
+              { modules += $2 }
+              END { printf "| `%s` | %d | %d | %.2f |\n", name, exe, modules, (exe + modules) / 1048576 }'
           } | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Check NXRULES v2 headers, array lengths and round trips
         run: NEXUS_IO_BACKEND=epoll python3 tests/rules_format.py "$NEXUS_TOOLS_BIN"
@@ -567,7 +564,6 @@ jobs:
           name: nexus-linux-x86_64-glibc
           path: |
             dist-glibc/nxd
-            dist-glibc/nxc
             dist-glibc/*.so
             dist-glibc/SHA256SUMS
 
@@ -612,7 +608,7 @@ jobs:
     env:
       NEXUS_IO_BACKEND: epoll
       NEXUS_BIN: ${{ github.workspace }}/dist-glibc/nxd
-      NEXUS_TOOLS_BIN: ${{ github.workspace }}/dist-glibc/nxc
+      NEXUS_TOOLS_BIN: ${{ github.workspace }}/dist-glibc/nxd
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
@@ -785,14 +781,14 @@ jobs:
           path: dist-desktop
       - name: Install Linux packaging and verification tools
         run: |
-          chmod +x dist-glibc/nxd dist-glibc/nxc dist-desktop/nxui
+          chmod +x dist-glibc/nxd dist-desktop/nxui
           sudo apt-get update -qq
           sudo apt-get install -y -qq dpkg-dev rpm patchelf libfontconfig1 libfreetype6 \
             libxkbcommon0 libgbm1 libinput10 libudev1
       - name: Build & verify split .deb and .rpm packages in parallel
         shell: bash
         run: |
-          args=(--core-bin dist-glibc/nxd --tools-bin dist-glibc/nxc
+          args=(--core-bin dist-glibc/nxd
                 --desktop-bin dist-desktop/nxui --version 0.1.0)
           if [[ -f dist-desktop/libslint_cpp.so ]]; then
             args+=(--slint-lib dist-desktop/libslint_cpp.so)
@@ -817,7 +813,7 @@ jobs:
             dist-rpm/SHA256SUMS
 
   arch-pkg:
-    name: Arch Linux Split Packages (nexus + nexus-tools + nexus-desktop)
+    name: Arch Linux Split Packages (nexus + nexus-desktop)
     needs: [linux-glibc-verify, linux-desktop-build]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -841,9 +837,9 @@ jobs:
         with:
           name: nexus-linux-desktop-bin
           path: dist-desktop
-      - name: Package split nexus, nexus-tools & nexus-desktop .pkg.tar.zst as builder
+      - name: Package split nexus and nexus-desktop .pkg.tar.zst as builder
         run: |
-          chmod +x dist-glibc/nxd dist-glibc/nxc dist-desktop/nxui
+          chmod +x dist-glibc/nxd dist-desktop/nxui
           rm -rf /tmp/nexus-arch-work "$GITHUB_WORKSPACE/dist-arch"
           mkdir -p /tmp/nexus-arch-work/out "$GITHUB_WORKSPACE/dist-arch"
           chown -R builder:builder /tmp/nexus-arch-work "$GITHUB_WORKSPACE/dist-glibc" "$GITHUB_WORKSPACE/dist-desktop"
@@ -855,7 +851,6 @@ jobs:
             fi
             bash '$GITHUB_WORKSPACE/scripts/package-linux-arch.sh' \
               --core-bin '$GITHUB_WORKSPACE/dist-glibc/nxd' \
-              --tools-bin '$GITHUB_WORKSPACE/dist-glibc/nxc' \
               --desktop-bin '$GITHUB_WORKSPACE/dist-desktop/nxui' \
               \"\${SLINT_ARG[@]}\" \
               --version 0.1.0 \
@@ -864,25 +859,22 @@ jobs:
           cp /tmp/nexus-arch-work/out/*.pkg.tar.zst /tmp/nexus-arch-work/out/SHA256SUMS "$GITHUB_WORKSPACE/dist-arch/"
           ls -lh "$GITHUB_WORKSPACE/dist-arch"
           cat "$GITHUB_WORKSPACE/dist-arch/SHA256SUMS"
-      - name: Install all three Arch packages and check file ownership
+      - name: Install both Arch packages and check file ownership
         shell: bash
         run: |
           pacman -U --noconfirm "$GITHUB_WORKSPACE"/dist-arch/*.pkg.tar.zst
           cmp dist-glibc/nxd /usr/bin/nxd
-          cmp dist-glibc/nxc /usr/bin/nxc
           cmp dist-glibc/nxd /usr/lib/nexus-desktop/nxd
           source scripts/package-linux-files.sh
           compare_linux_modules dist-glibc nxd /usr/lib/nexus
-          compare_linux_modules dist-glibc nxc /usr/lib/nexus-tools
           compare_linux_modules dist-glibc nxd /usr/lib/nexus-desktop
-          python3 tests/runtime_entry.py /usr/bin/nxd --tools /usr/bin/nxc
+          python3 tests/runtime_entry.py /usr/bin/nxd --management
           NEXUS_IO_BACKEND=epoll /usr/bin/nxd --version --json | grep -q '"backend":"epoll"'
-          /usr/lib/nexus-desktop/nxd --version --json | grep -q '"runtime-only"'
           test -x /usr/bin/nxui
           test -f /usr/lib/sysusers.d/nexus.conf
           test -f /usr/lib/systemd/system/nxd.service
           test -f /usr/lib/systemd/system/nxd@.service
-          test -f /usr/lib/systemd/system/nxc-acme.service
+          test -f /usr/lib/systemd/system/nxd-acme.service
           linux_plugin_sdk_files sdk_files
           for source in "${sdk_files[@]}"; do
             cmp "$source" "/usr/include/nexus/${source##*/}"
@@ -890,7 +882,7 @@ jobs:
           test -f /usr/share/applications/nexus-desktop.desktop
           cmp desktop/ui/icons/nexus-prism.svg /usr/share/icons/hicolor/scalable/apps/nexus-desktop.svg
           if pacman -Ql nexus-desktop | grep -E 'systemd|\.service$|/usr/bin/(nxd|nxc)$'; then
-            echo "FAIL: nexus-desktop must keep nxd private and leave systemd, nxd and nxc to other packages" >&2
+            echo "FAIL: nexus-desktop must keep nxd private and leave systemd and the public nxd to the service package" >&2
             exit 1
           fi
       - name: Upload Arch Linux split package artifacts

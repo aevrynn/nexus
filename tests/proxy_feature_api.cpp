@@ -27,16 +27,16 @@ auto main() -> int {
             ? std::errc::operation_not_supported : std::errc::invalid_argument;
         return !started && started.error() == expected;
     };
-    if (!invalid_setup("builtin:vless")) return 2;
-    if (!invalid_setup("builtin:trojan")) return 45;
-    if (!invalid_setup("builtin:anytls")) return 50;
+    if (!invalid_setup("module:vless")) return 2;
+    if (!invalid_setup("module:trojan")) return 45;
+    if (!invalid_setup("module:anytls")) return 50;
     config::TcpProxyOutbound malformed_tls{.protocol=Protocol::http_connect,
         .tls=config::TcpProxyTls{.server_name="localhost", .key_exchange=static_cast<config::TlsKeyExchange>(-1)},
         .host="127.0.0.1", .port=443};
     auto exchange = (*server)->add_tcp_proxy(malformed_tls);
     if (exchange || exchange.error() != "invalid TLS key exchange") return 3;
 
-    config::PluginSpec spec{.library="builtin:shadowsocks", .options="2022-blake3-aes-128-gcm"};
+    config::PluginSpec spec{.library="module:shadowsocks", .options="2022-blake3-aes-128-gcm"};
     auto invalid = (*server)->add_tcp_proxy({.protocol=Protocol::plugin, .plugin=spec});
     if (invalid || invalid.error() != "invalid TCP proxy outbound options") return 6;
     auto bad_key = (*server)->prepare_keyed_inbound(spec, {}, Traffic::shadowsocks, Traffic::shadowsocks_uot);

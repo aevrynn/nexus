@@ -215,21 +215,15 @@ namespace relay {
         return tunnel_ ? tunnel_->read(bytes) : closed_packet_read();
     }
     auto PacketTunnel::cancel() noexcept -> void {if(tunnel_)tunnel_->cancel();}
-    auto Server::share_outbounds(std::uint64_t config_generation, std::optional<std::size_t> service_outbound)
+    auto Server::share_outbounds(std::uint64_t config_generation)
         -> std::expected<SharedOutboundsHandle, std::string> {
         if (running || (listener && listener->is_open()) || !sessions.empty() || !workers.empty())
             return std::unexpected("stop the server before sharing outbounds");
-        if (shared_outbounds) {
-            if (service_outbound && shared_outbounds->service_outbound_index() != service_outbound)
-                return std::unexpected("cannot change a published service outbound");
-            return shared_outbounds;
-        }
+        if (shared_outbounds) return shared_outbounds;
         if (borrowed_outbounds) return std::unexpected("cannot share borrowed outbounds");
-        if (service_outbound && (*service_outbound < 2 || *service_outbound - 2 >= outbounds.size()))
-            return std::unexpected("invalid service outbound index");
         outbounds.shrink_to_fit();
         shared_outbounds = SharedOutboundsHandle(new SharedOutbounds(
-            std::move(outbounds), max_bootstrap_index, service_outbound, config_generation, std::move(endpoint_monitors)));
+            std::move(outbounds), max_bootstrap_index, config_generation, std::move(endpoint_monitors)));
         outbounds.clear();
         return shared_outbounds;
     }

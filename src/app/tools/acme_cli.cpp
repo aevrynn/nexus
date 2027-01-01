@@ -30,14 +30,14 @@ namespace {
     }
 
 #ifdef NEXUS_CONTROL_SEQPACKET
-    auto renew_tailscale(config::Config const& cfg, std::string const& tag, logging::Runtime& logs,
+    auto renew_mesh(config::Config const& cfg, std::string const& tag, logging::Runtime& logs,
                          std::stop_token stop) -> Result {
         auto const& socket = cfg.control_socket;
-        if (socket.empty()) return std::unexpected("Tailscale issuance requires control-socket");
+        if (socket.empty()) return std::unexpected("Mesh issuance requires control-socket");
         auto ep = std::ranges::find(cfg.endpoints, tag, &config::NamedEndpoint::name);
         if (ep == cfg.endpoints.end()) return std::unexpected("missing certificate endpoint");
-        auto ts = std::get_if<config::MeshEndpoint>(&ep->config);
-        if (!ts) return std::unexpected("certificate endpoint is not Tailscale");
+        auto endpoint = std::get_if<config::MeshEndpoint>(&ep->config);
+        if (!endpoint) return std::unexpected("certificate provider requires a mesh endpoint");
         std::array<std::string, 3> discover{"acme", "domains", tag};
         auto names = cli::request_local_control(socket, {}, discover, stop);
         if (!names) return std::unexpected(std::move(names.error()));
@@ -51,8 +51,8 @@ namespace {
             if (name.empty()) return std::unexpected("empty certificate domain");
             service.domains.emplace_back(name.begin(), name.end());
         }
-        if (service.domains.empty()) return std::unexpected("no Tailscale certificate domains");
-        service.state_dir = cli::acme_cache_dir(ts->state_dir, socket, service.domains.front());
+        if (service.domains.empty()) return std::unexpected("no Mesh certificate domains");
+        service.state_dir = cli::acme_cache_dir(endpoint->state_dir, socket, service.domains.front());
         std::string error;
         auto publish = [&](std::string_view domain, std::string_view value) -> bool {
             std::array<std::string, 6> add{"acme", "txt", tag, generation, std::string(domain), std::string(value)};
@@ -65,12 +65,12 @@ namespace {
                 auto status = cli::request_local_control(socket, {}, query, stop, deadline);
                 if (!status) { error = std::move(status.error()); return false; }
                 if (*status == "done") return true;
-                if (*status != "pending") { error = "invalid Tailscale challenge response"; return false; }
+                if (*status != "pending") { error = "invalid Mesh challenge response"; return false; }
                 auto wake = std::min(deadline, Clock::now() + delay);
                 if (coro::async_wait_until(wake, stop) || Clock::now() < wake) break;
                 delay = std::min(delay * 2, 500ms);
             }
-            error = "Tailscale DNS publication interrupted or timed out";
+            error = "Mesh DNS publication interrupted or timed out";
             return false;
         };
         if (auto res = renew(service, logs, stop, cli::DnsChallengePublisher{publish}); !res)
@@ -78,7 +78,7 @@ namespace {
         std::array<std::string, 4> install{"acme", "install", tag, generation};
         auto result = cli::request_local_control(socket, {}, install, stop);
         if (!result) return std::unexpected(std::move(result.error()));
-        if (*result != "installed") return std::unexpected("invalid Tailscale installation reply");
+        if (*result != "installed") return std::unexpected("invalid Mesh installation reply");
         return {};
     }
 #endif
@@ -95,7 +95,6 @@ namespace {
         auto const& acme = cfg.services.acme;
         if (acme) jobs.push_back({{}, std::max(50ms, std::chrono::milliseconds(acme->check_interval_ms))});
         for (auto const& provider : cfg.certificate_providers) {
-            if (provider.kind != config::CertificateProviderKind::tailscale) continue;
             if (std::ranges::find(jobs, provider.endpoint_tag, &Job::endpoint) == jobs.end())
                 jobs.push_back({provider.endpoint_tag, 1min});
         }
@@ -110,9 +109,9 @@ namespace {
                     Result result;
                     if (job.endpoint.empty()) result = renew(*acme, logs, stop);
 #ifdef NEXUS_CONTROL_SEQPACKET
-                    else result = renew_tailscale(cfg, job.endpoint, logs, stop);
+                    else result = renew_mesh(cfg, job.endpoint, logs, stop);
 #else
-                    else result = std::unexpected("Tailscale issuance requires local control support");
+                    else result = std::unexpected("Mesh issuance requires local control support");
 #endif
                     if (stop.stop_requested()) return 0;
                     if (!result) {

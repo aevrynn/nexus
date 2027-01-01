@@ -165,11 +165,11 @@ jobs:
           BINARY: nxd
           NEXUS_IO_BACKEND: epoll
         run: |
-          bash scripts/build-linux-glibc.sh --arch x86_64 --features io-uring --split-tools --out "dist-linux-bins/$BINARY"
+          bash scripts/build-linux-glibc.sh --arch x86_64 --features io-uring --out "dist-linux-bins/$BINARY"
           "dist-linux-bins/$BINARY" --version --json | grep -q '"backend":"epoll"'
-          python3 tests/rules_format.py dist-linux-bins/nxc
-          python3 tests/runtime_entry.py dist-linux-bins/nxd --tools dist-linux-bins/nxc
-          python3 tests/standalone_tools.py dist-linux-bins/nxc --layout both
+          python3 tests/rules_format.py dist-linux-bins/nxd
+          python3 tests/runtime_entry.py dist-linux-bins/nxd --management
+          python3 tests/standalone_tools.py dist-linux-bins/nxd --layout both
           python3 tests/protocol_plugin_e2e.py dist-linux-bins/nxd
           python3 tests/plugin_sdk.py --require-modules dist-linux-bins/nxd
       - uses: ./.github/actions/linux-runtime
@@ -207,11 +207,11 @@ jobs:
           pattern: linux-runtime-*
           merge-multiple: true
           path: dist-linux-bins
-      - name: Verify Linux runtime and tools
+      - name: Verify Linux runtime and protocol modules
         working-directory: dist-linux-bins
         run: |
           sha256sum -c nxd.sha256
-          chmod +x nxd nxc
+          chmod +x nxd
       - name: Install Linux desktop & packaging dependencies
         run: |
           sudo apt-get update -qq
@@ -233,11 +233,11 @@ jobs:
           if [[ -f "$BIN_DIR/libslint_cpp.so" ]]; then
             install -m 0755 "$BIN_DIR/libslint_cpp.so" dist-linux-bins/libslint_cpp.so
           fi
-      - name: Package Linux service, tools and desktop in .deb, .rpm and .tar.gz
+      - name: Package Linux service and desktop in .deb, .rpm and .tar.gz
         env:
           VER: ${{ needs.resolve-version.outputs.version }}
         run: |
-          args=(--core-bin dist-linux-bins/nxd --tools-bin dist-linux-bins/nxc
+          args=(--core-bin dist-linux-bins/nxd
                 --desktop-bin dist-linux-bins/nxui
                 --version "$VER")
           if [[ -f dist-linux-bins/libslint_cpp.so ]]; then args+=(--slint-lib dist-linux-bins/libslint_cpp.so); fi
@@ -292,8 +292,8 @@ jobs:
         run: |
           bins="$GITHUB_WORKSPACE/dist-linux-bins"
           (cd "$bins" && sha256sum -c nxd.sha256)
-          chmod +x "$bins/nxd" "$bins/nxc"
-          args=(--only "$ONLY" --core-bin "$bins/nxd" --tools-bin "$bins/nxc" --version "$VER")
+          chmod +x "$bins/nxd"
+          args=(--only "$ONLY" --core-bin "$bins/nxd" --version "$VER")
           if [[ "$ONLY" == both ]]; then
             chmod +x "$bins/nxd" "$bins/nxui"
             args+=(--desktop-bin "$bins/nxui")
@@ -305,14 +305,11 @@ jobs:
           pacman -U --noconfirm release-arch/*.pkg.tar.zst
           source scripts/package-linux-files.sh
           compare_linux_modules "$bins" nxd /usr/lib/nexus
-          compare_linux_modules "$bins" nxc /usr/lib/nexus-tools
           cmp "$bins/nxd" /usr/bin/nxd
-          cmp "$bins/nxc" /usr/bin/nxc
           NEXUS_IO_BACKEND=epoll /usr/bin/nxd --version --json | grep -q '"backend":"epoll"'
           if [[ "$ONLY" == both ]]; then
             compare_linux_modules "$bins" nxd /usr/lib/nexus-desktop
             cmp "$bins/nxd" /usr/lib/nexus-desktop/nxd
-            /usr/lib/nexus-desktop/nxd --version --json | grep -q '"runtime-only"'
           fi
       - name: Upload Arch .pkg.tar.zst release assets
         uses: ./.github/actions/upload-build
@@ -702,7 +699,7 @@ jobs:
           test -s release-final/benchmark-epoll.json
           test -s release-final/benchmark-io_uring.json
           # An upload glob can succeed when only part of a split package set exists.
-          for name in nexus nexus-tools nexus-desktop; do
+          for name in nexus nexus-desktop; do
             test -s "release-final/${name}_${VER}-1_amd64.deb"
             test -s "release-final/$name-${VER//-/.}-1.x86_64.rpm"
             test -s "release-final/$name-${VER//-/.}-1-x86_64.pkg.tar.zst"

@@ -7,8 +7,9 @@ import encoding.json;
 import platform.ip_address;
 import platform.os_socket;
 import sniff.stun;
-
-extern "C" auto nexus_tools_fetch_entry(int argc, char** argv) -> int;
+#ifdef NEXUS_HTTP_CLIENT
+import cli.tools_fetch;
+#endif
 
 namespace cli {
     namespace {
@@ -96,10 +97,6 @@ namespace cli {
         return std::unexpected("STUN probe failed or timed out");
     }
 
-    auto nexus_tools_fetch(int argc, char** argv) -> int {
-        return ::nexus_tools_fetch_entry(argc, argv);
-    }
-
     auto nexus_tools(int argc, char** argv) -> int {
         auto usage = [] {
             std::cerr << "usage:\n  " << cli::management_binary << " tools connect <host:port> [--timeout-ms N]\n"
@@ -110,7 +107,14 @@ namespace cli {
         if (argc < 2 || std::string_view(argv[1]) == "--help") { usage(); return argc < 2 ? 2 : 0; }
         std::string_view sub = argv[1];
         if (sub == "udp-probe") return nexus_tools_udp_probe(argc - 1, argv + 1);
-        if (sub == "fetch") return nexus_tools_fetch(argc - 1, argv + 1);
+        if (sub == "fetch") {
+#ifdef NEXUS_HTTP_CLIENT
+            return fetch::tools_fetch_main(argc - 1, argv + 1);
+#else
+            std::cerr << management_binary << " tools fetch requires the http-client build feature\n";
+            return 1;
+#endif
+        }
         auto parse_u32 = [](std::string_view s) -> std::optional<std::uint32_t> {
             std::uint32_t v = 0;
             auto [end, ec] = std::from_chars(s.data(), s.data() + s.size(), v);

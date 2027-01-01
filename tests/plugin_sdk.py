@@ -148,15 +148,16 @@ assert.throws(() => renderKdl(info,p,{...values, port:"65536"}));
 assert.throws(() => validate({...info,library:'x" {}'}));
 assert.throws(() => validate({...info,library:"a".repeat(256)}));
 assert.throws(() => validate({...info,protocols:[{...p,name:"a.b"}]}));
-assert.throws(() => validate({library:"local", builtin:"bad.name",protocols:[p]}));
-assert.throws(() => validate({library:"local", builtin:"a".repeat(256),protocols:[p]}));
+assert.throws(() => validate({library:"local", module:"bad.name",protocols:[p]}));
+assert.throws(() => validate({library:"local", module:"a".repeat(256),protocols:[p]}));
 assert.throws(() => validate({...info,protocols:[p,p]}));
 assert.throws(() => validate({...info,path:"relative.so"}));
 assert.throws(() => renderKdl(info,p,{...values,fields:{mode:"x\n"}}));
 for (const role of ["inbounds","services","endpoints","outbounds"]) {
     const q = {role,fields:[{name:"a",type:"integer"},{name:"b",type:"boolean"}]};
-    const data = validate({library:"probe",builtin:"local",protocols:[q]});
+    const data = validate({library:"probe",module:"local",protocols:[q]});
     const text = renderKdl(data,q,{...values,fields:{a:"42",b:"true"}});
+    assert(text.includes('- "probe" module="local"'));
     assert(text.includes(role + " {") && text.includes("a 42") && text.includes("b #true"));
 }
 assert.throws(() => renderKdl(info,p,{...values,fields:{mode:"invalid"}}));

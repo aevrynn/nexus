@@ -129,7 +129,7 @@ namespace config {
             if (token_prop && (!token_file || !absolute_path(*token_file) || token_file->ends_with('/')))
                 return error("control bearer-token-file must be an absolute file path");
             if (dash_prop && (!dash_root || dash_root->empty() || *dash_root == "embedded" || dash_root->contains('\0') || dash_root->contains("..")))
-                return error("control dashboard-root requires a directory (run nxc dashboard export <directory>)");
+                return error("control dashboard-root requires a directory (run nxd dashboard export <directory>)");
             if (!loopback && !token_file)
                 return error("non-loopback control http-listen requires bearer-token-file");
             bool metrics_on = false;
@@ -167,17 +167,25 @@ namespace config {
         return {};
     }
 
-    auto parse_control_http(std::string_view input)
-        -> std::expected<std::optional<ControlHttpConfig>, std::string> {
+    auto parse_launch_settings(std::string_view input) -> std::expected<LaunchSettings, std::string> {
         auto document = kdl::read_document(input);
         if (!document) return std::unexpected(std::move(document.error()));
         Config config;
+        bool tun = false;
         for (auto const& node : *document) {
-            if (node.name != "control") continue;
-            if (auto parsed = parse_process_option(node, config); !parsed)
-                return std::unexpected(std::move(parsed.error()));
+            if (node.name == "control") {
+                if (auto parsed = parse_process_option(node, config); !parsed)
+                    return std::unexpected(std::move(parsed.error()));
+            } else if (node.name == "inbounds" && !tun) {
+                // Match both KDL forms before normalize_groups expands shorthand.
+                tun = std::ranges::any_of(node.children, [](Node const& child) {
+                    if (child.name != "inbound") return child.name == "tun";
+                    auto type = text_property(child, "type");
+                    return type && *type == "tun";
+                });
+            }
         }
-        return std::move(config.control_http);
+        return LaunchSettings{std::move(config.control_http), tun};
     }
 
     // The KDL writer terminates every top-level node with a newline. Reuse

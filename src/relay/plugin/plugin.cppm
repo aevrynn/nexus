@@ -27,25 +27,6 @@ import utility;
 import net.record_reader;
 
 export namespace relay::plugin {
-    using EndpointNetwork = nx_endpoint_network;
-    using EndpointApi = nx_endpoint_v2;
-    using EndpointStatus = nx_endpoint_status;
-    inline constexpr auto status_abi = NX_STATUS_ABI;
-    inline constexpr auto status_latency = NX_STATUS_LATENCY, status_peers = NX_STATUS_PEERS, status_login = NX_STATUS_NEEDS_LOGIN;
-    inline constexpr auto status_pending = NX_STATUS_PENDING;
-    inline constexpr auto target_size = offsetof(nx_endpoint_v2, target_command) + sizeof(nx_endpoint_v2::target_command);
-    inline constexpr auto exits_size = offsetof(nx_endpoint_v2, exits) + sizeof(nx_endpoint_v2::exits);
-    inline constexpr auto targeted = NX_ENDPOINT_SELECT_EXIT | NX_ENDPOINT_PING;
-    inline constexpr auto command_size = offsetof(nx_endpoint_v2, command) + sizeof(nx_endpoint_v2::command);
-    inline constexpr auto endpoint_actions = std::array{
-        std::pair{"reconnect", NX_ENDPOINT_RECONNECT}, std::pair{"login", NX_ENDPOINT_LOGIN},
-        std::pair{"logout", NX_ENDPOINT_LOGOUT}, std::pair{"cancel", NX_ENDPOINT_CANCEL},
-        std::pair{"select-exit", NX_ENDPOINT_SELECT_EXIT}, std::pair{"ping", NX_ENDPOINT_PING},
-        std::pair{"close-idle", NX_ENDPOINT_CLOSE_IDLE}};
-    inline constexpr int accepted = NX_ACTION_ACCEPTED, busy = NX_ACTION_BUSY, stale = NX_ACTION_STALE, unavailable = NX_ACTION_UNAVAILABLE;
-    inline constexpr auto status_size = offsetof(nx_endpoint_v2, status) + sizeof(nx_endpoint_v2::status);
-    using DatagramView = nx_datagram_view;
-    using DatagramApi = nx_datagram_v1;
     using TaskDone = nx_task_done;
     using TaskAddress = nx_ip_address;
     using Lifecycle = nx_lifecycle_v1;
@@ -142,12 +123,11 @@ export namespace relay::plugin {
         nx_stream_v1 const* stream{};
         nx_record_v1 const* records{};
         decltype(nx_stream_v1::encode_into) encode_into{};
-        DatagramApi const* datagram{};
         Lifecycle const* lifecycle{};
         nx_transport_v1 const* transport{};
         nx_stream_pool_v1 const* pool{};
         nx_stream_cache_policy cache{};
-        nx_setup_v1 const* setup{};
+        nx_setup_v2 const* setup{};
         nx_listener_v1 const* listener{};
         nx_record_v1 const* first_record{};
         nx_packet_filter_v1 const* filter{};
@@ -188,18 +168,17 @@ export namespace relay::plugin {
     using Handle = std::shared_ptr<Profile const>;
     auto load(config::PluginSpec const&, bool inbound, bool udp, bool tls = false,
               config::TcpProxyTls const* tls_options = nullptr, ListenerResources* resources = nullptr,
-              ConfigurationBatch* batch = nullptr)
+              ConfigurationBatch* batch = nullptr, config::TcpProxyOutbound const* server = nullptr)
         -> std::expected<Handle, std::string>;
     auto read_key(std::string_view path, std::span<std::uint8_t> output)
         -> std::expected<std::size_t, std::string>;
     auto bind_keyed(Descriptor, bool inbound, std::string_view method,
                     std::span<KeyView const> keys, std::uint32_t mode) -> std::expected<Handle, std::string>;
-    auto bind_control(std::string_view module, nx_options_v1 const*) -> std::expected<Handle, std::string>;
     auto run_exchange(Profile const&, void*, StreamIo&, Deadline, std::stop_token) -> capy::task<bool>;
 
     inline constexpr auto log_info = NX_LOG_INFO, log_warn = NX_LOG_WARN, log_error = NX_LOG_ERROR;
     auto load_service(config::PluginSpec const&) -> std::expected<Handle, std::string>;
-    auto load_endpoint(config::PluginSpec const&) -> std::expected<Handle, std::string>;
+    auto load_endpoint(Descriptor, config::PluginSpec const&) -> std::expected<Handle, std::string>;
 
     using Text = nx_text_view;
     using AdmissionResult = nx_admission_result;
@@ -208,7 +187,7 @@ export namespace relay::plugin {
     inline constexpr auto network_udp = NX_UDP;
     struct Admission {
         Handle multiplex, filter;
-        nx_admission_v1 const* api{};
+        nx_admission_v2 const* api{};
         std::unique_ptr<void, void (*)(void*)> listener{nullptr, nullptr};
         std::vector<std::string> owned_alpn;
         std::vector<std::string_view> preferences;
@@ -222,31 +201,7 @@ export namespace relay::plugin {
 
     // Scoped to one configuration build. Views retain their parent even if
     // the outbound table destroys the base factory first.
-    class EndpointProfiles {
-        std::map<std::string_view, Handle, std::less<>> bases_;
-    public:
-        auto load(std::string_view name, config::PluginEndpoint const& ep) -> std::expected<Handle, std::string> {
-            if (ep.exit_parent.empty()) {
-                auto base = load_endpoint(ep.spec);
-                if (base) bases_.emplace(name, *base);
-                return base;
-            }
-            auto it = bases_.find(ep.exit_parent);
-            if (it == bases_.end()) return std::unexpected("missing plugin identity");
-            auto const& base = it->second;
-            auto const& api = *base->api->endpoint;
-            if (api.size < offsetof(nx_endpoint_v2, derive_exit) + sizeof(api.derive_exit) || !api.derive_exit)
-                return std::unexpected("plugin does not support exit views");
-            auto view = std::make_shared<Profile>(base->api, nullptr, base->handshake_capacity, base->result_capacity);
-            view->parent = base;
-            auto cfg = api.derive_exit(base->configuration, ep.exit_node.data(), ep.exit_node.size());
-            if (!cfg || cfg == base->configuration) return std::unexpected("plugin rejected exit view");
-            view->configuration = cfg;
-            view->datagram = base->datagram;
-            view->stop_endpoint = base->stop_endpoint;
-            return view;
-        }
-    };
+    using EndpointProfiles = std::map<std::string_view, Handle, std::less<>>;
 
     using Destination = std::optional<net::ProxyAddress>;
 
@@ -438,7 +393,8 @@ export namespace relay::plugin {
 namespace relay::plugin {
     auto new_profile(Descriptor api) -> std::expected<std::shared_ptr<Profile>, std::string>;
     auto prepare_filter(Profile&, std::uint32_t role, std::uint32_t mode,
-                        config::PluginSpec const&, ListenerResources*, std::span<KeyView const> keys, ConfigurationBatch*)
+                        config::PluginSpec const&, ListenerResources*, ConfigurationBatch*,
+                        config::TcpProxyOutbound const* server = nullptr)
         -> std::expected<void, std::string>;
     auto prepare_multiplex(Profile&, std::uint32_t role, bool secure, nx_options_v1 const*)
         -> std::expected<void, std::string>;

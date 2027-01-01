@@ -30,7 +30,7 @@ async def verify_setup(binary, root, running, reject, build_fixture):
     tls = f'tls {{ server-name "localhost"; ca-file "{cert}"; verify #true; }}'
     auth = f'host-password-file "{password}"'
     text = base + f'''
-libraries {{ library "demo" path="{library}"; }}
+libraries {{ - "demo" path="{library}"; }}
 inbounds {{ socks5 "local" {{ listen host="127.0.0.1" port={client_port}; authentication "none"; }}; }}
 outbounds {{
     direct
@@ -46,8 +46,8 @@ routing {{ final "up"; }}
     for body, error in (
         (text.replace(tls, ""), "requires authenticated TLS"),
         (text.replace(auth, ""), "requires host-password-file"),
-        (text.replace(auth, auth + '; options "unused"'), "plugin rejected configuration"),
-        (text.replace(auth, f'host-password-file "{root}/not-present"'), "plugin rejected configuration"),
+        (text.replace(auth, auth + '; options "unused"'), "invalid plugin option: options"),
+        (text.replace(auth, f'host-password-file "{root}/not-present"'), "invalid plugin option: host-password-file"),
         (text.replace(tls, tls.replace("verify #true", 'verify #true; alpn "http/1.1"') +
                       '; transport "grpc" { service-name "rpc"; }'), "requires HTTP/2 ALPN"),
     ):
@@ -74,7 +74,7 @@ routing {{ final "up"; }}
         'transport "grpc" { service-name "rpc"; authority "localhost"; }',
     ):
         server.write_text(base + f'''
-libraries {{ library "incoming" path="{library}"; }}
+libraries {{ - "incoming" path="{library}"; }}
 inbounds {{ incoming "server" {{
     listen host="127.0.0.1" port={server_port}
     authentication {{ user "tester" password-file="{password}"; }}
@@ -102,10 +102,10 @@ routing {{ final "direct"; }}
     # No request codec, conventional wire header or hard-coded UDP framing.
     alternate = host.with_name("nxd-trojan.so")
     native_server = server.read_text().replace(
-        f'libraries {{ library "incoming" path="{library}"; }}', ""
+        f'libraries {{ - "incoming" path="{library}"; }}', ""
     ).replace('incoming "server"', 'trojan "server"').replace(transport, "")
     native_client = text.replace("udp #true", "").replace(
-        f'libraries {{ library "demo" path="{library}"; }}', ""
+        f'libraries {{ - "demo" path="{library}"; }}', ""
     ).replace('demo "up"', 'outbound "up" type="trojan"').replace(
         auth, f'authentication {{ password-file "{password}"; }}'
     )

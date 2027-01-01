@@ -1,4 +1,4 @@
-"""Exercise nxc's batch scheduler without sending any real outbound probes."""
+"""Exercise nxd's batch scheduler without sending any real outbound probes."""
 
 import asyncio
 import os
@@ -10,7 +10,7 @@ import sys
 async def check_probe_batch(binary: Path, root: Path) -> None:
     if not sys.platform.startswith("linux"):
         return
-    tools = Path(os.environ.get("NEXUS_TOOLS_BIN", binary.with_name("nxc")))
+    tools = Path(os.environ.get("NEXUS_TOOLS_BIN", binary))
     path = root / "probe-batch.sock"
     loop = asyncio.get_running_loop()
 

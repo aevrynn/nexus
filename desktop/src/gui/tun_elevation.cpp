@@ -67,20 +67,17 @@ namespace desktop_ui_helpers {
                 summary = diag_err.empty() ? tr(en, "已断开", "Disconnected")
                                            : (tr(en, "停止警告: ", "Stop warning: ") + diag_err);
             } else {
-                auto prep = prepare_config_before_start(data_dir, config_path, supervisor, std::move(composed_text), en);
-                if (!prep.ok) {
-                    diag_err = prep.error_message;
+                auto prep = prepare_config_before_start(config_path, supervisor, composed_text, en);
+                if (!prep) {
+                    diag_err = std::move(prep.error());
                     summary = tr(en, "配置无效: ", "Config invalid: ") + diag_err;
                 } else {
-                    http_ctrl.set_endpoint(std::move(prep.control.http_host), prep.control.http_port, std::move(prep.control.bearer_token));
                     desktop::CoreStartOptions start_opts{.data_dir = data_dir, .log_dir = log_dir};
                     bool elev_ok = true;
-                    if (config_has_tun_inbound(prep.composed_text)) {
+                    if (prep->tun_inbound) {
                         desktop::TunPrivilegeProbe p{};
                         auto elev = resolve_tun_elevation_for_start(
                             supervisor.binary_path(), config_path, data_dir, prefer_persistent_tun, en, start_opts, p);
-                        start_opts.data_dir = data_dir;
-                        start_opts.log_dir = log_dir;
                         refreshed_probe = std::move(p);
                         if (!elev.ok) {
                             elev_ok = false;
@@ -92,6 +89,7 @@ namespace desktop_ui_helpers {
                     if (elev_ok) {
                         if (supervisor.start(config_path, start_opts)) {
                             running = true;
+                            std::move(*prep).apply(http_ctrl);
                             if (sys_proxy_rebind) (void)sys_proxy.enable(sys_proxy_rebind->first, sys_proxy_rebind->second);
                             summary = start_opts.elevate_session ? tr(en, "已连接 (TUN)", "Connected (TUN)")
                                     : start_opts.use_persistent_helper ? tr(en, "已连接 (TUN)", "Connected (TUN)")
@@ -181,8 +179,9 @@ namespace desktop_ui_helpers {
                 push_toast(ws_ctx.ui, tr(en_busy, "同步进行中，请稍候", "Sync in progress; retry shortly"), "warn");
                 return;
             }
-            if (ws_ctx.lifecycle_busy.exchange(true, std::memory_order_acq_rel)) {
+            if (ws_ctx.applying_config || ws_ctx.lifecycle_busy.exchange(true, std::memory_order_acq_rel)) {
                 ws_ctx.ui.set_tun_enabled(!on);
+                push_toast(ws_ctx.ui, tr(is_en_ui(ws_ctx.ui), "正在应用配置，请稍候", "Applying configuration. Try again shortly."), "warn");
                 return;
             }
             ws_ctx.host_transition_busy.store(true, std::memory_order_release);
@@ -207,8 +206,9 @@ namespace desktop_ui_helpers {
                                               next_host = std::move(next_host),
                                               prev_secrets = std::move(prev_secrets), notices = std::move(notices),
                                               active_id = std::move(active_id)]() mutable {
-                auto finish_err = [&](std::string msg, std::string tone, std::optional<desktop::TunPrivilegeProbe> probe = std::nullopt,
-                                      std::optional<bool> core_running_override = std::nullopt) {
+                auto finish_err = [&ws_ctx, busy_guard, on](
+                    std::string msg, std::string tone, std::optional<desktop::TunPrivilegeProbe> probe = std::nullopt,
+                    std::optional<bool> core_running_override = std::nullopt) {
                     slint::invoke_from_event_loop([&ws_ctx, weak_ui = ws_ctx.weak_ui, busy_guard, on,
                                                    msg = std::move(msg), tone = std::move(tone),
                                                    probe = std::move(probe), core_running_override]() mutable {
@@ -254,10 +254,7 @@ namespace desktop_ui_helpers {
                         desktop::os::write_file_atomic_0600,
                         [&] { return ws_ctx.supervisor.start(ws_ctx.config_path, prev_core_opts); });
                     append_tun_recovery_notice(message, rec, en);
-                    if (rec.core_recovered && !prev_cfg.empty()) {
-                        auto ctl = parse_control_config(prev_cfg);
-                        ws_ctx.http_ctrl.set_endpoint(std::move(ctl.http_host), ctl.http_port, std::move(ctl.bearer_token));
-                    }
+                    if (rec.core_recovered && !prev_cfg.empty()) parse_control_config(prev_cfg).apply(ws_ctx.http_ctrl);
                     return rec;
                 };
                 auto finish_exception = [&](std::string message) {
@@ -270,181 +267,119 @@ namespace desktop_ui_helpers {
                     ws_ctx.secrets_dir, doc_snap, next_host, active_id, prev_secrets, en);
                 if (!composed_exp) { finish_err(composed_exp.error(), "error"); return; }
                 auto composed = std::move(*composed_exp);
-                auto val = validate_draft_config(data_dir, ws_ctx.supervisor, composed.kdl, en);
-                if (!val.ok) { finish_err(tr(en, "TUN 配置无效: ", "TUN config invalid: ") + val.message, "error"); return; }
+                auto launch = validate_draft_config(ws_ctx.config_path, ws_ctx.supervisor, composed.kdl, en);
+                if (!launch) { finish_err(tr(en, "TUN 配置无效: ", "TUN config invalid: ") + launch.error(), "error"); return; }
+                if (launch->tun_inbound != on) {
+                    finish_err(tr(en, "配置中的 TUN 状态与请求不符", "The TUN setting does not match the request"), "error");
+                    return;
+                }
                 prev_cfg = read_file_text(ws_ctx.config_path);
-
-                if (on) {
-                    desktop::CoreStartOptions start_opts{.data_dir = data_dir, .log_dir = log_dir};
-                    desktop::TunPrivilegeProbe probe{};
-                    auto elev = resolve_tun_elevation_for_start(
-                        ws_ctx.supervisor.binary_path(), ws_ctx.config_path, data_dir, prefer_persistent, en, start_opts, probe);
-                    start_opts.data_dir = data_dir;
-                    start_opts.log_dir = log_dir;
-                    if (!elev.ok) { finish_err(elev.message, elev.cancelled ? "warn" : "error", probe); return; }
-                    if (!ws_ctx.db || !desktop::save_host_config_to_db(*ws_ctx.db, ws_ctx.secrets_dir, next_host)) {
-                        finish_err(tr(en, "保存网络配置失败", "Failed to save network config"), "error", probe);
-                        return;
-                    }
-                    phase.host_persisted = true;
-                    if (!desktop::os::write_file_atomic_0600(ws_ctx.config_path, composed.kdl)) {
-                        auto msg = tr(en, "保存配置失败", "Save failed");
-                        rollback(msg);
-                        finish_err(std::move(msg), "error", probe);
-                        return;
-                    }
-                    phase.config_written = true;
-                    bool const was_running = ws_ctx.supervisor.running();
-                    if (was_running) {
-                        prev_core_opts.elevate_session = ws_ctx.supervisor.elevated_session();
-                        prev_core_opts.use_persistent_helper = ws_ctx.supervisor.using_persistent_helper();
-                        phase.core_stopped = true;
-                        ws_ctx.supervisor.stop();
-                        if (!ws_ctx.supervisor.start(ws_ctx.config_path, start_opts)) {
-                            bool const cancelled = ws_ctx.supervisor.last_start_cancelled();
-                            auto reason = cancelled ? tr(en, "已取消授权", "Auth cancelled")
-                                : (tr(en, "TUN 启动失败: ", "TUN start failed: ") + ws_ctx.supervisor.last_error());
-                            auto rec = rollback(reason);
-                            bool const rb_ok = rec.core_recovered && rec.rollback.host_restored && rec.rollback.config_restored;
-                            finish_err(std::move(reason), (cancelled && rb_ok) ? "warn" : "error", probe, rec.core_recovered);
-                            return;
-                        }
-                        phase.core_stopped = false;
-                        auto next_ctl = parse_control_config(composed.kdl);
-                        ws_ctx.http_ctrl.set_endpoint(std::move(next_ctl.http_host), next_ctl.http_port, std::move(next_ctl.bearer_token));
-                    }
-                    auto ok_msg = was_running ? tr(en, "TUN 已启用", "TUN enabled") : tr(en, "TUN 已保存", "TUN saved");
-                    slint::invoke_from_event_loop([&ws_ctx, weak_ui = ws_ctx.weak_ui, busy_guard, composed = std::move(composed),
-                                                   next_host = std::move(next_host), notices = std::move(notices),
-                                                   probe, was_running, ok_msg = std::move(ok_msg)]() mutable {
-                        if (auto strong = weak_ui.lock()) {
-                            auto& s = *strong;
-                            ws_ctx.host = std::move(next_host);
-                            ws_ctx.running_selector_tag = composed.selector_tag;
-                            ws_ctx.running_selector_members = std::move(composed.selector_members);
-                            ws_ctx.last_secret_files = std::move(composed.secret_files);
-                            apply_tun_probe_to_ui(*s, probe);
-                            sync_workspace_to_ui(ws_ctx);
-                            sync_system_proxy_with_inbounds(ws_ctx, is_en_ui(*s));
-                            s->template global<nexus_ui::WorkspaceState>().set_host_notice(
-                                slint::SharedString(notices.empty() ? "" : notices.front()));
-                            if (was_running) {
-                                s->set_core_running(true);
-                                s->set_core_error_message(slint::SharedString(""));
-                                ws_ctx.core_started_at = std::chrono::steady_clock::now();
-                                ws_ctx.rate_tracker.reset();
-                                s->set_core_uptime(slint::SharedString("00:00:00"));
-                            }
-                            s->set_diagnostic_ok(true); s->set_diagnostic_message(slint::SharedString(ok_msg));
-                            push_toast(*s, ok_msg, "success");
-                            s->set_tun_privilege_busy(false); s->set_core_toggling(false);
-                            if (ws_ctx.sync_tray) ws_ctx.sync_tray();
-                            busy_guard->release();
-                            release_host_transition(ws_ctx);
-                        } else {
-                            busy_guard->release();
-                        }
-                    });
+                if (prev_cfg.empty() && ws_ctx.supervisor.running()) {
+                    finish_err(tr(en, "无法读取当前运行配置", "Cannot read the current running configuration"), "error");
                     return;
                 }
 
-                // Disabling TUN: persist host config to SQLite BEFORE writing runtime KDL & restarting/reloading Core.
+                desktop::CoreStartOptions start_opts{.data_dir = data_dir, .log_dir = log_dir};
+                desktop::TunPrivilegeProbe probe{};
+                if (on) {
+                    auto elev = resolve_tun_elevation_for_start(
+                        ws_ctx.supervisor.binary_path(), ws_ctx.config_path, data_dir, prefer_persistent, en, start_opts, probe);
+                    if (!elev.ok) { finish_err(elev.message, elev.cancelled ? "warn" : "error", probe); return; }
+                } else {
+                    probe = desktop::probe_tun_privilege(ws_ctx.supervisor.binary_path());
+                }
                 if (!ws_ctx.db || !desktop::save_host_config_to_db(*ws_ctx.db, ws_ctx.secrets_dir, next_host)) {
-                    finish_err(tr(en, "保存网络配置失败", "Failed to save network config"), "error");
+                    finish_err(tr(en, "保存网络配置失败", "Failed to save network config"), "error", probe);
                     return;
                 }
                 phase.host_persisted = true;
                 if (!desktop::os::write_file_atomic_0600(ws_ctx.config_path, composed.kdl)) {
                     auto msg = tr(en, "保存配置失败", "Save failed");
                     rollback(msg);
-                    finish_err(std::move(msg), "error");
+                    finish_err(std::move(msg), "error", probe);
                     return;
                 }
                 phase.config_written = true;
-                bool running_after = ws_ctx.supervisor.running();
-                bool op_ok = true, restarted = false;
-                std::optional<desktop::ReloadResult> reload_res;
-                std::string ok_msg;
-                if (running_after) {
-                    if (ws_ctx.supervisor.elevated_session() || ws_ctx.supervisor.using_persistent_helper()) {
-                        prev_core_opts.elevate_session = ws_ctx.supervisor.elevated_session();
-                        prev_core_opts.use_persistent_helper = ws_ctx.supervisor.using_persistent_helper();
-                        restarted = true;
-                        phase.core_stopped = true;
-                        ws_ctx.supervisor.stop();
-                        desktop::CoreStartOptions rec_opts{.data_dir = data_dir, .log_dir = log_dir};
-                        running_after = ws_ctx.supervisor.start(ws_ctx.config_path, rec_opts);
-                        op_ok = running_after;
-                        if (running_after) phase.core_stopped = false;
-                        ok_msg = running_after ? tr(en, "TUN 已关闭", "TUN disabled")
-                            : (tr(en, "重启失败: ", "Restart failed: ") + ws_ctx.supervisor.last_error());
-                    } else {
-                        auto hr = ws_ctx.http_ctrl.reload();
-                        auto rr = desktop::parse_reload_json(hr.body, hr.status_code);
-                        op_ok = rr.ok || rr.restart_required;
-                        ok_msg = rr.restart_required ? tr(en, "需重启生效", "Restart required")
-                            : rr.state == "pending" ? tr(en, "等待重载", "Reload pending")
-                            : rr.ok ? tr(en, "TUN 已关闭", "TUN disabled")
-                            : (tr(en, "重载失败: ", "Reload failed: ")
-                               + (rr.error.empty() ? sanitize_http_error(hr.status_code, hr.body, en) : rr.error));
-                        reload_res = std::move(rr);
-                    }
-                    if (!op_ok) {
-                        auto rec = rollback(ok_msg);
-                        auto probe = desktop::probe_tun_privilege(ws_ctx.supervisor.binary_path());
-                        finish_err(std::move(ok_msg), "error", probe,
-                                   restarted ? std::optional<bool>(rec.core_recovered) : std::nullopt);
+                bool const running = ws_ctx.supervisor.running();
+                bool const restart = running && (on || ws_ctx.supervisor.elevated_session() ||
+                                                 ws_ctx.supervisor.using_persistent_helper());
+                if (restart) {
+                    prev_core_opts.elevate_session = ws_ctx.supervisor.elevated_session();
+                    prev_core_opts.use_persistent_helper = ws_ctx.supervisor.using_persistent_helper();
+                    phase.core_stopped = true;
+                    ws_ctx.supervisor.stop();
+                    if (!ws_ctx.supervisor.start(ws_ctx.config_path, start_opts)) {
+                        bool const cancelled = ws_ctx.supervisor.last_start_cancelled();
+                        auto reason = cancelled ? tr(en, "已取消授权", "Auth cancelled")
+                            : tr(en, "重启失败", "Restart failed") + " · " + ws_ctx.supervisor.last_error();
+                        auto rec = rollback(reason);
+                        bool const rb_ok = rec.core_recovered && rec.rollback.host_restored && rec.rollback.config_restored;
+                        finish_err(std::move(reason), (cancelled && rb_ok) ? "warn" : "error", probe, rec.core_recovered);
                         return;
                     }
-                    if (!reload_res || !reload_res->restart_required) {
-                        auto next_ctl = parse_control_config(composed.kdl);
-                        ws_ctx.http_ctrl.set_endpoint(std::move(next_ctl.http_host), next_ctl.http_port, std::move(next_ctl.bearer_token));
-                    }
-                } else {
-                    ok_msg = tr(en, "TUN 已关闭", "TUN disabled");
+                    phase.core_stopped = false;
                 }
-                auto probe = desktop::probe_tun_privilege(ws_ctx.supervisor.binary_path());
-                slint::invoke_from_event_loop([&ws_ctx, weak_ui = ws_ctx.weak_ui, busy_guard, composed = std::move(composed),
-                                               next_host = std::move(next_host), notices = std::move(notices), probe,
-                                               running_after, op_ok, restarted, reload_res = std::move(reload_res),
-                                               ok_msg = std::move(ok_msg)]() mutable {
-                    if (auto strong = weak_ui.lock()) {
-                        auto& s = *strong;
+
+                auto written_config = std::move(composed.kdl);
+                auto publish = [&ws_ctx, busy_guard, running, restart, on, en, probe, launch = std::move(*launch),
+                                composed = std::move(composed), next_host = std::move(next_host),
+                                notices = std::move(notices)](desktop::ReloadResult reload) mutable {
+                    if (running && !reload.restart_required) std::move(launch).apply(ws_ctx.http_ctrl);
+                    auto msg = reload.restart_required ? tr(en, "需重启生效", "Restart required")
+                        : !running ? tr(en, "TUN 设置已保存", "TUN settings saved")
+                        : on ? tr(en, "TUN 已启用", "TUN enabled") : tr(en, "TUN 已关闭", "TUN disabled");
+                    on_ui_thread(ws_ctx.weak_ui, [&ws_ctx, busy_guard, running, restart, probe, composed = std::move(composed),
+                                                  next_host = std::move(next_host), notices = std::move(notices),
+                                                  reload = std::move(reload), msg = std::move(msg)](auto& s) mutable {
                         ws_ctx.host = std::move(next_host);
-                        ws_ctx.running_selector_tag = composed.selector_tag;
-                        ws_ctx.running_selector_members = std::move(composed.selector_members);
+                        if (!reload.restart_required) {
+                            ws_ctx.running_selector_tag = std::move(composed.selector_tag);
+                            ws_ctx.running_selector_members = std::move(composed.selector_members);
+                        }
                         ws_ctx.last_secret_files = std::move(composed.secret_files);
                         apply_tun_probe_to_ui(*s, probe);
                         sync_workspace_to_ui(ws_ctx);
                         sync_system_proxy_with_inbounds(ws_ctx, is_en_ui(*s));
                         s->template global<nexus_ui::WorkspaceState>().set_host_notice(
                             slint::SharedString(notices.empty() ? "" : notices.front()));
-                        s->set_core_running(running_after);
-                        if (reload_res) apply_reload_status_to_ui(*s, *reload_res);
-                        if (restarted) {
-                            if (running_after) {
-                                clear_runtime_health_ui(*s);
-                                s->set_core_error_message(slint::SharedString(""));
-                                ws_ctx.core_started_at = std::chrono::steady_clock::now();
-                                ws_ctx.rate_tracker.reset();
-                                s->set_core_uptime(slint::SharedString("00:00:00"));
-                            } else {
-                                ws_ctx.core_started_at.reset();
-                                ws_ctx.rate_tracker.reset();
-                                clear_telemetry_ui(*s);
-                                s->set_core_error_message(slint::SharedString(ok_msg));
-                            }
+                        s->set_core_running(running);
+                        if (restart) {
+                            clear_runtime_health_ui(*s);
+                            s->set_core_error_message(slint::SharedString(""));
+                            ws_ctx.core_started_at = std::chrono::steady_clock::now();
+                            ws_ctx.rate_tracker.reset();
+                            s->set_core_uptime(slint::SharedString("00:00:00"));
+                        } else if (running) {
+                            apply_reload_status_to_ui(*s, reload);
                         }
-                        bool const need_rst = reload_res && reload_res->restart_required;
-                        s->set_diagnostic_ok(op_ok); s->set_diagnostic_message(slint::SharedString(ok_msg));
-                        push_toast(*s, ok_msg, need_rst ? "warn" : op_ok ? "info" : "error");
-                        s->set_tun_privilege_busy(false); s->set_core_toggling(false);
+                        s->set_diagnostic_ok(true);
+                        s->set_diagnostic_message(slint::SharedString(msg));
+                        push_toast(*s, msg, reload.restart_required ? "warn" : "success");
+                        s->set_tun_privilege_busy(false);
+                        s->set_core_toggling(false);
                         if (ws_ctx.sync_tray) ws_ctx.sync_tray();
                         busy_guard->release();
                         release_host_transition(ws_ctx);
-                    } else {
-                        busy_guard->release();
+                    });
+                };
+                if (!running || restart) {
+                    publish({});
+                    return;
+                }
+                auto reply = ws_ctx.http_ctrl.reload();
+                follow_operation(ws_ctx, std::move(reply), [&ws_ctx, finish_err, en, probe, publish = std::move(publish),
+                                 written_config = std::move(written_config),
+                                 prev_host = std::move(prev_host), prev_cfg = std::move(prev_cfg)](auto reload) mutable {
+                    if (reload.ok || reload.restart_required) return publish(std::move(reload));
+                    auto msg = tr(en, "重载失败", "Reload failed") + " · " + reload.error;
+                    if (read_file_text(ws_ctx.config_path) != written_config) {
+                        prev_cfg.clear();
+                        msg += tr(en, "，运行配置已被修改，保留当前文件", " · Kept the modified configuration file");
                     }
+                    auto restored = rollback_tun_host_and_config(ws_ctx.db, ws_ctx.secrets_dir, prev_host,
+                        ws_ctx.config_path, prev_cfg, desktop::os::write_file_atomic_0600);
+                    append_tun_rollback_notice(msg, restored, en);
+                    finish_err(std::move(msg), "error", probe);
                 });
                 } catch (std::exception const& e) {
                     finish_exception(tr(en, "TUN 切换异常: ", "TUN transition error: ") + e.what());

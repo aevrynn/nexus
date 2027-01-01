@@ -31,7 +31,6 @@ export namespace ssh {
         Buffer password;
         std::optional<PrivateKey> private_key;
         std::vector<Fingerprint> host_key_sha256;
-        std::string preferred_cipher;
         std::string client_version;
         std::uint32_t keepalive_interval_ms = 30000;
         ClientAuth() = default;

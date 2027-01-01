@@ -31,7 +31,7 @@ namespace cli {
     auto IpListenerRuntime::configure_all(config::Config const& cfg, logging::Runtime const*)
         -> std::expected<void, std::string> {
         if (std::ranges::any_of(cfg.endpoints, [](auto const& ep) {
-                return ep.kind == config::EndpointKind::ip_listener;
+                return ep.kind() == config::EndpointKind::ip_listener;
             })) {
             return std::unexpected("IP listener requires the ip-listener build feature");
         }
@@ -43,7 +43,7 @@ namespace cli {
     auto IpListenerRuntime::validate_reload(config::Config const& cfg, bool) const
         -> std::expected<void, std::string> {
         if (std::ranges::any_of(cfg.endpoints, [](auto const& ep) {
-                return ep.kind == config::EndpointKind::ip_listener;
+                return ep.kind() == config::EndpointKind::ip_listener;
             })) {
             return std::unexpected("IP listener requires the ip-listener build feature");
         }

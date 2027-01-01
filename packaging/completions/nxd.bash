@@ -6,9 +6,7 @@ _nxd_completions() {
     prev="${COMP_WORDS[COMP_CWORD-1]}"
 
     local top_cmds=""
-    # @nexus runtime
     top_cmds+="run check "
-    # @nexus tools
     top_cmds+="rule control state generate tools workspace convert-config provider system-proxy service dashboard acme "
     local rule_cmds="convert merge explain fetch watch --help"
     local control_cmds="status mode connections connection close close-any close-all select probe probe-outbound probe-batch probe-result group-health user-usage reload clear-cache flush-fakeip dns-query dns-query-result network-change operation events logs diagnostics log-level"
@@ -19,7 +17,6 @@ _nxd_completions() {
     local tools_cmds="fetch connect stun udp-probe --help"
     local sysproxy_cmds="status on off --help"
     local service_cmds="install uninstall start stop restart status --help"
-    # @nexus both
     top_cmds+="version -D --directory -V --version --help"
 
     local cmd_idx=1
@@ -45,7 +42,6 @@ _nxd_completions() {
 
     local sub_idx=$((cmd_idx + 1))
     case "${COMP_WORDS[$cmd_idx]}" in
-        # @nexus runtime
         run)
             if [[ "$prev" == "-c" || "$prev" == "--config" || "$prev" == "--host-override" ]]; then
                 COMPREPLY=( $(compgen -f -X '!*.kdl' -- "$cur") )
@@ -64,7 +60,6 @@ _nxd_completions() {
                 COMPREPLY=( $(compgen -W "-c --config -C --config-dir --host-override --print-merged --help" -- "$cur") $(compgen -f -X '!*.kdl' -- "$cur") )
             fi
             ;;
-        # @nexus tools
         dashboard)
             if [[ $COMP_CWORD -eq $sub_idx ]]; then
                 COMPREPLY=( $(compgen -W "export --help" -- "$cur") )
@@ -190,7 +185,6 @@ _nxd_completions() {
                 COMPREPLY=( $(compgen -W "-c --config --name --description --binary --workdir --log --user --output-dir --render-target --dry-run --json --help" -- "$cur") )
             fi
             ;;
-        # @nexus both
         version)
             COMPREPLY=( $(compgen -W "--json --help" -- "$cur") )
             ;;

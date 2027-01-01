@@ -5,13 +5,13 @@ const protocolId = /^[A-Za-z0-9_-]{1,255}$/;
 // BEGIN generated library names
 // Generated from plugins/plugins.toml by scripts/generate-protocol-manifest.py.
 const reservedNames = new Set([
-    "acme", "anytls", "auto-detect-interface", "block", "bridge", "default", "derp-server", "direct",
-    "endpoint", "fallback", "fixed-tcp", "fixed-udp", "http", "http-connect", "hysteria2", "inbound",
-    "interface", "libraries", "library", "listener-users", "load-balance", "mark", "masque",
-    "masque-client", "masque-server", "memory-watchdog", "mixed", "naive", "network-strategy",
-    "network-type", "openconnect", "openvpn-client", "openvpn-server", "outbound", "plugin", "redirect",
-    "reference", "reverse-tunnel", "selector", "shadowsocks", "shadowtls", "snell", "sni-demux", "socks5",
-    "ssh", "tailscale", "tor", "tproxy", "trojan", "tuic", "tun", "url-test", "vless", "wireguard"
+    "acme", "anytls", "auto-detect-interface", "block", "bridge", "default", "direct", "endpoint",
+    "fallback", "fixed-tcp", "fixed-udp", "http", "http-connect", "hysteria2", "inbound", "interface",
+    "libraries", "library", "listener-users", "load-balance", "mark", "masque", "masque-client",
+    "masque-server", "memory-watchdog", "mixed", "naive", "network-strategy", "network-type", "openconnect",
+    "openvpn-client", "openvpn-server", "outbound", "plugin", "redirect", "reference", "reverse-tunnel",
+    "selector", "shadowsocks", "shadowtls", "snell", "sni-demux", "socks5", "ssh", "tailscale", "tproxy",
+    "trojan", "tuic", "tun", "url-test", "vless", "wireguard"
 ]);
 const reservedPrefixes = ["default-"];
 // END generated library names
@@ -67,10 +67,13 @@ function choices(f) {
 }
 function validate(info) {
     validateLibrary(info.library);
-    check((Object.hasOwn(info, "path") !== Object.hasOwn(info, "builtin")) &&
-        (info.path ? absolute.test(info.path) : !!info.builtin), "需要绝对路径或内置标识");
-    quote(info.path || info.builtin);
-    if (info.builtin) check(protocolId.test(info.builtin), "内置标识无效");
+    check(Object.hasOwn(info, "path") !== Object.hasOwn(info, "module"), "需要绝对路径或模块标识");
+    if (Object.hasOwn(info, "path")) {
+        check(typeof info.path === "string" && absolute.test(info.path), "库路径必须是绝对路径");
+        quote(info.path);
+    } else {
+        check(typeof info.module === "string" && protocolId.test(info.module), "模块标识无效");
+    }
     check(Array.isArray(info.protocols) && info.protocols.length, "缺少协议");
     const seen = new Set();
     for (const p of info.protocols) {
@@ -116,9 +119,9 @@ function validate(info) {
 function renderKdl(info, p, input) {
     validateLibrary(info.library);
     const name = info.library + (p.name ? "." + p.name : "");
-    const src = info.path ? "path=" + quote(info.path) : "builtin=" + quote(info.builtin);
+    const src = info.path ? "path=" + quote(info.path) : "module=" + quote(info.module);
     check(input.tag.trim() && new TextEncoder().encode(input.tag).length <= 255, "请输入有效实例名");
-    const lines = ["libraries {", "    library " + quote(info.library) + " " + src, "}", "", p.role + " {"];
+    const lines = ["libraries {", "    - " + quote(info.library) + " " + src, "}", "", p.role + " {"];
     if (p.listenerUsers) {
         check(input.allowUsers === true, "此服务请求管理监听用户和计量，请确认授权");
         lines.push("    listener-users");
@@ -176,7 +179,7 @@ function editor() {
     }
     function load(info) {
         el("title").textContent = info.library;
-        el("note").textContent = info.path || "内置 · " + info.builtin;
+        el("note").textContent = info.path || "模块 · " + info.module;
         const select = field(form, "角色与协议", "0", info.protocols.map((p, i) =>
             [String(i), groups[p.role] + " · " + (p.name || info.library)]));
         const tag = field(form, "实例名", info.library);

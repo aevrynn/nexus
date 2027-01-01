@@ -2,6 +2,7 @@ import std;
 import config;
 import config.kdl_common;
 import glaze;
+import relay;
 import relay.plugin;
 import rules;
 
@@ -216,20 +217,29 @@ routing {
         require(cfg.has_value(), cfg ? "" : "expanded typed: " + cfg.error());
         require(cfg->inbounds.size() == 3 &&
             cfg->inbounds[0].fixed_tcp && cfg->inbounds[0].fixed_tcp->port == 8080 &&
-            cfg->inbounds[1].plugin && cfg->inbounds[1].plugin->library == "builtin:shadowtls" &&
-            cfg->inbounds[2].quic_app && cfg->inbounds[2].quic_app->plugin.library == "builtin:tuic", "expanded inbound types + fixed-tcp target");
+            cfg->inbounds[1].plugin && cfg->inbounds[1].plugin->library == "module:shadowtls" &&
+            cfg->inbounds[2].quic_app && cfg->inbounds[2].quic_app->plugin.library == "module:tuic", "expanded inbound types + fixed-tcp target");
         require(cfg->tcp_proxy_outbounds.size() == 2 &&
-            cfg->tcp_proxy_outbounds[0].config.plugin->library == "builtin:naive" &&
-            cfg->tcp_proxy_outbounds[1].config.plugin->library == "builtin:ssh" &&
+            cfg->tcp_proxy_outbounds[0].config.plugin->library == "module:naive" &&
+            cfg->tcp_proxy_outbounds[1].config.plugin->library == "module:ssh" &&
             cfg->tcp_proxy_outbounds[1].config.port == 2222, "expanded outbound types");
         require(cfg->default_outbound_name == "mix", "routing final outbound");
     }
 
     // 3. Property order, defaults, and malformed input.
     {
-        auto base = [](std::string_view extra) {
-            return std::string("inbounds { socks5 \"s\" { listen \"127.0.0.1:1080\"; authentication \"none\"; }; }\noutbounds { direct; }\n") + std::string(extra);
+        auto base = [](std::string_view extra, std::string_view outbound = {}) {
+            return std::format(R"kdl(
+libraries {{ - "onion" module="tor"; - "mesh-relay" module="derp"; }}
+inbounds {{ socks5 "s" {{ listen "127.0.0.1:1080"; authentication "none"; }}; }}
+outbounds {{ direct; {} }}
+{}
+)kdl", outbound, extra);
         };
+        constexpr std::string_view privacy = R"kdl(onion "privacy" {
+    server port=9100 host="127.0.0.1"
+    options { isolate-streams #false; }
+};)kdl";
         auto indexed = config::parse_kdl(base(R"kdl(
 dns {
     servers {
@@ -244,17 +254,19 @@ routing {
         - client-subnet="198.51.100.191/26" disable-cache=#false server="boot" action="resolve"
         - action="route" override-port=1234 to="direct" udp-timeout-ms=2000 override-port=443
     }
-    final "direct"
+    final "privacy"
 }
 services {
     acme state-dir="/tmp/acme" dns01-poll-interval-ms=101 check-interval-ms=86400001 directory-url="https://acme.test" {
         domain "edge.test"
     }
     reverse-tunnel target-port=1234 expose-port=4321 control-port=4000 token="test" heartbeat-timeout-ms=2000
-    tor control-port=9101 isolate-streams=#false socks-port=9100
-    derp-server stun-enabled=#true keepalive-timeout-ms=4000 listen-port=8443 stun-port=3479
+    mesh-relay "edge" {
+        options { derp-server stun-enabled=#true keepalive-timeout-ms=4000 listen-port=8443 stun-port=3479; }
+    }
+    onion "local-control" { options { control-port 9101; }; }
 }
-)kdl"));
+)kdl", privacy));
         require(indexed.has_value(), indexed ? "" : indexed.error());
         require(indexed->dns && indexed->dns->servers.size()==3, "DNS servers parsed");
         auto const& servers=indexed->dns->servers;
@@ -273,9 +285,18 @@ services {
         require(services.acme && services.acme->dns01_poll_interval_ms==101 && services.acme->check_interval_ms==86400000 &&
                 services.reverse_tunnel && services.reverse_tunnel->control_port==4000 &&
                 services.reverse_tunnel->target_port==1234 && services.reverse_tunnel->expose_port==4321 &&
-                services.tor && !services.tor->isolate_streams && services.tor->socks_port==9100 && services.tor->control_port==9101 &&
-                services.plugins.size() == 1 && services.plugins.front().spec.library == "builtin:derp",
+                services.plugins.size() == 2 && services.plugins.front().spec.library == "module:derp" &&
+                services.plugins.back().spec.library == "module:tor",
                 "service property types and ranges");
+        auto control = services.plugins.back().spec.structured_options.nodes();
+        require(control.size() == 1 && control.front().name == "control-port" &&
+                config::kdl::integer(control.front()) == 9101, "Tor control port preserved");
+        require(indexed->tcp_proxy_outbounds.size() == 1, "Tor outbound declared separately");
+        auto const& socks = indexed->tcp_proxy_outbounds.front().config;
+        require(socks.port == 9100 && socks.plugin && socks.plugin->library == "module:tor", "Tor SOCKS port");
+        auto isolation = socks.plugin->structured_options.nodes();
+        require(isolation.size() == 1 && isolation.front().name == "isolate-streams" &&
+                config::kdl::boolean(isolation.front()) == false, "Tor isolation flag preserved");
         auto const& spec = services.plugins.front().spec;
         auto settings = spec.structured_options.nodes();
         require(spec.options.empty() && settings.size() == 1 && settings.front().name == "derp-server",
@@ -287,8 +308,20 @@ services {
         auto flag = enabled ? std::get_if<bool>(&enabled->data) : nullptr;
         require(flag && *flag && stun_port && config::kdl::integer(*stun_port) == 3479 &&
                 listen_port && config::kdl::integer(*listen_port) == 8443, "typed DERP service properties preserved");
-        for (auto service : {R"(tor isolate-streams="false")", R"(tor extra=#false)", R"(tor socks-port=65536)",
-                             R"(derp-server stun-enabled=1)", R"(derp-server unknown=1)",
+        {
+            constexpr auto route = R"(routing { final "privacy"; })";
+            require(!config::parse_kdl(base(route, R"(onion "privacy" { server host="127.0.0.1" port=65536; };)")),
+                    "invalid Tor SOCKS port accepted");
+            auto parsed = config::parse_kdl(base(route,
+                R"(onion "privacy" { server host="127.0.0.1" port=9100; options { isolate-streams "false"; }; };)"));
+            require(parsed && parsed->tcp_proxy_outbounds.size() == 1, "Tor options reach the outbound factory");
+            relay::plugin::ConfigurationBatch batch;
+            auto invalid = relay::validate_tcp_proxy(parsed->tcp_proxy_outbounds.front().config, false, batch);
+            require(!invalid && invalid.error().contains("isolate-streams"), "invalid Tor isolation flag accepted");
+        }
+        for (auto service : {R"(onion "control" { options { extra #false; }; })",
+                             R"(mesh-relay "edge" { options { derp-server stun-enabled=1; }; })",
+                             R"(mesh-relay "edge" { options { derp-server unknown=1; }; })",
                              R"(reverse-tunnel token="test" mode="client" target-port=65536)",
                              R"(reverse-tunnel token="" mode="client")",
                              R"(acme state-dir="/tmp/acme" directory-url="https://acme.test" dns01-poll-interval-ms=99 { domain "edge.test"; })"}) {

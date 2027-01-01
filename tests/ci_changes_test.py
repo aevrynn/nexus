@@ -23,6 +23,8 @@ class ProtocolManifest(unittest.TestCase):
         self.assertEqual({path.relative_to(ROOT).as_posix() for path in outputs}, {
             "plugins/plugins.list", "packaging/protocol-modules.list", "src/protocols/module_adapters.inc",
             "src/app/runtime/protocol_catalog.inc", "src/app/config/protocol_types.inc", "tools/plugin-sdk/editor.js",
+            "plugins/vpn/tailscale/control_defaults.inc",
+            "android/core-bridge/src/main/kotlin/org/nexus/android/bridge/workspace/TailscaleDefaults.kt",
         })
         for path, content in outputs.items():
             with self.subTest(path=path):

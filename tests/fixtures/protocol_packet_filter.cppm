@@ -18,12 +18,19 @@ namespace fixture {
         ~Association() { --owner.live; }
     };
 
-    auto prepare(nx_key_services_v1 const* services, std::uint32_t role, std::uint32_t mode,
-                 char const* options, std::size_t length, nx_key_view const* keys, std::size_t count) noexcept -> void* {
+    auto configure(nx_key_services_v1 const* services, std::uint32_t role, std::uint32_t mode,
+                   nx_options_v1 const* options, void* resource, nx_key_view const* keys, std::size_t count) noexcept -> void* {
         constexpr std::string_view expected = "fixture-key";
         if (!nx_key_services_base_valid(services) || role != NX_OUTBOUND || mode != NX_PACKET_NATIVE ||
-            std::string_view{options, length} != "client" || count != 1 || !keys || keys->size != expected.size() ||
+            !nx_options_valid(options) || options->passwords || resource || options->count != 1 ||
+            count != 1 || !keys || !keys->data || keys->size != expected.size() ||
             !services->equal(keys->data, reinterpret_cast<Byte const*>(expected.data()), expected.size())) return nullptr;
+        auto const& node = *options->nodes;
+        if (node.name.data || node.tag.data || node.argument_count != 1 || !node.arguments ||
+            node.property_count || node.child_count) return nullptr;
+        auto const& arg = *node.arguments;
+        if (arg.kind != NX_OPTION_STRING || arg.tag.data || arg.file != NX_OPTION_NO_FILE || !arg.text.data ||
+            std::string_view{arg.text.data, arg.text.size} != "client") return nullptr;
         return new Profile;
     }
     auto open(void const* config) noexcept -> void* {
@@ -65,9 +72,9 @@ namespace fixture {
     constexpr nx_packet_filter_v1 packets{
         NX_PACKET_FILTER_ABI, sizeof(nx_packet_filter_v1), NX_TRAILING_CRLF, 3, open, destroy, encode, decode,
     };
-    constexpr nx_keyed_v1 filter{
-        .version = NX_KEYED_ABI, .size = sizeof(nx_keyed_v1),
-        .prepare = prepare, .packets = &packets, .modes = NX_PACKET_NATIVE,
+    constexpr nx_keyed_v2 filter{
+        .version = NX_KEYED_ABI, .size = sizeof(nx_keyed_v2),
+        .packets = &packets, .modes = NX_PACKET_NATIVE, .max_keys = 1, .configure = configure,
     };
     constexpr nx_extension extensions[] = {{NX_KEYED_EXTENSION, &filter}};
     constexpr nx_transport_v1 stream{

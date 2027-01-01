@@ -76,8 +76,8 @@ corp-secret-pass
         auto parsed = config::parse_kdl(conv->first);
         check(parsed.has_value(), parsed ? ".ovpn KDL passes config::parse_kdl" : ".ovpn parse_kdl failed: " + parsed.error());
         if (parsed && !parsed->endpoints.empty()) {
-            auto const* ov = std::get_if<config::OpenVpnClientEndpoint>(&parsed->endpoints[0].config);
-            check(ov != nullptr, "endpoint[0] is OpenVpnClientEndpoint");
+            auto const* ov = std::get_if<config::TlsIpEndpoint>(&parsed->endpoints[0].config);
+            check(ov && ov->application.library == "module:openvpn", "endpoint[0] selects OpenVPN");
             if (ov) {
                 endpoint_options::Profile cfg(ov->application);
                 check(cfg.remote_count() == 2 && cfg.enabled("remote-random"), "OpenVPN multi-remote + remote-random preserved");

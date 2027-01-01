@@ -339,7 +339,7 @@ namespace relay::tcp_proxy_detail {
         if (config.plugin) {
             auto const& tls = config.tls;
             auto loaded = plugin::load(*config.plugin, false, config.udp, tls.has_value(),
-                                       tls ? &*tls : nullptr, nullptr, batch);
+                                       tls ? &*tls : nullptr, nullptr, batch, &config);
             if (!loaded) return std::unexpected(std::move(loaded.error()));
             handle = std::move(*loaded);
             auto check = check_stream_constraints(handle->requirements, {

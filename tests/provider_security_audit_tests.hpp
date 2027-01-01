@@ -120,8 +120,8 @@ namespace {
             auto parsed = config::parse_kdl(mp->first);
             check(parsed.has_value() && parsed->endpoints.size() == 1, "C-M2 multi-remote KDL valid");
             if (parsed && !parsed->endpoints.empty()) {
-                auto const* ov = std::get_if<config::OpenVpnClientEndpoint>(&parsed->endpoints[0].config);
-                check(ov != nullptr, "multi-remote endpoint type");
+                auto const* ov = std::get_if<config::TlsIpEndpoint>(&parsed->endpoints[0].config);
+                check(ov && ov->application.library == "module:openvpn", "multi-remote endpoint type");
                 if (ov) {
                     endpoint_options::Profile cfg(ov->application);
                     check(cfg.text("transport") == "udp" && cfg.remote_count() == 2 &&
@@ -139,8 +139,8 @@ namespace {
         if (sp) {
             auto parsed = config::parse_kdl(sp->first);
             auto const* ov = (parsed && !parsed->endpoints.empty())
-                ? std::get_if<config::OpenVpnClientEndpoint>(&parsed->endpoints[0].config) : nullptr;
-            check(ov != nullptr, "single-remote endpoint type");
+                ? std::get_if<config::TlsIpEndpoint>(&parsed->endpoints[0].config) : nullptr;
+            check(ov && ov->application.library == "module:openvpn", "single-remote endpoint type");
             if (ov) {
                 endpoint_options::Profile cfg(ov->application);
                 check(cfg.text("transport") == "udp" && cfg.remote_count() == 1 && cfg.remote_transport(0) == "tcp",

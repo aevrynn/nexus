@@ -4,6 +4,7 @@ import std;
 export namespace encoding {
     [[nodiscard]] auto decode_base64_exact(std::span<char const> input, std::span<std::uint8_t> output) noexcept -> bool;
     [[nodiscard]] auto encode_base64(std::span<std::uint8_t const> input, bool url_safe = false, bool pad = true) -> std::string;
+    auto append_base64(std::string& out, std::span<std::uint8_t const> input, bool url_safe = false, bool pad = true) -> void;
     [[nodiscard]] auto encode_base64url(std::span<std::uint8_t const> input, bool pad = false) -> std::string;
     // Strict RFC 4648 standard Base64 decode into a caller-provided span (zero heap allocation).
     [[nodiscard]] auto decode_base64_strict(std::string_view in, std::span<std::uint8_t> out) noexcept

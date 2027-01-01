@@ -385,10 +385,10 @@ namespace {
         auto const& wg = std::get<config::WireGuardEndpoint>(cfg->endpoints[2].config);
         tailscale::Services services{mesh_fixture::keys(),mesh_fixture::port()};
         tailscale::Config one(services,0),two(services,0);
-        require(ts1.spec.library=="builtin:tailscale" && ts1.exit_node=="exit-us" && !ts1.exit_node_allow_lan_access &&
+        require(ts1.spec.library=="module:tailscale" && ts1.exit_node=="exit-us" && !ts1.exit_node_allow_lan_access &&
                 read_config(one,ts1) && one.pin && one.device.advertised.size()==2 && one.device.accept_routes &&
                 one.host=="198.51.100.10","Tailscale exit-node, control server and advertised routes");
-        require(ts2.control_url=="https://controlplane.tailscale.com" && ts2.hostname=="laptop" &&
+        require(ts2.control_url.empty() && ts2.hostname=="laptop" &&
                 read_config(two,ts2) && !two.pin && two.host=="controlplane.tailscale.com","Tailscale zero-pin defaults");
         auto nodes=wg.application.structured_options.nodes();
         auto peer=std::ranges::find_last(nodes,"peer",&glaze::KdlNode::name);
@@ -434,7 +434,7 @@ routing {{ final "wg"; }}
         };
         auto explicit_mesh=[](std::string_view fields) {
             return config::parse_kdl(std::format(R"(
-libraries {{ library "package" builtin="tailscale"; }}
+libraries {{ - "package" module="tailscale"; }}
 outbounds {{ direct; }}
 endpoints {{ package "view" {{ transport "mesh"; {} }} }}
 routing {{ final "view"; }}
@@ -444,7 +444,7 @@ routing {{ final "view"; }}
         require(external && external->endpoints.size()==1,"explicit mesh application binding");
         auto const& ep=std::get<config::MeshEndpoint>(external->endpoints.front().config);
         tailscale::Config structured(services,0);
-        require(ep.spec.library=="builtin:tailscale" && ep.spec.structured_options && ep.hostname=="node" &&
+        require(ep.spec.library=="module:tailscale" && ep.spec.structured_options && ep.hostname=="node" &&
                 read_config(structured,ep) && structured.device.accept_routes && structured.device.exit_node=="relay",
                 "explicit mesh and native options use the same parser");
         for (auto invalid : {R"(transport "mesh"; options { accept-routes #true; })",

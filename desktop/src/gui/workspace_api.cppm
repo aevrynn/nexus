@@ -37,8 +37,8 @@ namespace desktop_ui_helpers {
         std::optional<std::int64_t> workspace_data_version = std::nullopt;
         std::atomic<bool> host_transition_busy{false};
         std::vector<std::function<void()>> deferred_host_commits;
+        bool applying_config = false;
         DeferredRecomposeState deferred_recompose;
-        std::function<void(std::string, bool)> run_deferred_recompose;
         ImportCancellationToken ovpn_import_token;
 
         // Persistent Slint VectorModels bound once to WorkspaceState so in-place updates preserve ListView scroll offset
@@ -87,6 +87,7 @@ namespace desktop_ui_helpers {
     auto commit_workspace_mutation(
         WorkspaceUiContext& ctx, desktop::WorkspaceDocument candidate, std::string* err_out = nullptr) -> bool;
     auto release_host_transition(WorkspaceUiContext& ctx) -> void;
+    auto finish_config_apply(WorkspaceUiContext& ctx) -> void;
     auto commit_host_mutation(
         WorkspaceUiContext& ctx, desktop::DesktopHostConfig candidate, std::string* err_out = nullptr) -> bool;
     auto persist_workspace_and_host(WorkspaceUiContext& ctx, bool en) -> std::vector<std::string>;
@@ -157,7 +158,7 @@ namespace desktop_ui_helpers {
                     ctx.secrets_dir, doc_snap, host_snap, active_id, prev_secrets, en);
                 if (!composed_exp) { fail_toggle(composed_exp.error()); return; }
                 auto composed = std::move(*composed_exp);
-                std::string cfg_text = composed.kdl;
+                auto cfg_text = std::move(composed.kdl);
                 on_ui_thread(ctx.weak_ui, [&ctx, composed = std::move(composed)](auto&) mutable {
                     ctx.running_selector_tag = composed.selector_tag;
                     ctx.running_selector_members = std::move(composed.selector_members);

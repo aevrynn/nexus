@@ -10,7 +10,7 @@ auto main() -> int {
     config.inbounds.push_back({.name="local",.port=1080,.type=config::Inbound::socks5});
     if (!udp.configure(config,{},{})) return 2;
     config.inbounds.push_back({.name="ss",.port=8388,.type=config::Inbound::plugin,
-        .keyed=config::KeyedInbound{},.plugin=config::PluginSpec{.library="builtin:shadowsocks",.native_datagrams=true}});
+        .keyed=config::KeyedInbound{},.plugin=config::PluginSpec{.library="module:shadowsocks",.native_datagrams=true}});
     if (udp.configure(config,{},{})) return 3;
     config.inbounds.back().type=config::Inbound::socks5;
     if (udp.configure(config,{},{})) return 4;

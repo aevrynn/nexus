@@ -1,19 +1,14 @@
 # Fish shell completions for nxd CLI
 
 set -l nxd_top version
-# @nexus runtime
 set -a nxd_top run check
-# @nexus tools
 set -a nxd_top rule control state generate tools workspace convert-config provider system-proxy service dashboard acme
-# @nexus both
 
 complete -c nxd -f
 complete -c nxd -s D -l directory -r -d "Change working directory"
 complete -c nxd -s V -l version -d "Print Nexus version"
-# @nexus runtime
 complete -c nxd -n "not __fish_seen_subcommand_from $nxd_top" -a run -d "Run proxy server from KDL configuration"
 complete -c nxd -n "not __fish_seen_subcommand_from $nxd_top" -a check -d "Validate KDL configuration"
-# @nexus tools
 complete -c nxd -n "not __fish_seen_subcommand_from $nxd_top" -a dashboard -d "Export dashboard assets"
 complete -c nxd -n "not __fish_seen_subcommand_from $nxd_top" -a acme -d "Issue and renew certificates"
 complete -c nxd -n "not __fish_seen_subcommand_from $nxd_top" -a rule -d "Convert, merge, explain, fetch, or watch rule sets"
@@ -26,10 +21,8 @@ complete -c nxd -n "not __fish_seen_subcommand_from $nxd_top" -a convert-config 
 complete -c nxd -n "not __fish_seen_subcommand_from $nxd_top" -a provider -d "Inspect, publish or watch subscriptions"
 complete -c nxd -n "not __fish_seen_subcommand_from $nxd_top" -a system-proxy -d "Manage OS system proxy settings"
 complete -c nxd -n "not __fish_seen_subcommand_from $nxd_top" -a service -d "Manage systemd, launchd, or Windows service"
-# @nexus both
 complete -c nxd -n "not __fish_seen_subcommand_from $nxd_top" -a version -d "Print Nexus version and build features"
 
-# @nexus runtime
 # run & check
 complete -c nxd -n "__fish_seen_subcommand_from run check" -s c -l config -r -F -d "KDL configuration file"
 complete -c nxd -n "__fish_seen_subcommand_from run check" -s C -l config-dir -r -d "KDL configuration directory"
@@ -38,7 +31,6 @@ complete -c nxd -n "__fish_seen_subcommand_from run" -l traffic-stats -d "Enable
 complete -c nxd -n "__fish_seen_subcommand_from check" -l print-merged -d "Print merged KDL"
 complete -c nxd -n "__fish_seen_subcommand_from run check" -l help -d "Show help"
 
-# @nexus tools
 complete -c nxd -n "__fish_seen_subcommand_from dashboard; and not __fish_seen_subcommand_from export" -a export -d "Write dashboard assets to a new directory"
 complete -c nxd -n "__fish_seen_subcommand_from dashboard; and __fish_seen_subcommand_from export" -a "(__fish_complete_directories)"
 complete -c nxd -n "__fish_seen_subcommand_from acme; and not __fish_seen_subcommand_from renew watch" -a renew -d "Check and renew certificates once"
@@ -152,5 +144,4 @@ complete -c nxd -n "__fish_seen_subcommand_from service" -l output-dir -r -d "Ou
 complete -c nxd -n "__fish_seen_subcommand_from service" -l render-target -r -a "systemd launchd windows native" -d "Preview target"
 complete -c nxd -n "__fish_seen_subcommand_from service" -l dry-run -d "Preview changes"
 complete -c nxd -n "__fish_seen_subcommand_from service" -l json -d "JSON output"
-# @nexus both
 complete -c nxd -n "__fish_seen_subcommand_from version" -l json -d "JSON output"

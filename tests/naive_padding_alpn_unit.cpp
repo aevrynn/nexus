@@ -28,7 +28,7 @@ namespace {
     auto test_naive_auth_and_headers() -> void {
         Credentials files;
         auto parsed = config::parse_kdl(R"(
-            libraries { library "web" builtin="naive"; }
+            libraries { - "web" module="naive"; }
             inbounds { web "in" {
                 listen host="127.0.0.1" port=8443
                 http2 #true; http3 #true

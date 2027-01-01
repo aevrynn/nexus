@@ -102,10 +102,6 @@ export namespace cli {
         StartupServices(StartupServices const&) = delete;
         auto operator=(StartupServices const&) -> StartupServices& = delete;
         ~StartupServices() {
-            if (settings.tor) {
-                utility::secure_zero(std::span{settings.tor->control_password});
-                utility::secure_zero(std::span{settings.tor->cookie_hex});
-            }
             for (auto& service : settings.plugins) utility::secure_zero(std::span{service.spec.options});
         }
     };
@@ -120,7 +116,7 @@ export namespace cli {
         std::uint64_t dropped_tx = 0;
     };
 
-    // Scoped named certificate-provider registry bridging Tailscale/ACME providers to TLS listeners.
+    // Scoped named certificate-provider registry bridging Mesh/ACME providers to TLS listeners.
     class CertificateProviderScope {
         std::vector<std::pair<std::string, std::shared_ptr<void>>> owned_;
     public:
@@ -206,15 +202,13 @@ export namespace cli {
         -> std::expected<void, std::string>;
     auto init_acme_service(config::AcmeServiceConfig const&, logging::Runtime&)
         -> std::expected<ServiceHandle, std::string>;
-    auto init_tailscale_certificate_provider(config::CertificateProviderConfig const&, logging::Runtime&,
+    auto init_mesh_certificate_provider(config::CertificateProviderConfig const&, logging::Runtime&,
         std::shared_ptr<void> shared_credential = {}) -> std::expected<ServiceHandle, std::string>;
     auto init_reverse_tunnel_service(config::ReverseTunnelServiceConfig const&, logging::Runtime&)
         -> std::expected<ServiceHandle, std::string>;
     auto init_bridge_service(config::BridgeServiceConfig const&, logging::Runtime&)
         -> std::expected<ServiceHandle, std::string>;
     auto init_bridge_service_with_fds(config::BridgeServiceConfig const&, int tun_fd, int phys_fd, logging::Runtime&)
-        -> std::expected<ServiceHandle, std::string>;
-    auto init_tor_service(config::TorServiceConfig const&, logging::Runtime&)
         -> std::expected<ServiceHandle, std::string>;
 
     // Runtime inspection & control hooks for active service handles.
@@ -224,12 +218,12 @@ export namespace cli {
     [[nodiscard]] auto acme_credential_generation(ServiceHandle const&) noexcept -> std::uint64_t;
     [[nodiscard]] auto acme_has_valid_credential(ServiceHandle const&) noexcept -> bool;
     [[nodiscard]] auto acme_dns01_record(ServiceHandle const&, std::string_view domain) -> std::optional<std::string>;
-    [[nodiscard]] auto tailscale_cert_provider_generation(ServiceHandle const&) noexcept -> std::uint64_t;
-    [[nodiscard]] auto tailscale_cert_provider_domains(ServiceHandle const&) -> std::vector<std::string>;
-    [[nodiscard]] auto tailscale_cert_provider_install_pem(
+    [[nodiscard]] auto mesh_cert_provider_generation(ServiceHandle const&) noexcept -> std::uint64_t;
+    [[nodiscard]] auto mesh_cert_provider_domains(ServiceHandle const&) -> std::vector<std::string>;
+    [[nodiscard]] auto mesh_cert_provider_install_pem(
         ServiceHandle&, std::string_view domain, std::string_view cert_pem, std::string_view key_pem,
         std::int64_t not_before_epoch, std::int64_t not_after_epoch) -> std::expected<std::uint64_t, std::string>;
-    auto tailscale_cert_provider_set_dns01(
+    auto mesh_cert_provider_set_dns01(
         ServiceHandle&, std::string_view domain, std::string_view txt_value,
         std::chrono::steady_clock::time_point deadline,
         functional::move_only_function<void(std::expected<void, std::string>)> done) -> void;

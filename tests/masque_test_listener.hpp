@@ -9,7 +9,7 @@ authentication {{ bearer-file "{}"; }}
 allow cidr="{}" first-port=1 last-port=65535
 )", host, std::filesystem::path(secret).generic_string(), network);
         return {
-            .library = "builtin:masque", .protocol = "masque",
+            .library = "module:masque", .protocol = "masque",
             .structured_options = config::PluginSpec::parse_options(options).value()
         };
     }

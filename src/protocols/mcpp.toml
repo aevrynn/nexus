@@ -19,11 +19,12 @@ capy-corosio = { path = "../../3rdparty/mcpp-corosio" }
 [features]
 # build.mcpp adds only the selected static plugins. Dynamic hosts compile the
 # registry and the shared services without opening any plugin source directory.
-protocol-modules = ["plugin-signing"]
+protocol-modules = ["plugin-signing", "plugin-chacha20-packets"]
 plugin-keys = { implies = ["net-core/blake3"], sources = ["plugin_aead.cppm", "plugin_keys.cppm"] }
 # Dynamic hosts serve third-party signers. Static builds can omit PEM and
 # public-key import entirely when their selected plugins need no signer.
 plugin-signing = { implies = ["plugin-keys"], sources = ["plugin_signing.cppm"] }
+plugin-chacha20-packets = { implies = ["plugin-keys"], sources = ["plugin_chacha20.cppm"] }
 packet-stream-socket = { implies = ["net-core/unified-datagram"], sources = ["../net/socket/packet_stream_socket.cppm"] }
 stream-datagrams = { implies = ["net-core/stream-datagram-base"], sources = ["../net/socket/stream_datagram_route.cppm", "../net/socket/stream_datagrams.cppm"] }
 ntp = { sources = ["service/ntp/sntp.cppm", "service/ntp/sntp.cpp", "service/ntp/sntp_posix.cpp", "service/ntp/sntp_windows.cpp"] }
@@ -36,7 +37,7 @@ vless-client = []
 vless = ["vless-client"]
 snell = []
 anytls = []
-ssh = ["plugin-signing"]
+ssh = ["plugin-signing", "plugin-chacha20-packets"]
 wireguard = []
 tailscale = ["wireguard"]
 tor = []

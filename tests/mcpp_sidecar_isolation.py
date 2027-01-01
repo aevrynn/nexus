@@ -54,8 +54,7 @@ def resolve_features(features: str) -> dict[str, dict]:
 
 def check_sidecar_features() -> None:
     for profile, required, expected_forbidden in (
-        ("runtime-only", {"runtime-only"}, {"management", "split-tools"}),
-        ("split-tools", {"split-tools", "management"}, {"runtime-only"}),
+        ("runtime-only", {"runtime-only"}, {"management"}),
         ("profile-sidecar", REQUIRED_SIDECAR, FORBIDDEN_SIDECAR),
         ("profile-embedded", REQUIRED_EMBEDDED, FORBIDDEN_EMBEDDED),
     ):
@@ -109,26 +108,17 @@ def check_sidecar_features() -> None:
     server = {"nexus/profile-linux-base", "nexus/tailscale", "nexus/mesh-system-tun"}
     for preset, expected in (
         ("server", server),
-        ("daemon", {"server"}),
-        ("full", {"daemon", "nexus/runtime-only"}),
-        ("tools", {"server", "nexus/split-tools"}),
-        ("split-tools", {"daemon", "tools"}),
+        ("full", {"server", "nexus/management"}),
     ):
         if set(glibc["features"][preset]) != expected:
             raise SystemExit(f"unexpected glibc {preset} feature set, expected {sorted(expected)}")
     root = tomllib.loads((ROOT / "mcpp.toml").read_text(encoding="utf-8"))
-    for manifest, target, feature in (
-        (root, "nexus-tools-cli", "split-tools"), (root, "nxc", "split-tools"),
-        (glibc, "nxd", "daemon"), (glibc, "nxc", "tools"),
-    ):
-        if manifest["targets"][target].get("required_features") != [feature]:
-            raise SystemExit(f"{manifest['package']['name']} target {target} must require {feature}")
-    for target, entry in (("nxd", "nexus-cli"), ("nxc", "nexus-tools-cli")):
-        if root["targets"][target]["main"] != root["targets"][entry]["main"]:
-            raise SystemExit(f"root {target} must use the {entry} entry")
-    for target, entry in (("nxd", "nexus-cli"), ("nxc", "nexus-tools-cli")):
-        if glibc["targets"][target]["main"] != {"from": f"nexus/{entry}"}:
-            raise SystemExit(f"glibc {target} must use the {entry} entry")
+    if glibc["targets"]["nxd"].get("required_features") != ["full"]:
+        raise SystemExit("glibc nxd must require the full profile")
+    if root["targets"]["nxd"]["main"] != root["targets"]["nexus-cli"]["main"]:
+        raise SystemExit("root nxd must use the nexus-cli entry")
+    if glibc["targets"]["nxd"]["main"] != {"from": "nexus/nexus-cli"}:
+        raise SystemExit("glibc nxd must use the nexus-cli entry")
     desktop = tomllib.loads((ROOT / "desktop/mcpp.toml").read_text(encoding="utf-8"))
     if desktop["targets"]["nxui"]["kind"] != "bin":
         raise SystemExit("desktop must build nxui")

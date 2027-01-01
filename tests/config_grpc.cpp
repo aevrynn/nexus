@@ -87,7 +87,7 @@ auto main() -> int {
     if (!client.grpc || !server.admission || !server.admission->grpc ||
         server.admission->grpc->authority!="localhost") return 17;
     for (auto const* spec : {&client.plugin, &server.plugin}) {
-        if (!*spec || (*spec)->library!="builtin:vless") return 18;
+        if (!*spec || (*spec)->library!="module:vless") return 18;
         endpoint_options::Profile fields(**spec);
         auto files = fields.block.files();
         if (fields.nodes.size()!=2 || !fields.find("authentication") || fields.text("flow")!="xtls-rprx-vision" ||

@@ -256,7 +256,7 @@ namespace naive {
 NX_PLUGIN_ENTRY(naive) {
     static constexpr nx_protocol_v4 api{
         .version = NX_PROTOCOL_ABI, .size = sizeof(nx_protocol_v4),
-        .capabilities = NX_INBOUND | NX_OUTBOUND | NX_KDL_OPTIONS,
+        .capabilities = NX_INBOUND | NX_OUTBOUND,
         .extensions = &naive::extension, .extension_count = 1, .name = "naive"
     };
     return &api;

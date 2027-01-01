@@ -186,13 +186,10 @@ auto NamedHttpClient::create(config::Config const& source,std::string_view name,
     auto client=std::unique_ptr<NamedHttpClient>(new NamedHttpClient(std::move(config),std::move(destination),
         std::string(authority),std::move(*shaped),std::move(*transports)));
     if (client->settings().outbound_index!=0 || cli::uses_proxy_dns(client->config_.dns)) {
-        auto created=relay::Server::create();
-        if (!created) return std::unexpected("cannot initialize HTTP outbound: "+created.error().message());
-        client->server_=std::move(*created);
-        auto outbounds=cli::configure_outbounds(*client->server_,client->config_,client->dns_transports_);
-        if (!outbounds) return std::unexpected(std::move(outbounds.error()));
-        if (!client->server_->prepare_routing(1) || !client->server_->activate_context())
-            return std::unexpected("cannot start HTTP outbound context");
+        auto created = cli::start_outbound_context(client->config_, client->dns_transports_,
+            client->settings().outbound_index);
+        if (!created) return std::unexpected(std::move(created.error()));
+        client->server_ = std::move(*created);
     } else {
         io::emplace_io_context(client->direct_, io::should_use_uring());
     }

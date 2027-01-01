@@ -13,7 +13,7 @@ namespace desktop_ui_helpers {
         if (!in) return {};
         std::ostringstream ss;
         ss << in.rdbuf();
-        return ss.str();
+        return std::move(ss).str();
     }
 
     namespace {
@@ -26,28 +26,31 @@ namespace desktop_ui_helpers {
             if (token.size() < 16 || token.size() > 512) return {};
             return std::string(token);
         }
+    }
 
-        auto project_control(std::string_view text) -> std::expected<ControlConfigParsed, std::string> {
-            auto control = config::parse_control_http(text);
-            if (!control) return std::unexpected("Invalid KDL or control configuration");
-            if (!*control) return std::unexpected("No HTTP control listener in service configuration");
-            auto& spec = **control;
-            if (spec.host == "0.0.0.0") spec.host = "127.0.0.1";
-            if (spec.host == "::") spec.host = "::1";
-            // parse_control_http has already checked that the host is a numeric IP literal.
-            if (spec.host != "::1" && !spec.host.starts_with("127."))
-                return std::unexpected("Service control must be available on loopback");
-            ControlConfigParsed result{std::move(spec.host), spec.port, {}};
-            if (!spec.bearer_token_file.empty()) {
-                result.bearer_token = load_bearer(spec.bearer_token_file);
-                if (result.bearer_token.empty()) return std::unexpected("Cannot read a valid control token");
-            }
-            return result;
+    auto parse_launch_config(std::string_view text) -> std::expected<ControlConfigParsed, std::string> {
+        auto settings = config::parse_launch_settings(text);
+        if (!settings) return std::unexpected("Invalid KDL or control configuration");
+        ControlConfigParsed result{};
+        result.tun_inbound = settings->tun_inbound;
+        if (!settings->control_http) return result;
+        auto& spec = *settings->control_http;
+        if (spec.host == "0.0.0.0") spec.host = "127.0.0.1";
+        if (spec.host == "::") spec.host = "::1";
+        // The shared configuration parser already requires a numeric address.
+        if (spec.host != "::1" && !spec.host.starts_with("127."))
+            return std::unexpected("Service control must be available on loopback");
+        result.http_host = std::move(spec.host);
+        result.http_port = spec.port;
+        if (!spec.bearer_token_file.empty()) {
+            result.bearer_token = load_bearer(spec.bearer_token_file);
+            if (result.bearer_token.empty()) return std::unexpected("Cannot read a valid control token");
         }
+        return result;
     }
 
     auto parse_control_config(std::string_view cfg_text) -> ControlConfigParsed {
-        return project_control(cfg_text).value_or(ControlConfigParsed{});
+        return parse_launch_config(cfg_text).value_or(ControlConfigParsed{});
     }
 
     auto attach_local_service(std::filesystem::path const& path, desktop::HttpControlClient& destination)
@@ -55,8 +58,9 @@ namespace desktop_ui_helpers {
         if (!path.is_absolute()) return std::unexpected("Service configuration path must be absolute");
         auto text = rulefile::read_regular_file(desktop::os::path_to_utf8(path));
         if (!text) return std::unexpected("Cannot read local service configuration");
-        auto cfg = project_control(*text);
+        auto cfg = parse_launch_config(*text);
         if (!cfg) return std::unexpected(std::move(cfg.error()));
+        if (!cfg->http_port) return std::unexpected("No HTTP control listener in service configuration");
         desktop::HttpControlClient probe(cfg->http_host, cfg->http_port, cfg->bearer_token);
         auto reply = probe.status();
         if (reply.status_code == 401 || reply.status_code == 403)
@@ -68,7 +72,7 @@ namespace desktop_ui_helpers {
         if (desktop::json_get_string(obj, "instance").empty() ||
             desktop::json_get_string(obj, "state") != "running" || !desktop::json_find(obj, "control_generation"))
             return std::unexpected("Expected a running Nexus service");
-        destination.set_endpoint(std::move(cfg->http_host), cfg->http_port, std::move(cfg->bearer_token));
+        std::move(*cfg).apply(destination);
         return {};
     }
 }

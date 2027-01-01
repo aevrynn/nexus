@@ -8,19 +8,19 @@ All notable changes to Nexus are documented in this file.
 
 - Move the bundled implementations to `plugins/proxy`, `plugins/vpn` and `plugins/service`. Edit `plugins/plugins.toml` and run `python3 scripts/generate-protocol-manifest.py` to update the build, packaging and discovery tables.
 - Organize host runtime, relay and TLS sources by responsibility. Existing C++ module names and installed module paths remain available.
-- Implement the host and all 17 Linux protocol plugins as C++26 named modules. Each independently built library exports only `nexus_protocol` and receives host services through the public C ABI. The host validates the selected roles and tables before activating a configuration. A rejected reload keeps the current instance running.
-- Ship the same `nxd` and modules in Linux desktop and service packages. Standalone `nxc` has its own module directory so named outbounds work without a service installation. Linux glibc builds use `-O3` and Full LTO in one pass.
-- Replace the client-only build with 14 APK-bundled modules on Android and 12 DLLs in Windows packages. Android loads only from the app's native library directory.
+- Implement the host and all 18 Linux protocol plugins as C++26 named modules. Each independently built library exports only `nexus_protocol` and receives host services through the public C ABI. The host validates the selected roles and tables before activating a configuration. A rejected reload keeps the current instance running.
+- Ship the same `nxd` and modules in Linux desktop and service packages. The Linux `nxd` includes the management commands formerly provided by `nxc`. Linux glibc builds use `-O3` and Full LTO in one pass.
+- Bundle 15 protocol modules on Android, including Tailscale, and 12 DLLs in Windows packages. Android loads plugins only from the app's native library directory.
 - Enable the iOS TUN inbound in the embedded profile. Read and write packets through the public Network Extension packet flow API and refresh interface state on network changes.
 - Require mcpp 2026.12.31.1 or newer. Apply platform and external plugin flags only to the affected sources.
 
 ### Plugin API and configuration
 
-- Share immutable option blocks between configuration copies. Only text consumers need KDL serialization. Reject ambiguous combinations of opaque and structured options.
+- Share immutable option blocks between configuration copies. All configuration factories use `nx_options_v1`, including scalar options supplied as anonymous nodes. Mesh configuration fingerprints can serialize their options on demand.
 - Import sing-box Snell outbounds with version 4 or 6, `psk`, optional `userkey`, `reuse` and `network`. Preserve TCP-only operation across workspace edits. Report unsupported Hysteria 2 obfuscation and Mimic settings during import.
 - Rebuild plugins against ABI v4. Supply the full root descriptor, a stable name and an explicit dependency list. Each optional extension has its own version and size. The loader caches libraries and named protocols and rejects dependency cycles.
 - Add stream admission and setup roles for TLS, WebSocket, HTTPUpgrade and gRPC. Trojan uses both public roles, and Tor uses the setup role. Password digests are available only during preparation. Request codec helpers now require a separate header.
-- Use a library name or `library.protocol` for an inbound, outbound, endpoint or service. Declare paths once under `libraries` and place protocol-specific settings under `options`. Embedded apps can register linked descriptors.
+- Use a library alias or `alias.protocol` for an inbound, outbound, endpoint or service. List declarations under `libraries` as `- "alias" path="/absolute/library"` or `- "alias" module="id"`. A module ID selects a bundled or registered descriptor. Place protocol-specific settings under `options`.
 - Add writable stream blocks, cancellable handshakes, pooled TCP streams, asynchronous UDP, batched endpoint sends, worker timers, bootstrap DNS, host TLS, reusable AEAD contexts, HKDF-SHA256 and memory cleansing.
 - Add QUIC listeners, client sessions, TLS exporters, HTTP/3 authentication headers, stream and datagram I/O, congestion control and session reuse. Fix listeners rejecting a peer limit of eight active connection IDs.
 - Support shared endpoint identities, concurrent exit views, cancellable peer probes, endpoint actions and idle connection cleanup. Use `/v1/ws` for events. The SSE routes have been removed. HTTP snapshots and mutation routes remain available.

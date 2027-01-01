@@ -26,6 +26,18 @@ namespace wireguard::mesh {
 
     struct Outer {
         nx_wg_callbacks calls;
+        nx_udp_batch_v1 const* udp = nullptr;
+
+        // The first read uses the port's existing single-packet slot.
+        // Allocate consecutive slots only after receiving real traffic.
+        static constexpr std::size_t burst = 8;
+        struct Input {
+            std::array<nx_udp_received, burst> packets;
+            std::array<std::uint8_t, burst * NX_WG_PACKET_BYTES> storage;
+        };
+        std::unique_ptr<Input> input;
+        std::size_t first = 0, end = 0;
+        bool drained = false;
 
         auto allows(this Outer const& self, EndpointAddress const& ep) noexcept -> bool {
             auto addr = socket_address(ep);
@@ -53,22 +65,53 @@ namespace wireguard::mesh {
             auto addr = socket_address(target);
             return sent(self.calls.send_udp(self.calls.context, &addr, bytes.data(), bytes.size()));
         }
+        auto batched(this Outer const& self) noexcept -> bool { return self.udp!=nullptr; }
+        auto send_batch(this Outer const& self, std::span<port_detail::PeerSlot* const> peers) noexcept -> int {
+            std::array<nx_ip_datagram,NX_UDP_BATCH_MAX> packets;
+            if (!self.udp || peers.size()>packets.size()) return -1;
+            for (std::size_t i=0;i<peers.size();++i) {
+                auto const& output=*peers[i]->sending;
+                packets[i]={socket_address(output.destination),output.bytes.data(),output.bytes.size()};
+            }
+            return self.udp->send(self.udp->context,packets.data(),peers.size());
+        }
         auto send_relay(this Outer const& self, PeerHandle peer, Bytes bytes) noexcept -> std::expected<void, std::error_code> {
             return sent(self.calls.send_relay(self.calls.context, handle(peer), bytes.data(), bytes.size()));
         }
-        struct Datagram {
-            EndpointAddress source;
-            std::size_t size;
-            bool valid;
-        };
-        auto receive(this Outer const& self, std::span<std::uint8_t> bytes) noexcept
-            -> std::expected<std::optional<Datagram>, std::error_code> {
+        auto receive_ready(this Outer& self,std::span<std::uint8_t> bytes,std::size_t room,bool initial) noexcept
+            -> port_detail::InputResult {
+            if (initial) {
+                self.first=self.end=0;
+                self.drained=false;
+            } else if (self.udp) {
+                if (self.first==self.end) {
+                    if (self.drained) return std::nullopt;
+                    if (room>1 && !self.input) self.input.reset(new (std::nothrow) Input);
+                    if (room>1 && self.input) {
+                        auto count=std::min(room,burst);
+                        int n=self.udp->receive(self.udp->context,self.input->packets.data(),
+                            self.input->storage.data(),NX_WG_PACKET_BYTES,count);
+                        if (!n) return std::nullopt;
+                        if (n<0 || static_cast<std::size_t>(n)>count)
+                            return std::unexpected(std::make_error_code(std::errc::io_error));
+                        self.first=0;
+                        self.end=static_cast<std::size_t>(n);
+                        self.drained=self.end<count;
+                    }
+                }
+                if (self.first<self.end) {
+                    auto i=self.first++;
+                    auto const& p=self.input->packets[i];
+                    return port_detail::input(endpoint_address(p.peer),p.length,!p.peer.scope_id,
+                        std::span(self.input->storage).subspan(i*NX_WG_PACKET_BYTES,NX_WG_PACKET_BYTES));
+                }
+            }
             nx_socket_address source{};
             std::size_t size{};
             auto status = self.calls.receive_udp(self.calls.context, &source, bytes.data(), bytes.size(), &size);
             if (!status) return std::nullopt;
             if (status != 1) return std::unexpected(std::make_error_code(std::errc::io_error));
-            return Datagram{endpoint_address(source), size, size <= bytes.size() && !source.scope_id};
+            return port_detail::input(endpoint_address(source),size,!source.scope_id,bytes);
         }
     };
 
@@ -76,15 +119,19 @@ namespace wireguard::mesh {
     auto port(nx_wg_port* owner) noexcept -> Port& { return *reinterpret_cast<Port*>(owner); }
     auto port(nx_wg_port const* owner) noexcept -> Port const& { return *reinterpret_cast<Port const*>(owner); }
 
-    auto create(nx_host_v1 const* host, std::uint8_t const* key, nx_wg_callbacks const* calls) -> nx_wg_port* {
+    auto make_port(nx_host_v1 const* host, std::uint8_t const* key, nx_wg_callbacks const* calls,
+                   nx_udp_batch_v1 const* udp) -> nx_wg_port* {
         auto services = nx_host_keys(host);
         if (!services || !key || !calls || !calls->allows || !calls->allows_peer || !calls->allows_exit ||
             !calls->allows_exit_reply || !calls->receive_auxiliary || !calls->send_relay ||
             !calls->send_udp || !calls->receive_udp) return nullptr;
         auto owner = Port::create(*services, SecretKey(std::span<std::uint8_t const, 32>(key, 32)),
-                                  {.auto_cookie = true}, Outer{*calls});
+                                  {.auto_cookie = true}, Outer{.calls=*calls,.udp=udp,.input={}});
         if (!owner) return nullptr;
         return reinterpret_cast<nx_wg_port*>(owner->release());
+    }
+    auto create(nx_host_v1 const* host, std::uint8_t const* key, nx_wg_callbacks const* calls) -> nx_wg_port* {
+        return make_port(host,key,calls,nullptr);
     }
     auto destroy(nx_wg_port* owner) noexcept -> void { delete reinterpret_cast<Port*>(owner); }
     auto open(nx_wg_port* owner, nx_socket_address const* local, std::uint64_t now) -> int {
@@ -191,5 +238,11 @@ namespace wireguard::mesh {
         NX_WIREGUARD_PORT_ABI, sizeof(nx_wireguard_port_v1), create, destroy, open, send_auxiliary, poll,
         add_peer, erase_peer, change_peer_path, assign_route, route_peer, enqueue_ip, receive_relay,
         take_packet, valid_output, inner, digest, hmac
+    };
+    export inline constexpr nx_wireguard_batch_v1 batch_extension{
+        NX_WIREGUARD_BATCH_ABI, sizeof(nx_wireguard_batch_v1),
+        [](nx_host_v1 const* host,std::uint8_t const* key,nx_wg_callbacks const* calls,nx_udp_batch_v1 const* udp) {
+            return nx_udp_batch_valid(udp) ? make_port(host,key,calls,udp) : nullptr;
+        }
     };
 }

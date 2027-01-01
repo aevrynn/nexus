@@ -205,7 +205,13 @@ inbounds {{
         authentication "none"
     }}
 }}
-outbounds {{ outbound "direct" type="direct"; }}
+outbounds {{
+    outbound "direct" type="direct"
+    onion "privacy" {{
+        server host="127.0.0.1" port=9050
+        options {{ isolate-streams #true; }}
+    }}
+}}
 services {{
     memory-watchdog soft-mb=32 hard-mb=48 emergency-mb=64 cooldown-ms=1000
     listener-users
@@ -217,14 +223,18 @@ services {{
     }}
     reverse-tunnel token="secret-token" max-streams=64 heartbeat-timeout-ms=15000
     bridge tun-interface="nexus-tun9" physical-interface="eth0" mtu=1500 allow-ipv4=#true allow-ipv6=#false drop-link-local=#true
-    tor socks-host="127.0.0.1" socks-port=9050 control-host="127.0.0.1" control-port=9051 isolate-streams=#true
-    derp-server max-peers=128
+    mesh-relay "edge" {{ options {{ derp-server max-peers=128; }}; }}
+    onion "local-control" {{ options {{ control-host "127.0.0.1"; control-port 9051; }}; }}
     panel "accounts" {{ control-http "/ssmapi/" "/server/v1" users=#true; }}
 }}
-libraries {{ library "panel" builtin="ssmapi"; }}
+libraries {{
+    - "onion" module="tor"
+    - "mesh-relay" module="derp"
+    - "panel" module="ssmapi"
+}}
 control http-listen="127.0.0.1:9090"
 routing {{
-    final "direct"
+    final "privacy"
 }}
 )kdl", tmp_dir.string());
 
@@ -232,9 +242,9 @@ routing {{
         require(cfg.has_value(), cfg ? "" : cfg.error());
         require(cfg->services.any_configured(), "services configured");
         require(cfg->services.memory_watchdog && cfg->services.memory_watchdog->emergency_mb == 64, "watchdog");
-        require(cfg->services.listener_users && cfg->services.plugins.size() == 2, "listener directory configured");
+        require(cfg->services.listener_users && cfg->services.plugins.size() == 3, "listener directory configured");
         auto const& panel = cfg->services.plugins.back();
-        require(panel.spec.library == "builtin:ssmapi" && panel.users && !panel.spec.structured_options &&
+        require(panel.spec.library == "module:ssmapi" && panel.users && !panel.spec.structured_options &&
                 panel.control_http == std::vector<std::string>{"/ssmapi", "/server/v1"}, "host owns control mounts");
         auto reject = [&](std::string_view before, std::string_view after) {
             auto invalid = kdl;
@@ -256,9 +266,13 @@ routing {{
         require(cfg->services.acme && cfg->services.acme->domains.size() == 1, "acme");
         require(cfg->services.reverse_tunnel && cfg->services.reverse_tunnel->max_streams == 64, "reverse-tunnel");
         require(cfg->services.bridge && cfg->services.bridge->mtu == 1500, "bridge");
-        require(cfg->services.tor && cfg->services.tor->socks_port == 9050, "tor");
-        require(cfg->services.plugins.front().name == "derp-server" &&
-                cfg->services.plugins.front().spec.library == "builtin:derp" &&
+        require(cfg->tcp_proxy_outbounds.size() == 1 && cfg->tcp_proxy_outbounds.front().name == "privacy" &&
+                cfg->tcp_proxy_outbounds.front().config.port == 9050 && cfg->tcp_proxy_outbounds.front().config.plugin &&
+                cfg->tcp_proxy_outbounds.front().config.plugin->library == "module:tor", "Tor SOCKS outbound");
+        require(cfg->services.plugins[1].name == "local-control" &&
+                cfg->services.plugins[1].spec.library == "module:tor", "Tor control service");
+        require(cfg->services.plugins.front().name == "edge" &&
+                cfg->services.plugins.front().spec.library == "module:derp" &&
                 cfg->services.plugins.front().spec.structured_options &&
                 cfg->services.plugins.front().spec.options.empty(), "derp-server plugin");
         auto derp = cfg->services.plugins.front().spec.structured_options.nodes();

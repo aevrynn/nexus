@@ -51,6 +51,7 @@ export namespace cli::mesh_endpoint::driver {
                 }
             }
             if (device_.stopped) co_return;
+            device_.enable_udp();
             services_.mark_startup_ready();
             std::vector<Task> tasks;
             tasks.reserve(channels_.size()+1);
