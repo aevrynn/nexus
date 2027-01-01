@@ -110,7 +110,7 @@
 
 ### 验证范围
 
-| 环境 | 本轮结果 |
+| 环境 | 共享签名服务和 Mesh 驱动整合前的验收结果 |
 | --- | --- |
 | Linux C++ | 根包 79 项、扩展配置 9 项、独立程序 194 项通过。网络专项通过平台 3 项、HTTP/2 1 项、TUN 28 项、协议 43 项、指纹 1 项及 39 个程序。另有 TLS 10 项和 25 个程序、DNS 2 项。部分集合重叠，不合计。1,454 个编译单元通过项目的 clang-tidy 插件检查 |
 | 公共边界 | epoll 和 io_uring 通过 17 个模块的独立映射、直连、文件替换、短表与错库拒绝、选择器和重载回滚。两种后端都跑过 aioquic。从 SDK 归档独立编译、安装、渲染 KDL 与回环通过 |
@@ -158,6 +158,27 @@ Swift 6.4.4 在 Linux 容器内完成 iOS 和 macOS 目标的语法分析、桥�
 - [Mesh 宿主](../../src/app/runtime/mesh/)和 IP 驱动共享地址、租约检查、用户态三层链路与系统 TUN 配置。Linux 可启用系统设备，Android 只启用用户态链路。身份文件锁、控制通道、DNS、证书和出口视图保留在 Mesh 层。协议状态由 [Tailscale 插件](../../plugins/vpn/tailscale/)维护。
 - 控制面的 [SSMAPI 适配器](../../src/app/control_api/ssmapi_bridge.cppm)把 HTTP 操作和缓存映射到宿主的动态监听用户目录。TCP、UDP 与重载的新监听器共享目录。
 
+### Linux CI 文件大小
+
+比较 [aaf4dcdf](https://github.com/aevrynn/nexus/actions/runs/53074048390) 和 [231a8139](https://github.com/aevrynn/nexus/actions/runs/53086143007) 的 `glibc-build-nxd`。两次均为 Linux x86_64 glibc Release、`-O3`、Full LTO、io_uring 和 `--split-tools`。按产物目录中的未压缩文件字节数计，服务合计只计一次每个插件。
+
+| 文件 | aaf4dcdf | 231a8139 | 变化 |
+| --- | ---: | ---: | ---: |
+| `nxd` | 17,611,000 | 17,616,184 | +5,184 |
+| `nxd-ssh.so` | 1,533,536 | 261,048 | −1,272,488 |
+| `nxd` 与 SSH | 19,144,536 | 17,877,232 | −1,267,304 |
+| 17 个插件 | 6,283,904 | 5,011,240 | −1,272,664 |
+| 服务合计 | 23,894,904 | 22,627,424 | −1,267,480 |
+| `nxc` | 14,487,544 | 14,533,048 | +45,504 |
+
+SSH 插件缩小 82.98%，服务合计缩小 5.30%。OpenVPN 减少 176 字节，其余 15 个插件的大小未变。主程序和工具的增量包含同期配置、控制面和网络代码变化。仅凭文件大小无法拆出签名服务的独立成本或推算吞吐变化。
+
+### 共享服务的验证范围
+
+- [Linux 回环](https://github.com/aevrynn/nexus/actions/runs/53086143007/job/164390980484)通过 OpenSSH 的 Ed25519、P-256、ChaCha20-Poly1305、AES-GCM、指纹拒绝、并发与重连。Tailscale 覆盖注册、网络映射、MagicDNS 和 DERP 双向 UDP。
+- [跨实现回环和切网](https://github.com/aevrynn/nexus/actions/runs/53086143007/job/164390980591)使用 sing-box `testing` 提交 `6ce13cc0689d78a035b90d350103a7a5ac3f592c` 和 Xray `v26.12.31`。对端版本见[上游记录](upstream-parity-watch.md)。
+- [Android ARM64](https://github.com/aevrynn/nexus/actions/runs/53086143007/job/164386967468)通过 JVM 单元测试、截图检查和调试 APK 构建。包内内核和 15 个协议库与原始文件逐一比对，包含 Tailscale 和 WireGuard。真机仍需覆盖 VPN 授权、浏览器登录、切网和服务重启。
+
 ## 设计优化与维护计划
 
 | 范围 | 已落实 | 后续核对 |
@@ -165,5 +186,5 @@ Swift 6.4.4 在 Linux 容器内完成 iOS 和 macOS 目标的语法分析、桥�
 | 统计与连接阶段 | [复用子流](../../src/relay/mux/mux_inbound.cppm)继承入口标签。[公共拨号](../../src/net/tls/io/connector.cppm)在解析、套接字、握手、协议和数据报操作处更新阶段 | SMUX、H2Mux 的身份、配额和统计一致。单次超时不取消其他查询。日志、控制面和指标中的超时阶段一致 |
 | 角色准备与生命周期 | [配置预检](../../src/app/runtime/validate_config.cppm)与实际装配共用 [QUIC](../../src/relay/quic/quic_application_profile.cppm) 和 [HTTP/3](../../src/relay/http3_datagrams/binding.cppm) 的角色绑定。候选持有自己的配置和监听资源 | 预检不监听、不拨号。中途失败要释放完整候选并保留旧代连接。保持按监听器隔离认证和重放状态，覆盖凭据原路径替换、删除和恢复 |
 | 目录、清单与边界 | [源码清单](../../plugins/plugins.list)、[平台文件](../../packaging/protocol-modules.list)、[静态注册](../../src/protocols/module_adapters.inc)和[运行目录](../../src/app/runtime/protocol_catalog.inc)由同一声明生成 | 新插件要能独立使用 SDK。检查短表、错误角色、同库多协议、依赖环、平台特性裁剪与直连零映射。新增公共能力前核对现有角色表、消费者、所有权与取消时机 |
-| 体积与性能 | 主程序、工具、单协议及全套库分别记账。传输复用以相同所有权和错误恢复语义为前提 | 保留热路径的同步完成和批量发送。继续跟踪 `nxc` 独立安装时的订阅、ACME、工作区和具名出站依赖，并比较启用共享签名服务前后的主程序、SSH 和两者合计体积。工具链或功能集变化时重建可比基线 |
+| 体积与性能 | 已记录[共享签名服务前后](#linux-ci-文件大小)的主程序、SSH 与整套库大小。传输复用以相同所有权和错误恢复语义为前提 | 保留热路径的同步完成和批量发送。继续跟踪 `nxc` 独立安装时的订阅、ACME、工作区和具名出站依赖。工具链或功能集变化时重建可比基线 |
 | 上游与平台 | 本轮[源码对照](upstream-parity-watch.md)记录了版本、迁移说明和互通边界 | 新一轮先固定 sing-box `testing` 分支头和对端摘要，再检查配置变更、弃用项和真实互通。单独跟踪 Windows 原生加载、Apple 扩展和 Android 真机生命周期 |
