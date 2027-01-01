@@ -283,7 +283,7 @@ advertise-routes "10.99.0.0/24"
         std::shared_ptr<relay::Server> acct_srv(std::move(*acct_srv_exp));
 
         cli::masque_enabled::Runtime server_rt(false);
-        auto idx = server_rt.configure_endpoint("ms-srv", srv_ep, {}, nullptr, nullptr, hooks);
+        auto idx = server_rt.configure_endpoint("ms-srv", srv_ep, nullptr, nullptr, hooks);
         require(idx.has_value(), idx ? "" : idx.error());
         auto ports = server_rt.start_endpoints(acct_srv, 1);
         require(ports.has_value() && ports->size() == 1 && (*ports)[0] != 0, ports ? "bound port 0" : ports.error());

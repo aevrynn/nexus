@@ -18,7 +18,7 @@ inbound = ["socks5", "mixed", "http", "fixed-tcp", "fixed-udp", "redirect", "tpr
 outbound = ["direct", "block", "socks5", "http-connect", "selector", "fallback", "url-test", "load-balance"]
 endpoint = []
 transport = []
-service = ["memory-watchdog", "listener-users", "sni-demux", "acme", "reverse-tunnel", "bridge"]
+service = ["memory-watchdog", "listener-users", "sni-demux", "reverse-tunnel", "bridge"]
 
 [module.snell]
 family = "proxy"

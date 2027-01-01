@@ -41,7 +41,6 @@ namespace cli::cert_provider_detail {
     auto update_credential_pem(std::shared_ptr<void> const&, std::string_view cert_pem, std::string_view key_pem)
         -> std::expected<std::uint64_t, std::string>;
     auto credential_generation(std::shared_ptr<void> const&) noexcept -> std::uint64_t;
-    auto load_persisted_cert_bundle(std::string_view dir) -> std::optional<IssuedCertBundle>;
 }
 
 export namespace cli {
@@ -82,14 +81,8 @@ export namespace cli {
         functional::move_only_function<void(std::uint8_t) noexcept> on_reclaim;
     };
 
-    struct AcmeHooks {
-        functional::move_only_function<void(std::string_view cert_pem, std::string_view key_pem) noexcept> on_credential_updated;
-        std::shared_ptr<void> shared_credential{};
-    };
-
     struct ServiceHooks {
         WatchdogHooks watchdog;
-        AcmeHooks acme;
         corosio::io_context* executor{};
         bool defer_admission{};
     };
@@ -116,7 +109,7 @@ export namespace cli {
         std::uint64_t dropped_tx = 0;
     };
 
-    // Scoped named certificate-provider registry bridging Mesh/ACME providers to TLS listeners.
+    // Scoped named certificate-provider registry bridging Mesh providers to TLS listeners.
     class CertificateProviderScope {
         std::vector<std::pair<std::string, std::shared_ptr<void>>> owned_;
     public:
@@ -133,8 +126,7 @@ export namespace cli {
         auto clear() noexcept -> void;
     };
 
-    [[nodiscard]] auto resolve_certificate_provider(std::string_view name,
-        std::shared_ptr<void> const& acme_credential = {}) -> std::shared_ptr<void>;
+    [[nodiscard]] auto resolve_certificate_provider(std::string_view name) -> std::shared_ptr<void>;
 
     enum class ServiceAction : std::uint32_t {
         query_status = NX_CONTROL_QUERY_STATUS,
@@ -172,8 +164,6 @@ export namespace cli {
             std::span<config::CertificateProviderConfig const> providers,
             CertificateProviderScope const& scope,
             logging::Runtime&) -> std::expected<void, std::string>;
-        [[nodiscard]] auto acme_control(std::span<std::string_view const> args, std::string_view control_socket)
-            -> std::expected<std::string, std::string>;
         [[nodiscard]] auto control_service(corosio::io_context& io, std::string_view name, ServiceCommand command) const
             -> capy::task<std::expected<ServiceStatus, std::string>>;
         [[nodiscard]] auto listener_executor(this OptionalServicesRuntime const& self) noexcept
@@ -194,14 +184,6 @@ export namespace cli {
         -> std::expected<ServiceHandle, std::string>;
     auto init_sni_demux_service(config::SniDemuxConfig const&, logging::Runtime&)
         -> std::expected<ServiceHandle, std::string>;
-    [[nodiscard]] auto acme_cache_dir(std::string_view root, std::string_view socket, std::string_view domain) -> std::string;
-    auto init_acme_consumer(config::AcmeServiceConfig const&, logging::Runtime&, AcmeHooks hooks = {})
-        -> std::expected<ServiceHandle, std::string>;
-    using DnsChallengePublisher = functional::function_ref<bool(std::string_view, std::string_view)>;
-    auto renew_acme_service(ServiceHandle&, std::stop_token, std::optional<DnsChallengePublisher> = {})
-        -> std::expected<void, std::string>;
-    auto init_acme_service(config::AcmeServiceConfig const&, logging::Runtime&)
-        -> std::expected<ServiceHandle, std::string>;
     auto init_mesh_certificate_provider(config::CertificateProviderConfig const&, logging::Runtime&,
         std::shared_ptr<void> shared_credential = {}) -> std::expected<ServiceHandle, std::string>;
     auto init_reverse_tunnel_service(config::ReverseTunnelServiceConfig const&, logging::Runtime&)
@@ -213,11 +195,6 @@ export namespace cli {
 
     // Runtime inspection & control hooks for active service handles.
     [[nodiscard]] auto sni_demux_bound_port(ServiceHandle const&) noexcept -> std::uint16_t;
-    [[nodiscard]] auto acme_http01_port(ServiceHandle const&) noexcept -> std::uint16_t;
-    [[nodiscard]] auto acme_alpn01_port(ServiceHandle const&) noexcept -> std::uint16_t;
-    [[nodiscard]] auto acme_credential_generation(ServiceHandle const&) noexcept -> std::uint64_t;
-    [[nodiscard]] auto acme_has_valid_credential(ServiceHandle const&) noexcept -> bool;
-    [[nodiscard]] auto acme_dns01_record(ServiceHandle const&, std::string_view domain) -> std::optional<std::string>;
     [[nodiscard]] auto mesh_cert_provider_generation(ServiceHandle const&) noexcept -> std::uint64_t;
     [[nodiscard]] auto mesh_cert_provider_domains(ServiceHandle const&) -> std::vector<std::string>;
     [[nodiscard]] auto mesh_cert_provider_install_pem(

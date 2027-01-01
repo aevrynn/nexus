@@ -260,7 +260,7 @@ namespace config {
             } else if (c.name != "mesh" && c.name != "tailscale") {
                 return error("unsupported certificate-provider entry: ", c.name);
             }
-            if (tag == "acme" || std::ranges::any_of(out, [&](auto const& p) { return p.name == tag; }))
+            if (std::ranges::any_of(out, [&](auto const& p) { return p.name == tag; }))
                 return error("duplicate or reserved certificate-provider tag: ", tag);
             std::string ep_tag;
             std::size_t expected_props = c.name == "certificate-provider" ? 1u : 0u;
@@ -297,7 +297,6 @@ namespace config {
         }
         auto check_cert_provider = [&](std::string_view provider) -> std::expected<void, std::string> {
             if (provider.empty()) return {};
-            if (provider == "acme" && config.services.acme.has_value()) return {};
             if (std::ranges::any_of(config.certificate_providers, [&](auto const& p) { return p.name == provider; }))
                 return {};
             return kdl::error("TLS certificate-provider references unconfigured provider: ", provider);

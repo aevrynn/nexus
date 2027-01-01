@@ -40,7 +40,7 @@ def main():
                     if line.startswith("  ") and not line.startswith("   ")]
 
         management = {"generate", "workspace", "convert-config", "provider", "rule", "control",
-                      "service", "state", "tools", "acme", "dashboard"}
+                      "service", "state", "tools", "dashboard"}
         runtime = {"run", "check", "version"}
         assert set(commands()) == (runtime | management if args.management else runtime)
         if not args.management:
@@ -58,6 +58,7 @@ def main():
             assert "nxd provider watch" in call("provider", "--help")
             assert len(call("generate", "uuid").strip()) == 36
             call("system-proxy", "--help", code=2)
+            call("acme", "--help", code=2)
             for subcommand in ("stun", "udp-probe"):
                 call("tools", subcommand, "--help", code=2)
             unit = call("service", "install", "--dry-run", "--render-target", "systemd",

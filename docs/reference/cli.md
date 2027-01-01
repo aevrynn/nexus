@@ -502,12 +502,3 @@ nxd dashboard export /srv/nexus-dashboard
 ```
 
 把 Web 控制台导出到新目录。让服务账号能读取文件，设置 `control` 的 `dashboard-root="/srv/nexus-dashboard"`。更新页面时先导出新目录，核对内容后再切换配置。转发内核继续提供控制接口与指标。
-
-### `nxd acme`
-
-```sh
-nxd acme renew -c /etc/nexus/config.kdl
-nxd acme watch -c /etc/nexus/config.kdl
-```
-
-在启用 ACME 的构建中，`renew` 检查证书是否到期并按需续签，`watch` 按配置持续运行。两者也可用 `-C` 指定配置目录。请让管理任务和内核使用同一份证书状态目录。首次签发成功前，使用该证书的监听器无法完成 TLS 握手。无人值守部署参见[打包与服务说明](../../packaging/README.md)。

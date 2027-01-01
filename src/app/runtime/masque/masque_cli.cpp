@@ -23,12 +23,12 @@ namespace cli::masque_enabled {
         };
 
         template<class Config>
-        auto load_credentials(Config const& cfg, std::shared_ptr<void> const& acme,
+        auto load_credentials(Config const& cfg,
                               cli::CertReloaderHub* reloaders, logging::Runtime const* logs)
             -> std::expected<Credentials, std::string> {
             Credentials result;
             if (!cfg.certificate_provider.empty()) {
-                auto key = cli::resolve_certificate_provider(cfg.certificate_provider, acme);
+                auto key = cli::resolve_certificate_provider(cfg.certificate_provider);
                 if (!key) return std::unexpected("HTTP/3 TLS certificate provider is unavailable");
                 result.atomic = std::static_pointer_cast<tls::AtomicServerCredential>(std::move(key));
             } else if (cfg.cert_hot_reload) {
@@ -60,11 +60,11 @@ namespace cli::masque_enabled {
         close_wake();listener.set_wake(nullptr);
     }
     auto Runtime::configure(std::size_t index,config::InboundConfig const& entry,
-        std::shared_ptr<void> const& acme_credential,cli::CertReloaderHub* cert_reloaders,logging::Runtime const* logs) -> std::expected<void,std::string> {
+        cli::CertReloaderHub* cert_reloaders,logging::Runtime const* logs) -> std::expected<void,std::string> {
         if(!entry.masque)return {};
         if (index >= profiles_.size() || profiles_[index]) return std::unexpected("invalid HTTP/3 profile slot");
         auto const& value = *entry.masque;
-        auto credentials = load_credentials(value, acme_credential, cert_reloaders, logs);
+        auto credentials = load_credentials(value, cert_reloaders, logs);
         if (!credentials) return std::unexpected(std::move(credentials.error()));
         auto binding = h3::Binding::load(value);
         if (!binding) return std::unexpected(std::move(binding.error()));
@@ -79,10 +79,10 @@ namespace cli::masque_enabled {
     }
 
     auto Runtime::configure_endpoint(std::string_view name,config::Http3ServerEndpoint const& ep,
-        std::shared_ptr<void> const& acme_credential,cli::CertReloaderHub* cert_reloaders,
+        cli::CertReloaderHub* cert_reloaders,
         logging::Runtime const* logs,std::shared_ptr<MasqueUserspacePortHooks> hooks)
         -> std::expected<std::size_t,std::string> {
-        auto credentials = load_credentials(ep, acme_credential, cert_reloaders, logs);
+        auto credentials = load_credentials(ep, cert_reloaders, logs);
         if (!credentials) return std::unexpected(std::move(credentials.error()));
         auto binding = h3::Binding::load(ep.application, h3::Role::server);
         if (!binding) return std::unexpected(std::move(binding.error()));

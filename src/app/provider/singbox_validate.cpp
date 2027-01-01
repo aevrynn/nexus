@@ -15,7 +15,7 @@ namespace provider::detail {
             if (tls->get("fragment_fallback_delay"))
                 return provider_error(ctx, ": unsupported 'tls.fragment_fallback_delay'");
             if (tls->get("acme"))
-                return std::unexpected(std::string(ctx) + ": deprecated inline 'tls.acme' is removed; use top-level 'certificate_providers'");
+                return std::unexpected(std::string(ctx) + ": unsupported 'tls.acme'; supply certificate and key files");
             if (auto* ech = tls->get("ech"); ech && ech->kind == JsonVal::Kind::obj_v) {
                 if (ech->get("pq_signature_schemes_enabled"))
                     return std::unexpected(std::string(ctx) + ": deprecated 'tls.ech.pq_signature_schemes_enabled' was removed in sing-box v1.13");

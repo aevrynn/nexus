@@ -53,7 +53,6 @@ export namespace cli::run_detail {
         std::shared_ptr<relay::ListenerUserDirectory> listener_users{};
         corosio::io_context* shared_io = nullptr;
         std::shared_ptr<relay::GroupRuntimeHooks> group_hooks{};
-        std::shared_ptr<void> acme_credential{};
         cli::CertReloaderHub* cert_reloaders = nullptr;
         relay::SharedWorkerPool* shared_pool = nullptr;
     };
@@ -74,7 +73,7 @@ export namespace cli::run_detail {
             -> std::expected<void, std::string> {
             auto [listeners, reload_config, dns_generation, dns_messages, route_snapshots, group_route_files,
                 group_health, listener_resources, network, reload_identity, log, reverse_cache, reload_files, runtime_mode,
-                memory_shed, listener_users, shared_io, group_hooks, acme_credential, cert_reloaders,
+                memory_shed, listener_users, shared_io, group_hooks, cert_reloaders,
                 shared_pool] = running;
             auto const& stop = reload_files.stop;
             if (stop.stop_requested()) return std::unexpected("listener reload canceled");
@@ -178,7 +177,7 @@ export namespace cli::run_detail {
                     candidate_udp->remember(index, std::move(keys));
                 };
                 if (auto result = configure_listener(**server, *config, entry, *protections, *files,
-                        candidate_resources, remember, principals, acme_credential, &candidate_cert_reloaders, &log, *shared_outbounds, next); !result) {
+                        candidate_resources, remember, principals, &candidate_cert_reloaders, &log, *shared_outbounds, next); !result) {
                     return std::unexpected("invalid TCP listener " + entry.name + ": " + result.error());
                 }
                 if (pipes && !(*server)->set_tcp_splice_pipes(pipes))

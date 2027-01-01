@@ -9,7 +9,6 @@ namespace {
             auto r = rt.start(c, logs);
             require(!r.has_value() && rt.active_count() == 0, tag);
         };
-        { config::ServicesConfig c; c.acme = config::AcmeServiceConfig{}; check_fail(c, "acme invalid config"); }
         { config::ServicesConfig c; c.sni_demux = config::SniDemuxConfig{.listen_host = "not-an-ip", .listen_port = 0}; check_fail(c, "sni-demux invalid host"); }
         { config::ServicesConfig c; c.reverse_tunnel = config::ReverseTunnelServiceConfig{}; check_fail(c, "reverse-tunnel empty token"); }
         { config::ServicesConfig c; c.bridge = config::BridgeServiceConfig{.physical_interface = "nx_no_if99"}; check_fail(c, "bridge missing iface"); }

@@ -21,7 +21,7 @@ export namespace cli::quic_application {
         auto operator=(Runtime const&) -> Runtime& = delete;
         ~Runtime();
         auto resize(std::size_t count) -> void { listeners_.resize(count); }
-        auto configure(std::size_t, config::InboundConfig const&, std::shared_ptr<void> const& = {},
+        auto configure(std::size_t, config::InboundConfig const&,
                        cli::CertReloaderHub* = nullptr, logging::Runtime const* = nullptr)
             -> std::expected<void, std::string>;
         auto start(std::size_t, relay::Server&, std::uint16_t, bool, unsigned)

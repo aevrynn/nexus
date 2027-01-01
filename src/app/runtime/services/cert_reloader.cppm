@@ -8,10 +8,6 @@ import tls.profiles;
 import tls.server_credential;
 
 export namespace cli {
-    inline auto make_atomic_credential_erased() -> std::shared_ptr<void> {
-        return std::static_pointer_cast<void>(std::make_shared<tls::AtomicServerCredential>());
-    }
-
     struct CertFileStamp {
         bool exists = false;
         std::uint64_t size = 0;

@@ -173,7 +173,6 @@ def verify_debs(core_deb: Path | None, desktop_deb: Path | None) -> None:
             "/usr/lib/sysusers.d/nexus.conf",
             "/usr/lib/systemd/system/nxd.service",
             "/usr/lib/systemd/system/nxd@.service",
-            "/usr/lib/systemd/system/nxd-acme.service",
             "/usr/share/polkit-1/rules.d/50-nexus.rules",
         },
         "nexus-desktop": {

@@ -6,7 +6,6 @@ _nxd() {
         'run:Run proxy server from KDL configuration'
         'check:Validate KDL configuration without starting'
         'dashboard:Export dashboard assets'
-        'acme:Issue and renew certificates'
         'rule:Convert, merge, explain, fetch, or watch rule sets'
         'control:Send NEXUS/1 commands over local control socket'
         'state:Inspect, clear caches, or reset persistent state'
@@ -125,13 +124,6 @@ _nxd() {
                     ;;
                 dashboard)
                     _arguments '1:subcommand:(export)' '2:new directory:_files -/' '--help[Show help]'
-                    ;;
-                acme)
-                    _arguments \
-                        '1:subcommand:(renew watch)' \
-                        '(-c --config -C --config-dir)'{-c,--config}'[Configuration file]:config file:_files -g "*.kdl"' \
-                        '(-c --config -C --config-dir)'{-C,--config-dir}'[Configuration directory]:dir:_files -/' \
-                        '--help[Show help]'
                     ;;
                 rule)
                     if (( CURRENT == 2 )); then

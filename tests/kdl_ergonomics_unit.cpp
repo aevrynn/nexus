@@ -257,9 +257,6 @@ routing {
     final "privacy"
 }
 services {
-    acme state-dir="/tmp/acme" dns01-poll-interval-ms=101 check-interval-ms=86400001 directory-url="https://acme.test" {
-        domain "edge.test"
-    }
     reverse-tunnel target-port=1234 expose-port=4321 control-port=4000 token="test" heartbeat-timeout-ms=2000
     mesh-relay "edge" {
         options { derp-server stun-enabled=#true keepalive-timeout-ms=4000 listen-port=8443 stun-port=3479; }
@@ -282,8 +279,7 @@ services {
                 resolve.resolve_server==0 && rules[1].override_port==443 && rules[1].udp_timeout_ms==2000,
                 "routing values survive property reordering and last-value replacement");
         auto const& services=indexed->services;
-        require(services.acme && services.acme->dns01_poll_interval_ms==101 && services.acme->check_interval_ms==86400000 &&
-                services.reverse_tunnel && services.reverse_tunnel->control_port==4000 &&
+        require(services.reverse_tunnel && services.reverse_tunnel->control_port==4000 &&
                 services.reverse_tunnel->target_port==1234 && services.reverse_tunnel->expose_port==4321 &&
                 services.plugins.size() == 2 && services.plugins.front().spec.library == "module:derp" &&
                 services.plugins.back().spec.library == "module:tor",

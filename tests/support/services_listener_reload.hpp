@@ -45,7 +45,7 @@ routing {{
             auto srv = relay::Server::create();
             require(bool(srv), "create initial server");
             require(cli::run_detail::configure_listener(**srv, *cfg1, cfg1->inbounds[i], *dns_prot0, *files0,
-                replay, noop_ss, reloader.principals, {}, nullptr, nullptr, *shared0).has_value(), "configure initial listener");
+                replay, noop_ss, reloader.principals, nullptr, nullptr, *shared0).has_value(), "configure initial listener");
             require((*srv)->bind_shared_dns(*dns_gen, i, i).has_value(), "bind initial shared dns");
             require((*srv)->set_route_snapshots(route_snapshots, i), "set_route_snapshots");
             listeners.push_back(cli::run_detail::make_listener(std::move(*srv), cfg1->inbounds[i]));

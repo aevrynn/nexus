@@ -71,7 +71,6 @@ install -Dm0644 -t "%{buildroot}/usr/lib/nexus" "%{_sourcedir}"/core/nxd-*.so
 install -Dm0644 -t "%{buildroot}/usr/include/nexus" "%{_sourcedir}"/sdk/*
 install -Dm0644 "%{repo_root}/packaging/systemd/nxd.service" "%{buildroot}/usr/lib/systemd/system/nxd.service"
 install -Dm0644 "%{repo_root}/packaging/systemd/nxd@.service" "%{buildroot}/usr/lib/systemd/system/nxd@.service"
-install -Dm0644 "%{repo_root}/packaging/systemd/nxd-acme.service" "%{buildroot}/usr/lib/systemd/system/nxd-acme.service"
 install -Dm0644 "%{repo_root}/packaging/systemd/nexus-sysusers.conf" "%{buildroot}/usr/lib/sysusers.d/nexus.conf"
 install -Dm0644 "%{repo_root}/packaging/systemd/nexus.rules" "%{buildroot}/usr/share/polkit-1/rules.d/50-nexus.rules"
 bash "%{repo_root}/packaging/completions/install-linux.sh" nxd "%{buildroot}/usr/share"
@@ -113,7 +112,6 @@ fi
 /usr/include/nexus
 /usr/lib/systemd/system/nxd.service
 /usr/lib/systemd/system/nxd@.service
-/usr/lib/systemd/system/nxd-acme.service
 /usr/lib/sysusers.d/nexus.conf
 /usr/share/polkit-1/rules.d/50-nexus.rules
 /usr/share/bash-completion/completions/nxd

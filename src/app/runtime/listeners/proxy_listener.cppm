@@ -175,13 +175,13 @@ export namespace cli::run_detail {
 
     inline auto prepare_inbound_tls(relay::Server& server, std::string_view cert_file, std::string_view key_file,
         std::string_view provider, std::vector<std::string> const& alpn, std::string_view ech_key_file,
-        bool cert_hot_reload, std::shared_ptr<void> const& acme_credential,
+        bool cert_hot_reload,
         cli::CertReloaderHub* cert_reloaders, logging::Runtime const* logs) -> std::expected<void, std::string> {
         relay::InboundTlsRuntime rt{};
         rt.alpn = alpn;
         rt.ech_key_file.assign(ech_key_file);
         if (!provider.empty()) {
-            auto resolved = cli::resolve_certificate_provider(provider, acme_credential);
+            auto resolved = cli::resolve_certificate_provider(provider);
             if (!resolved)
                 return std::unexpected("TLS certificate-provider '" + std::string(provider) + "' is unavailable");
             rt.atomic_credential = std::move(resolved);
@@ -199,7 +199,7 @@ export namespace cli::run_detail {
         std::vector<DnsProtection> const& dns_transports, route_config::RouteFiles const& route_files,
         relay::plugin::Resources& listener_resources,
         functional::function_ref<void(std::unique_ptr<relay::ListenerKeys>)> stage_keys,
-        relay::PrincipalRegistry& principals, std::shared_ptr<void> const& acme_credential = {},
+        relay::PrincipalRegistry& principals,
         cli::CertReloaderHub* cert_reloaders = nullptr, logging::Runtime const* logs = nullptr,
         relay::SharedOutboundsHandle shared_outbounds = {}, std::uint64_t config_generation = 0) -> std::expected<void, std::string> {
         if (!entry.user_limits.empty()) {
@@ -270,7 +270,7 @@ export namespace cli::run_detail {
         if (entry.http && entry.http->has_tls) {
             if (auto tls_ok = prepare_inbound_tls(server, entry.http->certificate_file, entry.http->private_key_file,
                     entry.http->certificate_provider, entry.http->alpn, entry.http->ech_key_file,
-                    entry.http->cert_hot_reload, acme_credential, cert_reloaders, logs); !tls_ok)
+                    entry.http->cert_hot_reload, cert_reloaders, logs); !tls_ok)
                 return std::unexpected("HTTP TLS inbound: " + tls_ok.error());
             auto prepared = server.prepare_http_modern_inbound(*entry.http);
             if (!prepared) { return std::unexpected(entry.name + " HTTP inbound: " + prepared.error()); }
@@ -283,7 +283,7 @@ export namespace cli::run_detail {
                 return std::unexpected("HTTP channel listener requires one worker");
             if (auto tls_ok = prepare_inbound_tls(server, cfg.certificate_file, cfg.private_key_file,
                     cfg.certificate_provider, cfg.alpn, cfg.ech_key_file,
-                    cfg.cert_hot_reload, acme_credential, cert_reloaders, logs); !tls_ok)
+                    cfg.cert_hot_reload, cert_reloaders, logs); !tls_ok)
                 return std::unexpected(entry.name + ": " + tls_ok.error());
             // Traffic labels are presentation metadata. The module and role
             // determine the factory for bundled and explicit declarations.

@@ -83,7 +83,7 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
     cli::LocalControl control; control_api::HttpControlServer http_control; std::optional<config::ControlHttpConfig> control_http_config;
     std::optional<config::NtpConfig> ntp_config; std::optional<cli::StartupServices> startup_services;
     std::vector<config::CertificateProviderConfig> cert_provider_configs; cli::CertificateProviderScope cert_providers;
-    cli::NtpRuntime ntp_runtime; cli::CertReloaderHub cert_reloaders; std::shared_ptr<void> acme_credential;
+    cli::NtpRuntime ntp_runtime; cli::CertReloaderHub cert_reloaders;
     std::shared_ptr<relay::ListenerUserDirectory> listener_users; cli::SelectorState selector_state;
     std::vector<cli::mesh_outbound::ActivityPin> selected_mesh;
     std::shared_ptr<::platform::network::Monitor> network; std::shared_ptr<relay::GroupRuntimeHooks> group_hooks;
@@ -130,7 +130,7 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
             listener_users=std::move(*mounted);
             if (listener_users) udp->set_dynamic_users(listener_users);
         }
-        ntp_config=config->ntp; if (config->services.acme) acme_credential=cli::make_atomic_credential_erased();
+        ntp_config=config->ntp;
         cert_provider_configs=config->certificate_providers;
         if (auto ok=cert_providers.prepare(cert_provider_configs); !ok) return log_failure(logs,logging::Domain::core,"certificate-provider",ok.error());
         network = configure_network_monitor(*config);
@@ -163,14 +163,14 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
             if (group_hooks) server.set_group_hooks(group_hooks);
             if (listener_users) server.set_listener_users(listener_users);
             auto remember=[&](std::unique_ptr<relay::ListenerKeys> keys) { udp->remember(index,std::move(keys)); };
-            if (auto result=configure_listener(server,*config,entry,*dns_transports,*route_files,listener_resources,remember,listener_reload.principals,acme_credential,&cert_reloaders,&logs,*shared_outbounds,1); !result)
+            if (auto result=configure_listener(server,*config,entry,*dns_transports,*route_files,listener_resources,remember,listener_reload.principals,&cert_reloaders,&logs,*shared_outbounds,1); !result)
                 return log_failure(logs,logging::Domain::proxy,"listener configuration failed",result.error());
             if (entry.quic_app) {
-                if (auto ok=quic_app.configure(index,entry,acme_credential,&cert_reloaders,&logs); !ok)
+                if (auto ok=quic_app.configure(index,entry,&cert_reloaders,&logs); !ok)
                     return log_failure(logs,logging::Domain::core,"QUIC application configuration",ok.error());
             }
             if (entry.masque) {
-                if (auto ok=masque.configure(index,entry,acme_credential,&cert_reloaders,&logs); !ok)
+                if (auto ok=masque.configure(index,entry,&cert_reloaders,&logs); !ok)
                     return log_failure(logs,logging::Domain::core,"MASQUE configuration",ok.error());
             }
             if (!entry.tun) return 0;
@@ -191,7 +191,7 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
         };
         for (std::size_t i=0; i<listeners.size(); ++i) if (configure(*listeners[i].server,i)) return 1;
         if (auto ok = configure_proxy_endpoints(*config, masque, tun, ip_listeners, system_endpoints,
-                acme_credential, &cert_reloaders, &logs); !ok)
+                &cert_reloaders, &logs); !ok)
             return log_failure(logs, logging::Domain::core, "endpoint configuration", ok.error());
         if (auto ep_srv = init_endpoint_server(*config, *dns_transports, *shared_outbounds, network, group_hooks, 1); !ep_srv)
             return log_failure(logs, logging::Domain::proxy, "endpoint configuration failed", ep_srv.error());
@@ -284,7 +284,7 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
     {
         auto const& services_config = reload_config ? reload_config->services : startup_services->settings;
         if (auto started=ntp_runtime.start(ntp_config,logs); !started) return log_failure(logs,logging::Domain::core,"ntp startup failed",started.error());
-        if (auto started=services_runtime.start(services_config,logs,host.make_watchdog_hooks(acme_credential)); !started) return log_failure(logs,logging::Domain::core,"optional services startup failed",started.error());
+        if (auto started=services_runtime.start(services_config,logs,host.make_watchdog_hooks()); !started) return log_failure(logs,logging::Domain::core,"optional services startup failed",started.error());
     }
     startup_services.reset();
     host.service_io = services_runtime.listener_executor();
@@ -327,7 +327,7 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
             {listeners, reload_config, dns_generation, dns_messages, route_snapshots, group_route_files,
              group_health, listener_resources, network, reload_identity, logs, reverse_cache, reload_files,
              route_mode.shared, host.memory_shed, listener_users, shared_io.get(),
-             group_hooks, acme_credential, &cert_reloaders,
+             group_hooks, &cert_reloaders,
              shared_pool.get()},
             input, std::move(requested), std::move(ids),
             outbound_secrets_id, std::move(*next_sec), reload_unavailable,
@@ -411,10 +411,6 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
         if (network_change_requested.exchange(false, std::memory_order_relaxed))
             (void)manage(cli::ControlRole::administrator, change);
         control.poll([&](cli::ControlRole r, std::span<std::string_view const> a) -> std::expected<std::string,std::string> {
-            if (!a.empty() && a.front()=="acme") {
-                if (r!=cli::ControlRole::administrator) return std::unexpected("permission-denied");
-                return services_runtime.acme_control(a.subspan(1),control_socket);
-            }
             return manage(r,a,false);
         });
         if (http_control.active()) {

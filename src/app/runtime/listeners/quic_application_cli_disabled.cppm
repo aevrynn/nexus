@@ -8,7 +8,7 @@ export namespace cli::quic_application {
     class Runtime {
     public:
         auto resize(std::size_t) noexcept -> void {}
-        auto configure(std::size_t,config::InboundConfig const& entry,std::shared_ptr<void> const& ={},
+        auto configure(std::size_t,config::InboundConfig const& entry,
             cli::CertReloaderHub* =nullptr,logging::Runtime const* =nullptr) -> std::expected<void,std::string> {
             if(entry.quic_app)return std::unexpected("QUIC application transport is unavailable in this build");return {};
         }

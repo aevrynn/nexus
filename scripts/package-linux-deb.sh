@@ -158,7 +158,6 @@ if [ "$ONLY" = "both" ] || [ "$ONLY" = "core" ]; then
     install_linux_plugin_sdk "$CSTAGE/usr/include/nexus"
     install -Dm0644 "$ROOT/packaging/systemd/nxd.service" "$CSTAGE/usr/lib/systemd/system/nxd.service"
     install -Dm0644 "$ROOT/packaging/systemd/nxd@.service" "$CSTAGE/usr/lib/systemd/system/nxd@.service"
-    install -Dm0644 "$ROOT/packaging/systemd/nxd-acme.service" "$CSTAGE/usr/lib/systemd/system/nxd-acme.service"
     install -Dm0644 "$ROOT/packaging/systemd/nexus-sysusers.conf" "$CSTAGE/usr/lib/sysusers.d/nexus.conf"
     install -Dm0644 "$ROOT/packaging/systemd/nexus.rules" "$CSTAGE/usr/share/polkit-1/rules.d/50-nexus.rules"
     bash "$ROOT/packaging/completions/install-linux.sh" nxd "$CSTAGE/usr/share"

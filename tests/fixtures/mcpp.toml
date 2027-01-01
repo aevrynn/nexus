@@ -25,7 +25,7 @@ capy-corosio = { path = "../../3rdparty/mcpp-corosio" }
 default = ["io-uring"]
 profile-embedded = ["nexus/profile-embedded", "http-connect-tls", "quic-sniff", "vless", "trojan", "ss2022", "anytls", "hy2-cli", "tuic", "wireguard-outbound", "tls-resumption", "quic-resumption", "dns-https", "dns-quic-resumption", "dns-fakeip", "dns-response-ss", "http-client-h2", "http2", "srs"]
 profile-sidecar = ["nexus/profile-sidecar", "profile-embedded", "tls-certificate-compression", "dns-https3", "http-client-h3", "xhttp-vless", "grpc-vless", "masque-ip-endpoint", "snell", "shadowtls-proxy", "ssh", "naive", "control-http", "metrics-openmetrics", "ntp"]
-profile-linux = ["nexus/profile-linux", "profile-sidecar", "io-uring", "masque-ip-server", "log-journald", "tun-host-dns", "tproxy-udp", "ktls", "memory-budget", "acme", "derp-server", "sni-demux", "ssmapi", "reverse-tunnel", "bridge", "tor", "dns-dhcp", "dns-mdns", "openvpn", "openconnect"]
+profile-linux = ["nexus/profile-linux", "profile-sidecar", "io-uring", "masque-ip-server", "log-journald", "tun-host-dns", "tproxy-udp", "ktls", "memory-budget", "derp-server", "sni-demux", "ssmapi", "reverse-tunnel", "bridge", "tor", "dns-dhcp", "dns-mdns", "openvpn", "openconnect"]
 # mcpp build compiles all enabled binaries in the member. Keep network CI
 # independent of unrelated application fixtures. The full set includes both.
 network-bins = []
@@ -92,7 +92,6 @@ masque-outbound = ["nexus/masque-outbound"]
 ssh = ["nexus/ssh", "crypto-primitives"]
 naive = ["nexus/naive", "tls", "http2", "quic-tls", "quic-retry", "quic-shared-port", "packet-stream-socket"]
 memory-budget = ["nexus/memory-budget"]
-acme = ["nexus/acme", "tls"]
 sni-demux = ["nexus/sni-demux"]
 dns-dhcp = ["nexus/dns-dhcp"]
 dns-mdns = ["nexus/dns-mdns"]
@@ -850,11 +849,6 @@ kind = "bin"
 main = "../core_c_api_unit.cpp"
 required_features = ["network-bins"]
 
-[targets.acme-unit]
-kind = "bin"
-main = "../acme_unit.cpp"
-required_features = ["acme", "test-bins"]
-
 [targets.sni-demux-unit]
 kind = "bin"
 main = "../sni_demux_unit.cpp"
@@ -908,12 +902,12 @@ required_features = ["dns-response", "test-bins"]
 [targets.services-cli-control-unit]
 kind = "bin"
 main = "../services_cli_control_unit.cpp"
-required_features = ["control-http", "quic-tls", "memory-budget", "acme", "sni-demux", "reverse-tunnel", "bridge", "tor", "derp-server", "ssmapi", "test-bins"]
+required_features = ["control-http", "quic-tls", "memory-budget", "sni-demux", "reverse-tunnel", "bridge", "tor", "derp-server", "ssmapi", "test-bins"]
 
 [targets.services-ssmapi-runtime-unit]
 kind = "bin"
 main = "../services_ssmapi_runtime_unit.cpp"
-required_features = ["control-http", "memory-budget", "ntp", "ssmapi", "ss2022", "vless", "acme", "sni-demux", "reverse-tunnel", "bridge", "tor", "derp-server", "test-bins"]
+required_features = ["control-http", "memory-budget", "ntp", "ssmapi", "ss2022", "vless", "sni-demux", "reverse-tunnel", "bridge", "tor", "derp-server", "test-bins"]
 
 [targets.control-event-loop-unit]
 kind = "bin"
@@ -934,11 +928,6 @@ required_features = ["test-bins", "derp-server", "tor"]
 kind = "bin"
 main = "../services_e2e_unit.cpp"
 required_features = ["memory-budget", "sni-demux", "reverse-tunnel", "bridge", "tor", "test-bins"]
-
-[targets.acme-derp-e2e-unit]
-kind = "bin"
-main = "../acme_derp_e2e_unit.cpp"
-required_features = ["acme", "derp-server", "test-bins"]
 
 [targets.mux-unit]
 kind = "bin"
@@ -995,10 +984,10 @@ kind = "bin"
 main = "../transport_ws_grpc_h2mux_unit.cpp"
 required_features = ["grpc", "h2mux", "vless", "test-bins"]
 
-[targets.acme-tls-reload-unit]
+[targets.cert-reload-unit]
 kind = "bin"
-main = "../acme_tls_reload_unit.cpp"
-required_features = ["acme", "vless", "trojan", "anytls", "test-bins"]
+main = "../cert_reload_unit.cpp"
+required_features = ["vless", "anytls", "test-bins"]
 
 [targets.quic-cert-ech-unit]
 kind = "bin"

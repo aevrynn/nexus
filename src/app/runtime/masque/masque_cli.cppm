@@ -108,10 +108,10 @@ export namespace cli::masque_enabled {
         Runtime(Runtime const&)=delete;auto operator=(Runtime const&) -> Runtime& = delete;
         ~Runtime(){stop();}
         auto resize(std::size_t count) -> void {profiles_.resize(count);}
-        auto configure(std::size_t,config::InboundConfig const&,std::shared_ptr<void> const& acme_credential={},
+        auto configure(std::size_t,config::InboundConfig const&,
             cli::CertReloaderHub* cert_reloaders=nullptr,logging::Runtime const* logs=nullptr) -> std::expected<void,std::string>;
         auto configure_endpoint(std::string_view name,config::Http3ServerEndpoint const& ep,
-            std::shared_ptr<void> const& acme_credential={},cli::CertReloaderHub* cert_reloaders=nullptr,
+            cli::CertReloaderHub* cert_reloaders=nullptr,
             logging::Runtime const* logs=nullptr,std::shared_ptr<MasqueUserspacePortHooks> hooks={})
             -> std::expected<std::size_t,std::string>;
         auto start(std::size_t,relay::Server&,std::uint16_t,unsigned) -> std::expected<std::uint16_t,std::string>;

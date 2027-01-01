@@ -163,12 +163,12 @@ export namespace cli::run_detail {
     template<class Masque, class Tun>
     inline auto configure_proxy_endpoints(config::Config const& cfg, Masque& masque, Tun& tun,
         cli::IpListenerRuntime& ip_listeners, cli::EndpointSystemTunRuntime& system_endpoints,
-        std::shared_ptr<void> const& acme_credential, cli::CertReloaderHub* cert_reloaders, logging::Runtime const* logs)
+        cli::CertReloaderHub* cert_reloaders, logging::Runtime const* logs)
         -> std::expected<void, std::string> {
         for (auto const& ep : cfg.endpoints) {
             if (ep.kind() == config::EndpointKind::http3_server) {
                 auto const& srv = std::get<config::Http3ServerEndpoint>(ep.config);
-                if (auto ok = masque.configure_endpoint(ep.name, srv, acme_credential, cert_reloaders, logs); !ok)
+                if (auto ok = masque.configure_endpoint(ep.name, srv, cert_reloaders, logs); !ok)
                     return std::unexpected("MASQUE server endpoint configuration: " + ok.error());
             } else if (ep.kind() == config::EndpointKind::http3_client && ep.is_system()) {
                 if (auto ok = tun.configure_endpoint(ep, cfg); !ok)
@@ -240,7 +240,7 @@ export namespace cli::run_detail {
             for (auto& listener : listeners) listener.server->set_memory_shed(memory_shed);
             if (endpoint_server) endpoint_server->set_memory_shed(memory_shed);
         }
-        auto make_watchdog_hooks(std::shared_ptr<void> acme_credential = {}) -> ServiceHooks {
+        auto make_watchdog_hooks() -> ServiceHooks {
             auto shed = std::make_shared<std::atomic_bool>(false);
             attach_memory_shed(shed);
             return {
@@ -249,7 +249,6 @@ export namespace cli::run_detail {
                     tun.request_memory_reclaim(lvl);
                     dns.reclaim_memory(lvl >= 2);
                 }},
-                .acme = {{}, std::move(acme_credential)},
                 .executor = shared_io, .defer_admission = true,
             };
         }

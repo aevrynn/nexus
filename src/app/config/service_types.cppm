@@ -126,32 +126,6 @@ export namespace config {
         auto operator==(SniDemuxConfig const&) const -> bool = default;
     };
 
-    struct AcmeServiceConfig {
-        std::string directory_url;
-        std::vector<std::string> domains;
-        std::string email;
-        std::string challenge = "http-01";
-        std::string state_dir;
-        std::int64_t renew_before_seconds = 30 * 24 * 3600;
-        std::string http_listen_host = "127.0.0.1";
-        std::uint16_t http_listen_port = 0;
-        std::string tls_alpn_listen_host = "127.0.0.1";
-        std::uint16_t tls_alpn_listen_port = 0;
-        std::string ca_file;
-        std::uint32_t check_interval_ms = 3600000;
-        std::string dns01_provider;
-        std::string dns01_api_token_file;
-        std::string dns01_access_key_id_file;
-        std::string dns01_access_key_secret_file;
-        std::string eab_kid;
-        std::string eab_hmac_file;
-        std::string key_type = "p256";
-        std::string dns01_resolver;
-        std::uint32_t dns01_propagation_timeout_ms = 0;
-        std::uint32_t dns01_poll_interval_ms = 2000;
-        auto operator==(AcmeServiceConfig const&) const -> bool = default;
-    };
-
     struct ReverseTunnelServiceConfig {
         std::string token;
         std::size_t max_streams = 0; // 0 = unbounded
@@ -181,14 +155,13 @@ export namespace config {
         std::optional<MemoryWatchdogConfig> memory_watchdog;
         std::optional<ListenerUsersConfig> listener_users;
         std::optional<SniDemuxConfig> sni_demux;
-        std::optional<AcmeServiceConfig> acme;
         std::optional<ReverseTunnelServiceConfig> reverse_tunnel;
         std::optional<BridgeServiceConfig> bridge;
         auto operator==(ServicesConfig const&) const -> bool = default;
 
         [[nodiscard]] auto any_configured() const noexcept -> bool {
             return !plugins.empty() || memory_watchdog || listener_users || sni_demux ||
-                   acme || reverse_tunnel || bridge;
+                   reverse_tunnel || bridge;
         }
     };
 }

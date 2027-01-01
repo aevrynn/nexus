@@ -284,11 +284,6 @@ namespace cli::mesh_outbound {
         return pins;
     }
 
-    auto cert_state_dir(std::string_view endpoint_tag) -> std::string {
-        auto svc = mesh_endpoint::EndpointRegistry::instance().find(endpoint_tag);
-        return svc ? std::string(svc->state_dir()) : std::string{};
-    }
-
     auto cert_domains(std::string_view endpoint_tag) -> std::vector<std::string> {
         auto svc = mesh_endpoint::EndpointRegistry::instance().find(endpoint_tag);
         std::vector<std::string> result;

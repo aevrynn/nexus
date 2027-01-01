@@ -167,7 +167,6 @@ export namespace cli::mesh_outbound {
         auto operator=(ScopedRegistryBypass const&) -> ScopedRegistryBypass& = delete;
     };
 
-    [[nodiscard]] auto cert_state_dir(std::string_view endpoint_tag) -> std::string;
     [[nodiscard]] auto cert_domains(std::string_view endpoint_tag) -> std::vector<std::string>;
     [[nodiscard]] auto has_known_node_key(std::string_view endpoint_tag,
                                           std::array<std::uint8_t, 32> const& key) noexcept -> bool;

@@ -110,7 +110,6 @@ if [[ -n "$CORE_BIN" && "$ONLY" != desktop ]]; then
     install_linux_plugin_sdk "$P/include/nexus"
     install -m 0644 "$ROOT/packaging/systemd/nxd.service" "$P/systemd/nxd.service"
     install -m 0644 "$ROOT/packaging/systemd/nxd@.service" "$P/systemd/nxd@.service"
-    install -m 0644 "$ROOT/packaging/systemd/nxd-acme.service" "$P/systemd/nxd-acme.service"
     install -m 0644 "$ROOT/packaging/systemd/nexus-sysusers.conf" "$P/systemd/nexus-sysusers.conf"
     install -m 0644 "$ROOT/packaging/systemd/nexus.rules" "$P/systemd/nexus.rules"
     install -m 0755 "$ROOT/packaging/openwrt/nxd.init" "$P/openwrt/nxd.init"

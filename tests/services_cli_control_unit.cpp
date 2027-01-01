@@ -195,48 +195,42 @@ routing { final "direct"; })kdl";
 int main() {
     // 1. Lightweight services KDL parsing (and verify non-wired services stay excluded).
     {
-        auto tmp_dir = std::filesystem::temp_directory_path() / std::format("nexus_services_cli_acme_{}_{}",
-            std::chrono::steady_clock::now().time_since_epoch().count(), std::random_device{}());
-        std::filesystem::create_directories(tmp_dir);
-        std::string kdl = std::format(R"kdl(
-inbounds {{
-    inbound "socks" type="socks5" {{
+        std::string kdl = R"kdl(
+inbounds {
+    inbound "socks" type="socks5" {
         listen host="127.0.0.1" port=1080
         authentication "none"
-    }}
-}}
-outbounds {{
+    }
+}
+outbounds {
     outbound "direct" type="direct"
-    onion "privacy" {{
+    onion "privacy" {
         server host="127.0.0.1" port=9050
-        options {{ isolate-streams #true; }}
-    }}
-}}
-services {{
+        options { isolate-streams #true; }
+    }
+}
+services {
     memory-watchdog soft-mb=32 hard-mb=48 emergency-mb=64 cooldown-ms=1000
     listener-users
-    sni-demux listen-host="127.0.0.1" listen-port=8443 fallback-upstream="127.0.0.1:9443" {{
+    sni-demux listen-host="127.0.0.1" listen-port=8443 fallback-upstream="127.0.0.1:9443" {
         rule "*.example.com" upstream="127.0.0.1:443" alpn="h2"
-    }}
-    acme directory-url="https://acme.invalid/dir" email="ops@example.com" challenge="http-01" state-dir="{}" {{
-        domain "edge.example.com"
-    }}
+    }
     reverse-tunnel token="secret-token" max-streams=64 heartbeat-timeout-ms=15000
     bridge tun-interface="nexus-tun9" physical-interface="eth0" mtu=1500 allow-ipv4=#true allow-ipv6=#false drop-link-local=#true
-    mesh-relay "edge" {{ options {{ derp-server max-peers=128; }}; }}
-    onion "local-control" {{ options {{ control-host "127.0.0.1"; control-port 9051; }}; }}
-    panel "accounts" {{ control-http "/ssmapi/" "/server/v1" users=#true; }}
-}}
-libraries {{
+    mesh-relay "edge" { options { derp-server max-peers=128; }; }
+    onion "local-control" { options { control-host "127.0.0.1"; control-port 9051; }; }
+    panel "accounts" { control-http "/ssmapi/" "/server/v1" users=#true; }
+}
+libraries {
     - "onion" module="tor"
     - "mesh-relay" module="derp"
     - "panel" module="ssmapi"
-}}
+}
 control http-listen="127.0.0.1:9090"
-routing {{
+routing {
     final "privacy"
-}}
-)kdl", tmp_dir.string());
+}
+)kdl";
 
         auto cfg = config::parse_kdl(kdl);
         require(cfg.has_value(), cfg ? "" : cfg.error());
@@ -263,7 +257,6 @@ routing {{
         auto obsolete_rule = kdl;
         obsolete_rule.insert(obsolete_rule.find("alpn=\"h2\""), "role=\"https\" ");
         require(!config::parse_kdl(obsolete_rule), "sni-demux rejects unused role");
-        require(cfg->services.acme && cfg->services.acme->domains.size() == 1, "acme");
         require(cfg->services.reverse_tunnel && cfg->services.reverse_tunnel->max_streams == 64, "reverse-tunnel");
         require(cfg->services.bridge && cfg->services.bridge->mtu == 1500, "bridge");
         require(cfg->tcp_proxy_outbounds.size() == 1 && cfg->tcp_proxy_outbounds.front().name == "privacy" &&
@@ -295,9 +288,8 @@ routing {{
         live_cfg.sni_demux->listen_port = 0;
         live_cfg.bridge.reset();
         auto started = rt.start(live_cfg, logs);
-        require(started.has_value() && rt.active_count() == 6, started ? "6 services active" : started.error());
+        require(started.has_value() && rt.active_count() == 5, started ? "5 services active" : started.error());
         rt.poll(1000, logs);
-        require(std::filesystem::is_empty(tmp_dir), "nxd never creates an ACME account or issuer lock");
         rt.stop();
 
         // Non-existent bridge physical interface fails closed and rolls back all prior services cleanly.
@@ -305,7 +297,6 @@ routing {{
         fail_cfg.bridge = config::BridgeServiceConfig{.tun_interface = "nx-tun-none", .physical_interface = "nx_nonexistent_if99"};
         auto full = rt.start(fail_cfg, logs);
         require(!full.has_value() && rt.active_count() == 0, "bridge failure rolls back earlier services");
-        std::filesystem::remove_all(tmp_dir);
 
         auto bad_kdl = R"kdl(
 inbounds {

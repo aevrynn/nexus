@@ -8,7 +8,7 @@
 
 ## 1. `services` 服务与插件
 
-顶层 `services {}` 无参数、无属性。宿主节点 `memory-watchdog`、`listener-users`、`sni-demux`、`acme`、`reverse-tunnel`、`bridge` 各最多声明一次。还可通过 `libraries` 中的别名添加多个[插件服务](#原生插件服务)，每个实例名须唯一。
+顶层 `services {}` 无参数、无属性。宿主节点 `memory-watchdog`、`listener-users`、`sni-demux`、`reverse-tunnel`、`bridge` 各最多声明一次。还可通过 `libraries` 中的别名添加多个[插件服务](#原生插件服务)，每个实例名须唯一。
 
 ### 1.1 `memory-watchdog`（内存压力看门狗，仅属性）
 | 属性 | 类型 / 范围 | 默认值 | 说明 |
@@ -55,37 +55,6 @@ control http-listen="127.0.0.1:9090" bearer-token-file="/etc/nexus/control.token
 ### 1.3 `sni-demux`（TLS SNI/ALPN 前端分流）
 - **属性**：`listen-host`（默认 `"127.0.0.1"`）、`listen-port`（`1..65535`，默认 `443`）、`fallback-upstream`（默认 `"127.0.0.1:8443"`）。
 - **子节点**（可重复）：`rule "<host-pattern>" upstream="<host:port>" [alpn="<alpn>"]`。按声明顺序匹配主机名和可选的 ALPN，未命中时转发至 `fallback-upstream`。
-
-### 1.4 `acme`（自动化证书签发与续期，保留 `certificate-provider "acme"`）
-
-签发和续期由 `nxd acme watch -c /etc/nexus/config.kdl` 负责，也可启用 `nxd-acme.service`。改动配置后重启签发任务。普通 ACME 证书写入 `state-dir/credential.pem`，`nxd` 会热加载。首次签发前对应 TLS 握手不可用，续期失败时保留原有证书。HTTP-01 和 TLS-ALPN-01 验证期间要让出配置的挑战端口。
-
-Tailscale 证书签发依赖 Linux 本地 `control-socket`。两个程序需以同一用户运行。证书存放在端点状态目录的 `certs` 下，未指定状态目录时使用套接字所在目录的 `certs`。
-
-- **必填属性**：`directory-url`（ACME 目录 URL）、`state-dir`（绝对目录路径）；**必填子节点**：至少 1 条 `domain "<fqdn>"`。
-- **可选属性**：
-  - `email`（联系邮箱）、`challenge`（`"http-01"` \| `"tls-alpn-01"` \| `"dns-01"`，默认 `"http-01"`）
-  - `http-listen-host`（默认 `"127.0.0.1"`）、`http-listen-port`（`0..65535`，默认 `0`）
-  - `tls-alpn-listen-host`（默认 `"127.0.0.1"`）、`tls-alpn-listen-port`（`0..65535`，默认 `0`）
-  - `ca-file`（自定义 ACME 服务端根证书）、`key-type`（`"p256"` \| `"p384"`，默认 `"p256"`）
-  - `renew-before-seconds`（`0..int64_max`，默认 `2592000` / 30 天）、`check-interval-ms`（`1..86400000`，默认 `3600000`）
-  - DNS-01（仅 `challenge="dns-01"`，支持属性或单参子节点）：`dns01-provider="file"|"cloudflare"|"alidns"`、`dns01-api-token-file`（Cloudflare）、`dns01-access-key-id-file` + `dns01-access-key-secret-file`（AliDNS）、`dns01-resolver`、`dns01-propagation-timeout-ms`（`0..3600000`，默认 `0`）、`dns01-poll-interval-ms`（`100..60000`，默认 `2000`）
-  - EAB（属性或子节点，成对）：`eab-kid`（`<= 256` B）+ `eab-hmac-file`（绝对路径）
-
-```kdl
-services {
-    memory-watchdog soft-mb=96 hard-mb=128 emergency-mb=160 cooldown-ms=5000
-    acme directory-url="https://acme-v02.api.letsencrypt.org/directory" \
-         state-dir="/var/lib/nexus/acme" \
-         email="ops@example.com" \
-         challenge="tls-alpn-01" \
-         tls-alpn-listen-host="0.0.0.0" \
-         tls-alpn-listen-port=443 \
-         key-type="p256" {
-        domain "edge.example.com"
-    }
-}
-```
 
 ### 1.5 `reverse-tunnel`（内网穿透反向隧道，仅属性）
 - **必填**：`token="<secret>"`。

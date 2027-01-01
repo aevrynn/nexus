@@ -14,9 +14,6 @@ auto nexus_workspace(int argc, char** argv) -> int;
 auto nexus_provider(int argc, char** argv) -> int;
 auto nexus_service(int argc, char** argv) -> int;
 auto nexus_dashboard(int argc, char** argv) -> int;
-#ifdef MCPP_FEATURE_ACME
-auto nexus_acme(int argc, char** argv) -> int;
-#endif
 
 namespace {
     auto rule(int argc, char** argv) -> int {
@@ -51,9 +48,6 @@ auto nexus_management_commands() -> cli::Commands {
         {"provider", nexus_provider},
         {"service", nexus_service},
         {"dashboard", nexus_dashboard},
-#ifdef MCPP_FEATURE_ACME
-        {"acme", nexus_acme},
-#endif
     };
     return commands;
 }

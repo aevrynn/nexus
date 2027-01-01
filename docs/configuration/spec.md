@@ -58,7 +58,7 @@ Nexus 主配置使用 KDL 2.0。`nxd check`、`nxd run` 和重载只接受原生
 | `state` | 否 | `0..1` | 持久状态目录 `directory`、可清理缓存目录 `cache-directory`、FakeIP 落盘模式与缓存字节预算。 | [services.md](services.md#4-state-持久化状态与缓存预算) |
 | `control` | 否 | `0..1` | 本地 IPC `socket` + `read-uid`、策略组状态目录、HTTP 控制面 `http-listen`、Bearer Token、`/metrics`、Web 控制台与流控上限。 | [services.md](services.md#5-control-本地-ipc-与-http-控制面) |
 | `http-clients` | 否 | `0..1` | 具名出站 HTTP/1.1/H2/H3 客户端池与 `default "<name>"`。 | [services.md](services.md#6-http-clients-具名-http-客户端) |
-| `certificate-providers` | 否 | `0..1` | 托管 TLS 证书提供者（`tailscale`，保留名 `acme` 对应 `services.acme`）。 | [endpoints.md](endpoints.md#3-配套-certificate-providers-与-vpn-dns) |
+| `certificate-providers` | 否 | `0..1` | 托管 TLS 证书提供者（`tailscale`）。 | [endpoints.md](endpoints.md#3-配套-certificate-providers-与-vpn-dns) |
 | `libraries` | 否 | `0..1` | 为随包插件或受信任的本地库声明别名。 | [原生协议插件](../reference/protocol-plugins.md#使用) |
 | `services` | 否 | `0..n` | 原生服务节点和通过 `libraries` 别名创建的具名服务，跨块共享实例名与 HTTP 挂载路径。 | [services.md](services.md#1-services-服务与插件) |
 | `dns` | 否 | `0..1` | 13 类 DNS 服务器、策略视图、FakeIP、乐观缓存与 DNS 规则/响应匹配。 | [dns-and-routing.md](dns-and-routing.md#1-dns-域名解析与-fakeip) |

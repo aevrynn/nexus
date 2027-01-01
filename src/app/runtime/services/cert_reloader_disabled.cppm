@@ -4,7 +4,6 @@ import logging;
 import logging.cli;
 
 export namespace cli {
-    inline auto make_atomic_credential_erased() noexcept -> std::shared_ptr<void> { return {}; }
     class CertReloaderHub {
     public:
         CertReloaderHub() = default;

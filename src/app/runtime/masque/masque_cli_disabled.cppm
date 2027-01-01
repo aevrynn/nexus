@@ -9,11 +9,11 @@ export namespace cli::masque_enabled {
     public:
         explicit Runtime(bool) noexcept {}
         auto resize(std::size_t) noexcept -> void {}
-        auto configure(std::size_t,config::InboundConfig const& entry,std::shared_ptr<void> const& ={},
+        auto configure(std::size_t,config::InboundConfig const& entry,
             cli::CertReloaderHub* =nullptr,logging::Runtime const* =nullptr) -> std::expected<void,std::string> {
             if(entry.masque)return std::unexpected("MASQUE is unavailable in this build");return {};
         }
-        auto configure_endpoint(std::string_view,config::Http3ServerEndpoint const&,std::shared_ptr<void> const& ={},
+        auto configure_endpoint(std::string_view,config::Http3ServerEndpoint const&,
             cli::CertReloaderHub* =nullptr,logging::Runtime const* =nullptr) -> std::expected<std::size_t,std::string> {
             return std::unexpected("MASQUE server endpoint is unavailable in this build");
         }

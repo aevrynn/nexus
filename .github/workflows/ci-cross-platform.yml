@@ -871,7 +871,6 @@ jobs:
           test -f /usr/lib/sysusers.d/nexus.conf
           test -f /usr/lib/systemd/system/nxd.service
           test -f /usr/lib/systemd/system/nxd@.service
-          test -f /usr/lib/systemd/system/nxd-acme.service
           linux_plugin_sdk_files sdk_files
           for source in "${sdk_files[@]}"; do
             cmp "$source" "/usr/include/nexus/${source##*/}"

@@ -15,7 +15,7 @@ import corosio;
 namespace cli::quic_application {
     Runtime::~Runtime() { stop(); }
     auto Runtime::configure(std::size_t index, config::InboundConfig const& entry,
-                            std::shared_ptr<void> const& acme, cli::CertReloaderHub* reloaders,
+                            cli::CertReloaderHub* reloaders,
                             logging::Runtime const* logs) -> std::expected<void, std::string> {
         if (!entry.quic_app) return {};
         if (index >= listeners_.size() || listeners_[index]) return std::unexpected("invalid QUIC listener index");
@@ -30,7 +30,7 @@ namespace cli::quic_application {
         if (cfg.label == Label::tuic) profile.labels = {Protocol::tuic, Protocol::tuic_udp};
         if (cfg.label == Label::hysteria2) profile.labels = {Protocol::hysteria2, Protocol::hysteria2_udp};
         if (!cfg.certificate_provider.empty()) {
-            auto provider = cli::resolve_certificate_provider(cfg.certificate_provider, acme);
+            auto provider = cli::resolve_certificate_provider(cfg.certificate_provider);
             if (!provider) return std::unexpected("QUIC certificate provider is unavailable");
             profile.current = std::static_pointer_cast<tls::AtomicServerCredential>(std::move(provider));
         } else if (cfg.cert_hot_reload) {

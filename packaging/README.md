@@ -15,7 +15,7 @@ Linux 软件包名、`nexus` 系统用户、`/etc/nexus`、`/var/lib/nexus`、`/
 
 升级后，把单实例的本地覆盖迁到 `nxd.service.d/`，模板和实例覆盖分别迁到 `nxd@.service.d/`、`nxd@实例名.service.d/`。检查覆盖文件、调用脚本和定时任务中的命令路径。服务和管理命令统一使用 `/usr/bin/nxd`。执行 `systemctl daemon-reload` 重新读取单元，用 `nxd check -c /etc/nexus/config.kdl` 检查单实例配置，多实例使用对应的 `/etc/nexus/实例名.kdl`。确认后手动启动原先运行的单元，并只为原先启用的单元恢复开机启动。软件包不会自动启动或停止 systemd 服务。
 
-从旧版迁移证书续期时，升级前停用旧 `nxc-acme.service`，将 drop-in 移到 `nxd-acme.service.d/` 并更新其中的 `ExecStart`。升级后按原启用状态启动新单元。旧 `nxc` 脚本改用 `nxd`，旧 `nexus-tools` 软件包由 `nexus` 接替。
+迁移证书续期时，停用旧的 `nxd-acme.service` 或 `nxc-acme.service`，然后配置独立签发器和监听器的证书文件。旧 `nxc` 脚本改用 `nxd`，旧 `nexus-tools` 软件包由 `nexus` 接替。
 
 OpenWrt 将启动脚本切换到 `/etc/init.d/nxd`，按原设置恢复开机启动。Windows 的安装脚本默认注册并启动 `nxd` 服务，卸载时会先停服。旧版默认服务可在升级前用旧目录中的 `.\install-service.ps1 uninstall -Name nexus` 移除。自定义服务名可继续通过 `-Name` 指定。
 
@@ -24,7 +24,7 @@ OpenWrt 将启动脚本切换到 `/etc/init.d/nxd`，按原设置恢复开机启
 Linux 发布版的 `nxd` 动态链接 glibc，运行环境要求 **glibc 2.39 或更新版本**（Ubuntu 24.04 基线）。可用 `getconf GNU_LIBC_VERSION` 核对。程序使用 glibc 的分配器和内置 C++ 运行库。服务端支持全部协议和入站。启动时默认自动选择 `io_uring`，在旧内核或受限容器中回退到 `epoll`。也可以用 `NEXUS_IO_BACKEND=epoll` 显式选择后端。
 
 - 默认构建全协议 `nxd`。服务入口提供 `run`、`check`、`version`，并保留 systemd 停机清理所需的 `--cleanup-tun`。
-- `nxd` 提供 `acme`、`dashboard`、`rule`、`control`、`state`、`generate`、`tools`、`convert-config`、`workspace`、`provider`、`service` 和 `version`。例如，用 `nxd generate uuid` 生成 UUID，用 `nxd control /run/nexus/control.sock status` 查询已配置的本地控制端点。
+- `nxd` 提供 `dashboard`、`rule`、`control`、`state`、`generate`、`tools`、`convert-config`、`workspace`、`provider`、`service` 和 `version`。例如，用 `nxd generate uuid` 生成 UUID，用 `nxd control /run/nexus/control.sock status` 查询已配置的本地控制端点。
 - Linux 发行与 CI 的内核和模块使用 `-O3` 与 Full LTO，跳过 PGO。构建时通过 `--features io-uring` 加入 io_uring，保留 epoll 回退。
 - 发行包通过 `readelf`（binutils）检查架构、glibc 加载器、动态依赖、PIE、Full RELRO、栈保护与不可执行栈。CI 拒绝引用高于 `GLIBC_2.39` 的符号。本机打包时，若系统较新且程序引用了新符号，软件包会相应提高 glibc 依赖版本。需要 `libgcc_s.so.1` 时，打包脚本会加入对应的运行库依赖。
 
@@ -64,7 +64,7 @@ Linux、Windows 和 macOS 的独立内核压缩包在 `include/nexus/` 提供插
 
 | 软件包 | 安装路径与内容 | Systemd 服务单元 | 是否拥有 `/usr/bin/nxd` |
 | --- | --- | --- | --- |
-| **`nexus`**（独立内核） | `/usr/bin/nxd`、`/usr/lib/nexus/` 内的协议模块、`/usr/include/nexus/` 内的插件 SDK、`/usr/lib/sysusers.d/nexus.conf`（静态 `User=nexus`）、`/usr/share/polkit-1/rules.d/50-nexus.rules`（`systemd-resolved` 授权）、Bash/Zsh/Fish 补全、文档 | **包含** `/usr/lib/systemd/system/nxd.service` 、`nxd@.service` 和 `nxd-acme.service` | **是** |
+| **`nexus`**（独立内核） | `/usr/bin/nxd`、`/usr/lib/nexus/` 内的协议模块、`/usr/include/nexus/` 内的插件 SDK、`/usr/lib/sysusers.d/nexus.conf`（静态 `User=nexus`）、`/usr/share/polkit-1/rules.d/50-nexus.rules`（`systemd-resolved` 授权）、Bash/Zsh/Fish 补全、文档 | **包含** `/usr/lib/systemd/system/nxd.service` 、`nxd@.service` | **是** |
 | **`nexus-desktop`**（桌面 GUI） | `/usr/bin/nxui`、`/usr/lib/nexus-desktop/nxd`（私有转发内核）与同目录协议模块、可选 `/usr/lib/nexus-desktop/libslint_cpp.so`、`/usr/share/applications/nexus-desktop.desktop`、`/usr/share/icons/hicolor/scalable/apps/nexus-desktop.svg`、文档 | **严格不包含** | **否** |
 
 Linux 的[桌面入口](desktop/nexus-desktop.desktop)使用 `nexus-desktop` 图标。Linux 和 macOS 打包共用[桌面源图](../desktop/ui/icons/nexus-prism.svg)，安装时命名为 `nexus-desktop.svg`。
@@ -126,11 +126,7 @@ bash scripts/package-linux-arch.sh \
 
 ### 可选的证书自动续期
 
-`nexus` 软件包和服务压缩包提供 [nxd-acme.service](systemd/nxd-acme.service)。单元默认关闭，使用 `nexus` 包创建的系统账号和 `/var/lib/nexus` 状态目录，执行 `nxd acme watch -c /etc/nexus/config.kdl`。手动部署压缩包时需先创建对应账号并安装单元。
-
-配置 ACME 或 Tailscale 证书后，用 `systemctl enable --now nxd-acme.service` 启用自动续期。续期单元与转发服务分别启动。Tailscale 证书需要运行中的端点和本地控制套接字。建议将 `state-dir` 放在 `/var/lib/nexus` 下。未指定状态目录的 Tailscale 端点会在控制套接字旁缓存证书，默认的 `/run/nexus` 随服务停止而清空。自定义状态目录需让 `nexus` 账号可写，并通过 `systemctl edit nxd-acme.service` 在 `[Service]` 下为已有目录追加 `ReadWritePaths=`。HTTP-01 和 TLS-ALPN-01 独立验证需预留监听端口。
-
-签发失败由 `nxd` 重试，异常退出后 systemd 等待 60 秒重启。用 `journalctl -u nxd-acme.service` 查看日志。修改续期配置后执行 `systemctl restart nxd-acme.service`。如已启用，移除服务包前执行 `systemctl disable --now nxd-acme.service`。仅需单次续期时可在同一账号下独立运行 `nxd acme renew -c /etc/nexus/config.kdl`，避免与常驻任务同时写入。
+独立签发器负责申请和续期。配置监听器的 `certificate-file`、`private-key-file` 及 `cert-hot-reload #true`。签发器准备好完整的证书与密钥后再发布，确保运行账号可读取两者。热换失败时继续使用上次成功加载的凭据。
 
 ### Web 控制台
 

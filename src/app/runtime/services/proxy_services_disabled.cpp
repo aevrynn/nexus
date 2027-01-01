@@ -21,30 +21,6 @@ namespace cli {
     auto sni_demux_bound_port(ServiceHandle const&) noexcept -> std::uint16_t { return 0; }
 #endif
 
-#ifndef MCPP_FEATURE_ACME
-    auto init_acme_service(config::AcmeServiceConfig const&, logging::Runtime&)
-        -> std::expected<ServiceHandle, std::string> {
-        return std::unexpected("acme service requires the acme build feature");
-    }
-    auto renew_acme_service(ServiceHandle&, std::stop_token, std::optional<DnsChallengePublisher>)
-        -> std::expected<void, std::string> {
-        return std::unexpected("acme service requires the acme build feature");
-    }
-    auto init_acme_consumer(config::AcmeServiceConfig const&, logging::Runtime&, AcmeHooks)
-        -> std::expected<ServiceHandle, std::string> {
-        return std::unexpected("acme service requires the acme build feature");
-    }
-    auto acme_http01_port(ServiceHandle const&) noexcept -> std::uint16_t { return 0; }
-    auto acme_alpn01_port(ServiceHandle const&) noexcept -> std::uint16_t { return 0; }
-    auto acme_credential_generation(ServiceHandle const&) noexcept -> std::uint64_t { return 0; }
-    auto acme_has_valid_credential(ServiceHandle const&) noexcept -> bool { return false; }
-    auto acme_dns01_record(ServiceHandle const&, std::string_view) -> std::optional<std::string> { return std::nullopt; }
-
-    namespace cert_provider_detail {
-        auto load_persisted_cert_bundle(std::string_view) -> std::optional<IssuedCertBundle> { return std::nullopt; }
-    }
-#endif
-
 #ifndef MCPP_FEATURE_REVERSE_TUNNEL
     auto init_reverse_tunnel_service(config::ReverseTunnelServiceConfig const&, logging::Runtime&)
         -> std::expected<ServiceHandle, std::string> {

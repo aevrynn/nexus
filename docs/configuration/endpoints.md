@@ -163,7 +163,7 @@ endpoints {
 
 ## 3. 配套 `certificate-providers` 与 VPN DNS
 
-- **`certificate-providers {}`**：仅支持 `type="tailscale"`，写法 `tailscale "<tag>" endpoint="<ts-ep>"` 或 `certificate-provider "<tag>" type="tailscale" endpoint="<ts-ep>"`（`endpoint` 可写属性或子节点）。标签 `"acme"` 为保留名（映射至 `services { acme }`），引用的 `<ts-ep>` 必须为已声明的 [Mesh 父端点](../reference/protocol-plugins.md#mesh-端点)（含 `tailscale`）。出口视图不能单独作为证书提供方。
+- **`certificate-providers {}`**：仅支持 `type="tailscale"`，写法 `tailscale "<tag>" endpoint="<ts-ep>"` 或 `certificate-provider "<tag>" type="tailscale" endpoint="<ts-ep>"`（`endpoint` 可写属性或子节点）。引用的 `<ts-ep>` 必须为已声明的 [Mesh 父端点](../reference/protocol-plugins.md#mesh-端点)（含 `tailscale`）。出口视图不能单独作为证书提供方。
 - **VPN DNS**：在 `dns { servers { ... } }` 中声明 `tailscale` / `openvpn` / `openconnect` 服务器绑定对应端点，详见 [dns-and-routing.md §1.3](dns-and-routing.md#13-13-类-dns-上游服务器dns--servers----)。
 
 ```kdl

@@ -56,8 +56,7 @@ management = { implies = ["app-policy/rule-explain", "policy/zlib"], sources = [
     "src/app/cli/management.cpp",
     "src/app/tools/convert_config.cpp",
     "src/app/runtime/control/{control_cli_posix.cpp,control_probe_batch.cppm}",
-    "src/app/tools/{provider,workspace,service,state,generate,tools,acme,dashboard}_cli.cpp",
-    "src/app/runtime/services/acme_issuer.cpp",
+    "src/app/tools/{provider,workspace,service,state,generate,tools,dashboard}_cli.cpp",
     "src/app/tools/rule_{convert,explain,fetch,fetch_disabled}.cpp",
     "src/app/tools/cli_gen_tools.cppm",
     "src/app/tools/fetch/tools_fetch*.cpp*",
@@ -82,7 +81,7 @@ profile-sidecar = [
     "control-http", "metrics-openmetrics", "ntp",
 ]
 profile-forwarding = [
-    "profile-sidecar", "masque-ip-server", "memory-budget", "acme", "derp-server",
+    "profile-sidecar", "masque-ip-server", "memory-budget", "derp-server",
     "sni-demux", "ssmapi", "reverse-tunnel", "tor", "openvpn", "openconnect", "tailscale", "netbird", "mesh-quic",
 ]
 profile-distribution = ["profile-forwarding", "management"]
@@ -98,8 +97,7 @@ runtime-only = { defines = ["NEXUS_RUNTIME_ONLY"], sources = [
     "!src/app/cli/management.cpp",
     "!src/app/tools/convert_config.cpp",
     "!src/app/runtime/control/{control_cli_posix.cpp,control_probe_batch.cppm}",
-    "!src/app/tools/{provider,workspace,service,state,generate,tools,acme,dashboard}_cli.cpp",
-    "!src/app/runtime/services/acme_issuer.cpp",
+    "!src/app/tools/{provider,workspace,service,state,generate,tools,dashboard}_cli.cpp",
     "!src/app/tools/rule_{convert,explain,fetch,fetch_disabled}.cpp",
     "!src/app/tools/cli_gen_tools.cppm",
     "!src/app/tools/fetch/tools_fetch*.cpp*",
@@ -295,10 +293,6 @@ ssh = ["protocols/ssh", "relay-runtime/ssh"]
 naive-client = ["tls", "http2-client", "quic-tls-client", "quic-shared-port", "packet-stream-socket", "protocols/naive-client", "relay-runtime/naive-outbound"]
 naive = ["tls", "http2", "quic-tls", "quic-retry", "quic-shared-port", "packet-stream-socket", "protocols/naive", "relay-runtime/naive"]
 memory-budget = { implies = ["net-core/memory-budget"], sources = ["src/app/runtime/services/svc_watchdog.cpp"] }
-acme = { implies = ["tls", "protocols/acme"], sources = [
-    "src/app/runtime/services/svc_acme_dns01.cppm", "src/app/runtime/services/svc_acme_alpn.cppm",
-    "src/app/runtime/services/svc_acme_dns_check.cppm", "src/app/runtime/services/svc_acme.cpp",
-] }
 sni-demux = { implies = ["relay-runtime/sni-demux"], sources = ["src/app/runtime/services/svc_sni_demux.cpp"] }
 dns-dhcp = { implies = ["dns/dhcp"], sources = ["src/app/runtime/dns/dns_dhcp_transport.cpp"] }
 dns-mdns = { implies = ["dns/mdns"], sources = [

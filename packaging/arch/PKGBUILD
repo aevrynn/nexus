@@ -153,7 +153,6 @@ package_nexus() {
     install_linux_plugin_sdk "$pkgdir/usr/include/nexus" || return 1
     install -Dm644 "$src_dir/packaging/systemd/nxd.service" "$pkgdir/usr/lib/systemd/system/nxd.service"
     install -Dm644 "$src_dir/packaging/systemd/nxd@.service" "$pkgdir/usr/lib/systemd/system/nxd@.service"
-    install -Dm644 "$src_dir/packaging/systemd/nxd-acme.service" "$pkgdir/usr/lib/systemd/system/nxd-acme.service"
     install -Dm644 "$src_dir/packaging/systemd/nexus-sysusers.conf" "$pkgdir/usr/lib/sysusers.d/nexus.conf"
     install -Dm644 "$src_dir/packaging/systemd/nexus.rules" "$pkgdir/usr/share/polkit-1/rules.d/50-nexus.rules"
     bash "$src_dir/packaging/completions/install-linux.sh" nxd "$pkgdir/usr/share"
