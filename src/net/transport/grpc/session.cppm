@@ -101,7 +101,7 @@ export namespace grpc {
         RequestProfile profile_;
         MessageLimits limits_;
         ResponseHeaders response_;
-        MessageDecoder decoder_;
+        Record record_{MessageStatus::incomplete};
         std::int32_t stream_=0;
         std::optional<Failure> failure_;
         std::optional<std::chrono::nanoseconds> peer_timeout_;
@@ -114,7 +114,7 @@ export namespace grpc {
         bool close_requested_=false,deferred_=false,trailer_submitted_=false;
         KeepaliveState keepalive_;
         GrpcPolicy(Role role,RequestProfile const& profile,ResponsePolicy policy,Limits limits)
-            : role_(role),profile_(profile),limits_(limits),response_(policy),decoder_(limits.message_bytes,limits.hunk_bytes),keepalive_(limits) {}
+            : role_(role),profile_(profile),limits_(limits),response_(policy),keepalive_(limits) {}
         auto fail(Error error,int code=0) noexcept -> int {
             if (!failure_) failure_=Failure{error,code}; return h2::NGHTTP2_ERR_CALLBACK_FAILURE;
         }
@@ -125,7 +125,7 @@ export namespace grpc {
         }
         auto core_fail(http2::detail::CoreError error,int code=0) noexcept -> int { auto value=core_error(error,code); return fail(value.error,value.code); }
         auto memory_charge() const noexcept -> std::size_t { return 0; }
-        auto cleanup() noexcept -> void { outgoing_.clear(); std::vector<std::uint8_t>{}.swap(input_); input_offset_=0; decoder_.close(); }
+        auto cleanup() noexcept -> void { outgoing_.clear(); std::vector<std::uint8_t>{}.swap(input_); input_offset_=0; record_ = {MessageStatus::incomplete}; }
         auto accepts_header(std::int32_t id) const noexcept -> bool { return id==stream_; }
         static auto nv(FieldView field) noexcept -> h2::nghttp2_nv {
             return {reinterpret_cast<std::uint8_t*>(const_cast<char*>(field.name.data())),
@@ -250,11 +250,20 @@ export namespace grpc {
             if (code) self.fail(Error::reset,static_cast<int>(code));
             return 0;
         }
-        template<class Core> auto credit(Core& core) noexcept -> bool {
-            auto bytes=decoder_.wire_size();
-            auto rc=h2::nghttp2_session_consume(core.native(),stream_,bytes);
-            if (rc) { fail(Error::http2,rc); return false; }
-            uncredited_-=bytes; payload_offset_=0; return decoder_.consume();
+        template<class Core> auto consume_record(Core& core) noexcept -> bool {
+            auto bytes = record_.wire_bytes;
+            auto rc = h2::nghttp2_session_consume(core.native(), stream_, bytes);
+            if (rc) { fail(Error::http2, rc); return false; }
+            uncredited_ -= bytes;
+            input_offset_ += bytes;
+            payload_offset_ = 0;
+            record_ = {MessageStatus::incomplete};
+            if (input_offset_ == input_.size()) {
+                input_.clear();
+                input_offset_ = 0;
+                if (input_.capacity() > 65536) std::vector<std::uint8_t>{}.swap(input_);
+            }
+            return true;
         }
         template<class Core> auto queue(Core& core,std::span<std::uint8_t const> payload) noexcept -> std::expected<bool,Failure> {
             if (!core.usable() || close_requested_ || closed_ || (role_==Role::server && !ready_)) return std::unexpected(failure_.value_or(Failure{Error::state}));
@@ -278,28 +287,26 @@ export namespace grpc {
             if (!core.usable()) return std::unexpected(failure_.value_or(Failure{Error::state}));
             if (bytes.empty()) return Pull{};
             for (;;) {
-                if (auto payload=decoder_.data()) {
-                    auto count=std::min(bytes.size(),payload->size()-payload_offset_);
-                    if (count) std::memcpy(bytes.data(),payload->data()+payload_offset_,count);
-                    payload_offset_+=count;
-                    if (payload_offset_==payload->size() && !credit(core)) return std::unexpected(*failure_);
-                    if (count) return Pull{count};
-                }
-                if (input_offset_<input_.size()) {
-                    MessageFeed fed;
-                    try { fed=decoder_.feed(std::span(input_).subspan(input_offset_)); }
-                    catch (...) { fail(Error::allocation); return std::unexpected(*failure_); }
-                    input_offset_+=fed.consumed;
-                    if (input_offset_==input_.size()) {
-                        input_.clear(); input_offset_=0;
-                        if (input_.capacity()>65536) std::vector<std::uint8_t>{}.swap(input_);
+                if (input_offset_ < input_.size()) {
+                    auto input = std::span(input_).subspan(input_offset_);
+                    if (!record_.wire_bytes) record_ = inspect_record(input, limits_.message_bytes, limits_.hunk_bytes);
+                    if (record_.status == MessageStatus::accepted) {
+                        auto count = std::min(bytes.size(), record_.payload_bytes - payload_offset_);
+                        if (count) std::memcpy(bytes.data(), input.data() + record_.payload_offset + payload_offset_, count);
+                        payload_offset_ += count;
+                        if (payload_offset_ == record_.payload_bytes && !consume_record(core))
+                            return std::unexpected(*failure_);
+                        if (count) return Pull{count};
+                        continue;
                     }
-                    if (fed.status==MessageStatus::accepted) continue;
-                    if (fed.status!=MessageStatus::incomplete) { fail(Error::message,static_cast<int>(fed.status)); return std::unexpected(*failure_); }
+                    if (record_.status != MessageStatus::incomplete) {
+                        fail(Error::message, static_cast<int>(record_.status));
+                        return std::unexpected(*failure_);
+                    }
                 }
                 if (remote_end_) {
-                    if (decoder_.finish()!=MessageStatus::accepted) { fail(Error::truncated); return std::unexpected(*failure_); }
-                    return Pull{0,true};
+                    if (input_offset_ != input_.size()) { fail(Error::truncated); return std::unexpected(*failure_); }
+                    return Pull{0, true};
                 }
                 // NO_ERROR RST is still a request/response interruption to a
                 // byte reader. A completed server response may use the native

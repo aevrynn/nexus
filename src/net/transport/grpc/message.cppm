@@ -15,6 +15,14 @@ export namespace grpc {
     // singular field 1 follows protobuf's last-value rule. Unknown fields are
     // skipped within bounded field/depth limits, not exposed as tunnel data.
     auto parse_hunk(std::span<std::uint8_t const> input,std::size_t data_limit=max_hunk_bytes) noexcept -> HunkResult;
+    struct Record {
+        MessageStatus status;
+        std::size_t wire_bytes = 0, payload_offset = 0, payload_bytes = 0;
+    };
+    // Report offsets so the caller may move its receive buffer between reads.
+    // Incomplete or invalid records consume nothing.
+    auto inspect_record(std::span<std::uint8_t const> input, std::size_t wire_limit,
+                         std::size_t data_limit) noexcept -> Record;
     auto encode_message(std::span<std::uint8_t const> data,std::size_t data_limit=max_hunk_bytes)
         -> std::expected<std::vector<std::uint8_t>,MessageStatus>;
     struct MessageFeed { MessageStatus status=MessageStatus::incomplete; std::size_t consumed=0; };
@@ -106,6 +114,21 @@ namespace grpc {
         }
         return {MessageStatus::accepted,data};
     }
+    auto inspect_record(std::span<std::uint8_t const> input, std::size_t wire_limit,
+                         std::size_t data_limit) noexcept -> Record {
+        constexpr std::size_t header = 5;
+        if (input.size() < header) return {MessageStatus::incomplete};
+        if (input[0]) return {input[0] == 1 ? MessageStatus::compressed : MessageStatus::malformed};
+        auto body = (std::uint32_t(input[1]) << 24) | (std::uint32_t(input[2]) << 16) |
+            (std::uint32_t(input[3]) << 8) | input[4];
+        if (body > std::min(wire_limit, max_message_bytes)) return {MessageStatus::too_large};
+        if (input.size() - header < body) return {MessageStatus::incomplete};
+        auto hunk = parse_hunk(input.subspan(header, body), std::min(data_limit, max_hunk_bytes));
+        if (hunk.status != MessageStatus::accepted) return {hunk.status};
+        auto offset = hunk.data.empty() ? header : static_cast<std::size_t>(hunk.data.data() - input.data());
+        return {MessageStatus::accepted, header + body, offset, hunk.data.size()};
+    }
+
     auto encode_message(std::span<std::uint8_t const> data,std::size_t data_limit)
         -> std::expected<std::vector<std::uint8_t>,MessageStatus> {
         if (data.size()>data_limit || data.size()>max_hunk_bytes) return std::unexpected(MessageStatus::too_large);
