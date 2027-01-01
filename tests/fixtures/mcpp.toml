@@ -30,6 +30,7 @@ profile-linux = ["nexus/profile-linux", "profile-sidecar", "io-uring", "masque-i
 # independent of unrelated application fixtures. The full set includes both.
 network-bins = []
 test-bins = ["network-bins"]
+workspace-c-api = { sources = ["../../src/app/client/workspace_c_api.cpp"] }
 ntp = ["nexus/ntp"]
 control-http = ["nexus/control-http", "control-http-json"]
 srs = ["nexus/srs"]
@@ -847,8 +848,7 @@ required_features = ["network-bins"]
 [targets.core-c-api-unit]
 kind = "bin"
 main = "../core_c_api_unit.cpp"
-sources = ["../../src/app/client/workspace_c_api.cpp"]
-required_features = ["network-bins"]
+required_features = ["network-bins", "workspace-c-api"]
 
 [targets.sni-demux-unit]
 kind = "bin"
@@ -948,8 +948,7 @@ required_features = ["tun-inbound", "dns-fakeip", "test-bins"]
 [targets.system-integration-unit]
 kind = "bin"
 main = "../system_integration_unit.cpp"
-sources = ["../../src/app/client/workspace_c_api.cpp"]
-required_features = ["test-bins"]
+required_features = ["test-bins", "workspace-c-api"]
 
 [targets.control-cli-cors-unit]
 kind = "bin"

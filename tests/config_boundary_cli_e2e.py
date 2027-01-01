@@ -2,7 +2,6 @@
 """Check configuration composition, protected inputs and the Linux CLI boundary."""
 import os
 import socket
-import stat
 import subprocess
 import sys
 import tempfile

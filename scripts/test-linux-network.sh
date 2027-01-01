@@ -17,7 +17,7 @@ bins=(socket-binding-tcp core-c-api-unit route-mode-control-unit control-state-a
       tailscale-zero-pin-loopback-unit derp-ssmapi-memory-watchdog-unit
       ss2022-udp-datapath ss-ordered-dispatch-test ss2022-udp-audit-unit udp-fastpath-unit)
 mcpp --locked build -p nexus-fixtures "${options[@]}" \
-    --features test-hy2-production,tailscale-map-projection,tailscale-endpoint,tailscale-outbound,dns-tls,tls,derp-server,ssmapi,memory-budget,tuic,wireguard-outbound,xhttp-vless,http2,grpc,dns-response,ss2022,tun-inbound,dns-fakeip,control-http,network-bins
+    --features test-hy2-production,tailscale-map-projection,tailscale-endpoint,tailscale-outbound,dns-tls,tls,derp-server,ssmapi,memory-budget,tuic,wireguard-outbound,xhttp-vless,http2,grpc,dns-response,ss2022,tun-inbound,dns-fakeip,control-http,network-bins,workspace-c-api
 for bin in "${bins[@]}"; do
     echo "Running $bin"
     timeout 90 "target/$target/ci/bin/nexus-fixtures/$bin"

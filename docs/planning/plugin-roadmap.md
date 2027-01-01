@@ -382,12 +382,29 @@ Linux 的 epoll 和 io_uring 通过 19 个插件的 ABI 装载和通信回归。
 
 | 阶段 | 生产改动 | 验收 |
 | --- | --- | --- |
-| 1. 客户端配置库独立 | 保留桌面和 Android 已有的直接调用，先把 Apple App 的配置入口与 Network Extension 的运行入口分开。将仍在用的导入能力放到客户端库。删除 `nxd workspace`、`convert-config`、`provider sync/watch`、provider 展开脚本入口和仅供它们使用的构建开关。把 `app-provider` 从转发目标依赖中移除。 | 四端 GUI 可以发布原生 KDL，运行时只加载发布后的配置与资源。确认 `app-provider`、工作区导出和转换器均未进入 `nxd` 或 Apple 转发框架。拒绝旧的 provider 清单，保留原生 KDL 和规则集远程刷新。 |
+| 1. 客户端配置库独立 | 保留桌面和 Android 已有的直接调用，macOS App 加载独立配置库，iOS App 和 Network Extension 只使用运行接口。将仍在用的导入能力放到客户端库。删除 `nxd workspace`、`convert-config`、`provider sync/watch`、provider 展开脚本入口和仅供它们使用的构建开关。把 `app-provider` 从转发目标依赖中移除。 | 桌面和 Android 从客户端库发布原生 KDL，iOS 可直接导入原生 KDL。运行时加载发布后的配置与资源。确认 `app-provider`、工作区导出和转换器均未进入 `nxd` 或 Apple 转发框架。拒绝旧的 provider 清单，保留原生 KDL 和规则集远程刷新。 |
 | 2. 清理部署与诊断工具 | 移除 ACME 签发、命令、挑战接线、证书提供器中的 ACME 分支和发行续期单元。保留通用证书加载、验证和热换。系统代理由应用的平台适配层处理。删除独立 STUN 与 UDP 诊断命令，已被 GUI 使用的 UDP 探测留在客户端。同步清理补全、控制入口、脚本、跨平台打包与引用文档。 | 证书轮换失败时保留旧凭据，签发器不可用时转发继续运行。桌面系统代理可恢复，移动 VPN 保留套接字保护和路由回滚。验证 STUN 嗅探、Tailscale/NetBird 直连探测和 DERP 自有 STUN 服务仍可用。 |
 | 3. MASQUE 角色装配 | 用现有 QUIC 配置、应用、转发和 IP 附着能力统一 H3 监听装配，迁移 CONNECT-UDP 和 CONNECT-IP。插件解析自己的网络选项和访问策略，宿主解析通用绑定和系统权限。删除专用 server runtime、重复的证书装配及仅供旧路径的驱动。 | 通过同一工厂装载随包与独立 MASQUE 描述符。覆盖 CONNECT-UDP、CONNECT-IP 用户态及平台支持的系统 TUN，核对部分接受、停机排空、租约撤销、切网和错误回滚。Android 与 Linux 使用同一角色，按平台报告能否申请系统设备。 |
 | 4. 完成其余协议适配 | 按角色逐个追踪结构化选项、工厂绑定、协议收发与生命周期。先消除为协议保留的宿主参数和专有入口，再处理只服务单个协议的继续执行、认证或状态代码。新增 ABI 用现有监听、流、数据报、池、HTTP、Mesh 或 IP 用例说明缺口。 | 新插件仅靠公开 SDK 与声明接入，`relay/` 无协议专有解析、状态机或工厂分支。用动态符号、链接 map 和独立构建检查宿主、共享传输和插件的代码归属。 |
 
 每一阶段先完成生产代码，再集中验证。保留全量 `-O3`、Full LTO 及相同平台特性作为体积对照。分别报告去符号后的 `nxd`、强制随包库、插件依赖闭包及移到客户端的库。把热路径上的 I/O、分配、复制和调度变化按执行路径写明，同时检查旧代次和异常恢复。
+
+### 客户端与运维组件的拆分
+
+`nxd` 不再链接 `app-provider`。工作区编译、订阅导入、分享和同步由 Slint、macOS 和 Android 客户端各自调用。iOS 的使用入口是原生 KDL 导入与运行时校验。独立配置库的操作在 [workspace_c_api.h](../../include/nexus/workspace_c_api.h) 声明。原生远程规则集刷新仍由内核执行。旧订阅管理清单及策略组 `use` 明确报错。
+
+独立 ACME 签发、系统代理、STUN 和 UDP 诊断命令已删除。外部续期器发布 PEM，经内核现有的热更新接入。桌面系统代理及客户端 UDP 探测沿用自己的平台路径。动态凭据替换检查覆盖新凭据、无效替换及旧连接继续使用旧凭据。[TLS 回归](../../tests/cert_reload_unit.cpp)
+
+与完成 H3 流回收后的同档位发行对照。均使用全量 `-O3` 和 Full LTO。
+
+| 产物 | Linux x86_64 | Android ARM64 |
+| --- | ---: | ---: |
+| `nxd` 文件 | 18,087,656 B（−2,269,632 B） | 15,618,864 B（−1,932,352 B） |
+| `nxd` 的 `.text` | 15,295,037 B（−1,944,776 B） | 12,919,664 B（−1,634,200 B） |
+| 随包 20 个模块 | 6,382,696 B（不变） | 3,332,360 B（不变） |
+| 独立客户端配置库 | 5,006,504 B（Linux 上构建的 macOS 布局对应库） | 4,215,832 B（JNI） |
+
+Linux 的实际链接输入无工作区、订阅展开和 ACME 签发对象。独立配置库通过合成、分享、同步和无效输入检查。Linux 原生 KDL 校验、重载、远程 HTTP 抓取和 20 个模块装载通过。Android 调试 APK 中 20 个模块及内核摘要一致，QEMU 跑通 XHTTP H1/H3 的 TCP 与 UDP。Apple 原生发行及 Android 真机待验证。[配置库检查](../../tests/workspace_library.py) · [配置边界检查](../../tests/config_boundary_cli_e2e.py) · [APK 校验](../../tests/android_protocol_modules.py)
 
 ### 可选传输插件化
 
