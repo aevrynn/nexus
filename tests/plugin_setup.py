@@ -67,6 +67,7 @@ routing {{ final "up"; }}
             writer.close()
             await writer.wait_closed()
 
+    grpc_module = host.with_name("nxd-grpc.so")
     for transport in (
         "",
         'transport "websocket" { path "/ws"; host "localhost"; }',
@@ -85,17 +86,21 @@ outbounds {{ direct; }}
 routing {{ final "direct"; }}
 ''')
         client.write_text(text.replace("udp #true", "udp #true\n        " + transport))
+        if transport.startswith('transport "grpc"'):
+            grpc_module.symlink_to(binary.with_name(grpc_module.name).resolve())
         subprocess.run([host, "check", "--config", server], check=True, timeout=5)
         subprocess.run([host, "check", "--config", client], check=True, timeout=5)
         async with (asyncio.timeout(25), await asyncio.start_server(echo, "127.0.0.1", 0) as listener,
                     running(host, server, server_port) as sid, running(host, client, client_port) as pid):
             for process in (sid, pid):
-                assert not mapped_modules(process)
+                expected = {grpc_module.name} if grpc_module.exists() else set()
+                assert mapped_modules(process) == expected
                 assert str(library) in Path(f"/proc/{process}/maps").read_text()
             port = listener.sockets[0].getsockname()[1]
             await asyncio.gather(*(exchange(port, i) for i in range(1, 5)))
             await check_udp(client_port)
             await exchange(port, 6)
+    grpc_module.unlink(missing_ok=True)
     print("External admission and setup: TLS, WS, HTTPUpgrade, gRPC, TCP FIN, pooled streams and UDP passed")
 
     # The installed type must run through the exact same public contracts.
