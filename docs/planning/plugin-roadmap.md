@@ -459,3 +459,14 @@ HTTP Upgrade 插件生成和检查完整 H1 首部。宿主扫描首部边界并
 | 22 个模块合计 | 6,793,080 B | 3,460,960 B |
 
 相对 gRPC 元数据阶段，Linux 增加 7,808 B，Android 增加 6,528 B。Linux 链接输入已无旧 gRPC 会话和 `app-provider`。还需要在后续批次继续核对可选传输的宿主开销。
+
+#### WebSocket 与流、报文变换
+
+WebSocket 的客户端与服务端共用 H1 首部读取及预读移交。插件处理握手、帧和掩码，DERP 和 Mesh 从同一角色取得握手与帧表。FinalMask 的选项、TCP 前置首部与分片、UDP 封包与附加报文均由独立模块处理。TCP 接收原地扫描前置字节，完成后直接读取下层。TLS 分片发送借用记录头和原始载荷，物理 TCP 可用一次向量写。UDP 在配置期确定报文头尾空间，QUIC 在已预留的缓冲内直接输出，无变换仍使用原有批量收发。[WebSocket 契约](../../include/nexus/protocol_websocket.h) · [流变换](../../include/nexus/protocol_stream_transform.h) · [报文变换](../../include/nexus/protocol_datagram_transform.h)
+
+| 发行阶段 | Linux x86_64 `nxd` | Android ARM64 `nxd` |
+| --- | ---: | ---: |
+| WebSocket、UDP 变换、共用 H2 入站循环 | 18,015,528 B | 15,553,648 B |
+| 加入 TCP 变换 | 17,985,320 B | 待本批发行复测 |
+
+WebSocket 与 UDP 变换阶段相对 HTTP Upgrade 基线分别减少 66,496 B 和 62,080 B。Linux 的 Bloaty 显示 `.text` 减少约 56.2 KiB，链接 map 中 `relay-runtime` 为 4,066,915 B，其中协程恢复、销毁和清理为 2,260,687 B。加入 TCP 变换后 Linux 再减少 30,208 B，FinalMask 模块为 233,704 B。真实转发检查覆盖 Linux 模块装载、WebSocket 早期数据、DERP/Tailscale、TCP 头部和 TLS 记录分片与 TUIC 报文。Android 包验证了 24 个模块，QEMU 通过现有池回归。固定 Xray 提交通过 HTTP Upgrade 与 XHTTP 用例，固定 sing-box testing 提交通过现有代理互通集。[Linux 模块回归](../../tests/protocol_plugin_e2e.py) · [FinalMask 回归](../../tests/vless_pq_finalmask_e2e.py) · [Android 包验证](../../tests/android_protocol_modules.py)
