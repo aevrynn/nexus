@@ -191,7 +191,7 @@ namespace relay {
         if (admission) admission->detach(this);
         close_listener();
 #ifdef MCPP_FEATURE_HTTP_CHANNEL
-        drain_xhttp3();
+        drain_http3_channel();
 #endif
 #ifdef NEXUS_HTTP_SERVER
         drain_modern_h3();
@@ -328,7 +328,7 @@ namespace relay {
             && modern_h3_drained()
 #endif
 #ifdef MCPP_FEATURE_HTTP_CHANNEL
-            && xhttp3_drained()
+            && http3_channel_drained()
 #endif
         ) drain_complete.store(true, std::memory_order_release);
     }
@@ -392,7 +392,7 @@ namespace relay {
         }
         state.close_listener();
 #ifdef MCPP_FEATURE_HTTP_CHANNEL
-        state.stop_xhttp3();
+        state.stop_http3_channel();
 #endif
 #ifdef NEXUS_HTTP_SERVER
         state.stop_modern_h3();
@@ -429,7 +429,7 @@ namespace relay {
             h3_ok = h3_ok && state.modern_h3_drained();
 #endif
 #ifdef MCPP_FEATURE_HTTP_CHANNEL
-            h3_ok = h3_ok && state.xhttp3_drained();
+            h3_ok = h3_ok && state.http3_channel_drained();
 #endif
             return (!state.plugin_tasks || plugin_tasks_drained(*state.plugin_tasks)) &&
                    !state.accept_task_active && state.active_probes.load(std::memory_order_acquire)==0 &&

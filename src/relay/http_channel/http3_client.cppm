@@ -1,4 +1,4 @@
-module relay:xhttp_http3_client;
+module relay:http_channel_http3_client;
 import std;
 import :http_h3_stream_io;
 import :http_buffers;
@@ -18,8 +18,8 @@ import quic.ech_config;
 import quic.native_memory;
 import tls.fingerprint;
 import tls.profiles;
-import xhttp.client;
-import xhttp.wire;
+import http.channel.client;
+import http.channel.wire;
 import nghttp3;
 import ngtcp2;
 import capy;
@@ -29,10 +29,10 @@ import :session_interface;
 import :quic_ech;
 import :tls_dial;
 import :tls_auth_client;
-import :xhttp_http1;
-import :xhttp_http3_streams;
-import :xhttp_http3_channel;
-import :xhttp_http1_dial;
+import :http_channel_http1;
+import :http_channel_http3_streams;
+import :http_channel_http3_channel;
+import :http_channel_http1_dial;
 
 namespace relay::http_channel {
     class Http3Carrier {
@@ -151,7 +151,7 @@ namespace relay::http_channel {
         }
         auto migrate(platform::SocketBinding const* binding = nullptr,
                      platform::SocketDeadline deadline = platform::SocketDeadline::max()) -> std::expected<void, std::string> {
-            if (!can_active_migrate()) return std::unexpected("XHTTP H3 connection cannot actively migrate");
+            if (!can_active_migrate()) return std::unexpected("HTTP/3 channel connection cannot actively migrate");
             auto effective = binding ? *binding : binding_;
             if (effective.network) {
                 auto paths = (*effective.network)(peer_->is_v6());
@@ -247,13 +247,13 @@ namespace relay::http_channel {
                 driver_.finish();
             }
         }
-        auto open(xhttp::Request const& request, http2::BodyView body, Clock::time_point until)
+        auto open(http::channel::Request const& request, http2::BodyView body, Clock::time_point until)
             -> capy::task<std::optional<Ticket>> {
             auto headers = request.fields();
             http_stream::Storage<h3::nghttp3_nv, 8> scratch(headers.size());
             auto fields = std::span(scratch.data(), headers.size());
             std::ranges::transform(headers, fields.begin(), [](auto const& field) {
-                return http_stream::h3_nv(xhttp::view(field.name), xhttp::view(field.value));
+                return http_stream::h3_nv(http::channel::view(field.name), http::channel::view(field.value));
             });
             std::int64_t id = -1;
             for (;;) {

@@ -1,4 +1,4 @@
-module relay:xhttp_http3_streams;
+module relay:http_channel_http3_streams;
 import :http_h3_stream_io;
 import std;
 import quic.http3_stream_table;

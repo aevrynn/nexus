@@ -1,12 +1,12 @@
-module relay:xhttp_http3_channel;
+module relay:http_channel_http3_channel;
 import std;
 import nghttp3;
 import capy;
 import corosio;
 import :types;
 import :http_h3_stream_io;
-import :xhttp_http1;
-import :xhttp_http3_streams;
+import :http_channel_http1;
+import :http_channel_http3_streams;
 
 namespace relay::http_channel {
     template<class Bundle, class Driver>

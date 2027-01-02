@@ -103,6 +103,11 @@ namespace nexus::xhttp::channel {
         auto* arg = field(node);
         if (!arg) return false;
         auto text = arg->kind == NX_OPTION_STRING ? view(arg->text) : std::string_view{};
+        if (name == "path" || (name == "download-path" && client)) {
+            if (arg->kind != NX_OPTION_STRING) return false;
+            auto& path = name == "path" ? policy.upload_path : policy.download_path;
+            return set_path({arg->text.data, arg->text.size}, path);
+        }
         if (name == "mode") {
             if (text == "auto") policy.mode = Mode::automatic;
             else if (text == "stream-one") policy.mode = Mode::duplex;
@@ -142,13 +147,16 @@ export namespace nexus::xhttp::channel {
                  .window = 30, .sessions = 64};
         bool client = cfg->role == NX_OUTBOUND;
         auto policy = std::make_unique<Policy>();
-        if (!set_path(cfg->upload_path, policy->upload_path))
-            return nx_options_error(cfg->options, "path");
-        if (cfg->separate && (!client || !set_path(cfg->download_path, policy->download_path)))
-            return nx_options_error(cfg->options, "download-settings");
+        policy->upload_path = "/";
+        if (cfg->separate) {
+            if (!client) return nx_options_error(cfg->options, "download-settings");
+            policy->download_path = "/";
+        }
         std::set<std::string_view> seen;
         for (auto const& node : std::span(cfg->options->nodes, cfg->options->count)) {
-            if (!seen.insert(view(node.name)).second || !option(*policy, *plan, node, client))
+            auto name = view(node.name);
+            if ((name == "download-path" && !cfg->separate) || !seen.insert(name).second ||
+                !option(*policy, *plan, node, client))
                 return nx_options_error_at(cfg->options, node.name);
         }
         if (policy->max_body > plan->buffer_bytes) return nx_options_error(cfg->options, "buffer-bytes");
@@ -171,6 +179,9 @@ export namespace nexus::xhttp::channel {
         plan->max_body = policy->max_body;
         plan->connections = policy->pool.slots;
         plan->concurrency = policy->pool.concurrency;
+        plan->connection_reuses = policy->pool.reuses;
+        plan->connection_requests = policy->pool.requests;
+        plan->connection_lifetime_ms = static_cast<std::uint32_t>(policy->pool.lifetime_ns / 1000000);
         plan->policy = policy.release();
         return NX_READY;
     } catch (...) {

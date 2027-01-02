@@ -1,4 +1,4 @@
-module relay:xhttp_http3_listener;
+module relay:http_channel_http3_listener;
 import std;
 import :http_h3_stream_io;
 import relay.session_quota;
@@ -22,12 +22,12 @@ import :types;
 import :relay_pool;
 import :session_interface;
 import :server_interface;
-import :xhttp_http1;
-import :xhttp_http3_streams;
-import :xhttp_http3_channel;
-import :xhttp_inbound_types;
-import :xhttp_http2_server;
-import :xhttp_http3_server;
+import :http_channel_http1;
+import :http_channel_http3_streams;
+import :http_channel_http3_channel;
+import :http_channel_inbound_types;
+import :http_channel_http2_server;
+import :http_channel_http3_server;
 import :quic_retry_inbound;
 
 namespace relay {

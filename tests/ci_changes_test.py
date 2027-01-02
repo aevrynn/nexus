@@ -214,7 +214,7 @@ class JobSelection(unittest.TestCase):
                      "src/base/platform/resolved_codec.cppm", "src/base/platform/dbus_wire.cppm",
                      "src/base/platform/netlink_watch.cpp", "src/base/platform/netlink_watch.cppm",
                      "src/net/udp/bridge.cpp", "src/net/udp-runtime/resolve.cppm",
-                     "src/relay/transport/grpc_pool.cppm", "src/relay/xhttp/xhttp_http2_pool.cppm",
+                     "src/relay/transport/grpc_pool.cppm", "src/relay/http_channel/pool.cppm",
                      "src/relay/mux/mux_outbound_pool.cppm", "src/net/transport/mux/smux_session.cppm",
                      "src/app/runtime/dns/dns_proxy_plain.cpp", "src/net/dns/address_route.cppm",
                      "src/net/socket/connect_stage.cppm", "src/relay/l3/l3_mux.cppm",

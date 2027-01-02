@@ -9,7 +9,7 @@ import platform.ip_address;
 import rules;
 export import dns.policy;
 export import quic.receive_windows;
-export import xhttp.config;
+export import http.channel.config;
 export import config.extra_types;
 export import config.dns_extra_types;
 export import config.group_types;

@@ -1,4 +1,4 @@
-module relay:xhttp_inbound_types;
+module relay:http_channel_inbound_types;
 import std;
 import functional;
 import relay.plugin;
@@ -9,10 +9,10 @@ import http.header;
 import memory.budget;
 import rules;
 import tls.byte_stream;
-import xhttp.config;
-import xhttp.client;
-import xhttp.server;
-import xhttp.wire;
+import http.channel.config;
+import http.channel.client;
+import http.channel.server;
+import http.channel.wire;
 import containers.flat_hash_map;
 import capy;
 import corosio;
@@ -20,13 +20,13 @@ import :types;
 import :tunnel_facade;
 import :session_interface;
 import :internal_decls;
-import :xhttp_http1;
+import :http_channel_http1;
 
 namespace relay::http_channel {
     struct Split {
         capy::async_event change, paired, space;
-        xhttp::Pairing sides;
-        xhttp::Reassembly input;
+        http::channel::Pairing sides;
+        http::channel::Reassembly input;
         std::uint64_t sequence = 0;
         bool upload_end = false;
         auto close() noexcept -> void {
@@ -34,14 +34,14 @@ namespace relay::http_channel {
             input.close();
             change.set(); paired.set(); space.set();
         }
-        Split(xhttp::Limits limits, std::shared_ptr<memory::Budget> const& budget, xhttp::Wire const& api)
+        Split(http::channel::Limits limits, std::shared_ptr<memory::Budget> const& budget, http::channel::Wire const& api)
             : sides{Clock::now() + limits.pair_timeout, &api}, input(limits, budget, *sides.api) {}
     };
 
     struct InboundProfile {
         admission::Profile stream;
-        xhttp::Wire const* wire;
-        xhttp::Channel transport;
+        http::channel::Wire const* wire;
+        http::channel::Channel transport;
         std::shared_ptr<memory::Budget> budget;
         containers::FlatHashMap<std::string, std::shared_ptr<Split>, containers::FlatStringHash, std::equal_to<>> sessions;
         bool secure;
@@ -74,17 +74,17 @@ namespace relay::http_channel {
         while (!output.empty()) {
             auto now=Clock::now();
             auto progress=split.input.progress(split.sides.state,now>=split.sides.deadline,split.upload_end);
-            if (progress==xhttp::Progress::closed)
+            if (progress==http::channel::Progress::closed)
                 co_return std::unexpected(split.sides.expired(now) ? IoError::timeout : IoError::io);
-            if (progress==xhttp::Progress::read) {
+            if (progress==http::channel::Progress::read) {
                 auto size=split.input.read(output);
                 if (!size) co_return std::unexpected(IoError::io);
                 split.space.set();
                 co_return size;
             }
-            if (progress==xhttp::Progress::fin) co_return 0;
+            if (progress==http::channel::Progress::fin) co_return 0;
             auto deadline=until.value_or(now+std::chrono::minutes(5));
-            if (progress==xhttp::Progress::pair) deadline=std::min(deadline,split.sides.deadline);
+            if (progress==http::channel::Progress::pair) deadline=std::min(deadline,split.sides.deadline);
             if (Clock::now() >= deadline) co_return std::unexpected(IoError::timeout);
             split.change.clear();
             auto [error] = co_await corosio::timeout(split.change.wait(), deadline);
@@ -141,7 +141,7 @@ namespace relay::http_channel {
         }
         auto packet_up() const noexcept -> bool {
             // A download may arrive before the H2/H3 upload kind is known.
-            return http1 || (paired && paired->sides.state.upload == static_cast<unsigned>(xhttp::RequestKind::packet));
+            return http1 || (paired && paired->sides.state.upload == static_cast<unsigned>(http::channel::RequestKind::packet));
         }
     };
 
@@ -169,7 +169,7 @@ namespace relay::http_channel {
         -> std::optional<std::string> {
         auto random=entropy();
         if (!random) return {};
-        return xhttp::http1_response(*profile.wire, profile.transport, status, stream, close, *random);
+        return http::channel::http1_response(*profile.wire, profile.transport, status, stream, close, *random);
     }
 
     inline auto read_request(Lower& lower,std::string& input,Clock::time_point deadline,InboundProfile const& profile)

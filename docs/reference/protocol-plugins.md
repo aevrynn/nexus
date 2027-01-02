@@ -57,7 +57,7 @@ NX_PLUGIN_ENTRY(ssh) {
 | 持续过滤、顺序复用或利用 TLS 握手 | 流角色 | [`nx_keyed_v2`](../../include/nexus/protocol_keyed.h)、[`nx_stream_pool_v1`](../../include/nexus/protocol_pool.h)、[`nx_exchange_v1`](../../include/nexus/protocol_secure_stream.h) |
 | 同一物理连接上的并发子流或 HTTP 交换 | 流角色 | [`nx_multiplex_v1`](../../include/nexus/protocol_multiplex.h)、[`nx_http_stream_v1`](../../include/nexus/protocol_http.h) |
 | 加密流中的可复用子流承载 | `NX_TRANSPORT` | [`nx_multiplex_transport_v1`](../../include/nexus/protocol_multiplex_transport.h) |
-| 一个或多个 HTTP 请求承载逻辑字节流 | `NX_TRANSPORT` | [`nx_http_channel_v2`](../../include/nexus/protocol_http_channel.h) |
+| 一个或多个 HTTP 请求承载逻辑字节流 | `NX_TRANSPORT` | [`nx_http_channel_v3`](../../include/nexus/protocol_http_channel.h) |
 | QUIC 应用、逻辑流和带地址数据报 | 按角色和承载选择 | [`nx_quic_profile_v1`](../../include/nexus/protocol_quic_profile.h)、[`nx_quic_application_v1`](../../include/nexus/protocol_quic_application.h)、[`nx_quic_tunnel_v1`](../../include/nexus/protocol_quic_forward.h) |
 | IP 包端口或用户态端点 | `NX_ENDPOINT` | [`nx_ip_port_v1`](../../include/nexus/protocol_ip.h)，共享身份另加 [`nx_endpoint_control_v1`](../../include/nexus/protocol_endpoint.h) |
 | 长期服务、管理命令或被动监听 | `NX_SERVICE` | 根表 `nx_service_v1`，按需组合 [`nx_control_v1`](../../include/nexus/protocol_control.h) 或 [`nx_service_listener_v2`](../../include/nexus/protocol_services.h) |

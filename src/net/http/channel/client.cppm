@@ -1,11 +1,11 @@
 module;
 #include "../../../../include/nexus/protocol_http_channel.h"
-export module xhttp.client;
+export module http.channel.client;
 import std;
-import xhttp.config;
-import xhttp.wire;
+import http.channel.config;
+import http.channel.wire;
 
-export namespace xhttp {
+export namespace http::channel {
     enum class RequestKind { stream, download, upload, packet };
 
     class Request {

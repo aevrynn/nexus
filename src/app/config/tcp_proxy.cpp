@@ -329,7 +329,7 @@ namespace config {
                 (result.multiplex && result.multiplex->enabled) ||
                 (result.tls && result.tls->fingerprint == TlsFingerprint::tls12))
                 return error("invalid HTTP channel transport layering");
-            if (result.http_channel->endpoint.version == xhttp::HttpVersion::http3 &&
+            if (result.http_channel->endpoint.version == http::channel::HttpVersion::http3 &&
                 (!result.tls || result.tls->authentication || result.tls->tls_fragment.enabled ||
                  result.tls->tls_fragment.record_fragment)) return error("HTTP/3 channel requires ordinary TLS");
         }

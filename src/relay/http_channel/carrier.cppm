@@ -1,19 +1,19 @@
-module relay:xhttp_carrier;
+module relay:http_channel_carrier;
 import std;
 import http2.client_types;
 import platform.socket_options;
-import xhttp.client;
-import xhttp.config;
-import xhttp.wire;
+import http.channel.client;
+import http.channel.config;
+import http.channel.wire;
 import capy;
 import corosio;
 import :types;
 import :session_interface;
-import :xhttp_http1;
-import :xhttp_http1_dial;
-import :xhttp_http1_client;
-import :xhttp_http2_client;
-import :xhttp_http3_client;
+import :http_channel_http1;
+import :http_channel_http1_dial;
+import :http_channel_http1_client;
+import :http_channel_http2_client;
+import :http_channel_http3_client;
 
 namespace relay::http_channel {
     class HttpCarrier {
@@ -23,9 +23,9 @@ namespace relay::http_channel {
         static auto make(Session& session, corosio::io_context& context, Peer const& peer,
             std::optional<std::size_t> bootstrap, TcpSocketOptions const& options) -> Native {
             switch (peer.endpoint.version) {
-            case xhttp::HttpVersion::http1: return std::make_shared<Http1Carrier>(session, context, peer, bootstrap, options);
-            case xhttp::HttpVersion::http2: return std::make_shared<Http2Carrier>(session, context, peer, bootstrap, options);
-            case xhttp::HttpVersion::http3: return std::make_shared<Http3Carrier>(session, context, peer, bootstrap, options);
+            case http::channel::HttpVersion::http1: return std::make_shared<Http1Carrier>(session, context, peer, bootstrap, options);
+            case http::channel::HttpVersion::http2: return std::make_shared<Http2Carrier>(session, context, peer, bootstrap, options);
+            case http::channel::HttpVersion::http3: return std::make_shared<Http3Carrier>(session, context, peer, bootstrap, options);
             }
             std::unreachable();
         }
@@ -39,7 +39,7 @@ namespace relay::http_channel {
                 if constexpr (requires { carrier->set_task_counter(counter); }) carrier->set_task_counter(std::move(counter));
             }, connection_);
         }
-        auto connect(std::shared_ptr<HttpCarrier>, corosio::io_context& ctx, Clock::time_point until) {
+        auto connect(corosio::io_context& ctx, Clock::time_point until) {
             return std::visit([&](auto const& carrier) { return carrier->connect(carrier, ctx, until); }, connection_);
         }
         auto wait_ready(Clock::time_point until) {
@@ -75,7 +75,7 @@ namespace relay::http_channel {
                 else carrier->cancel();
             }, connection_);
         }
-        auto open(xhttp::Request const& request,http2::BodyView body,Clock::time_point until)
+        auto open(http::channel::Request const& request,http2::BodyView body,Clock::time_point until)
             -> capy::task<std::optional<Ticket>> {
             if (auto* h1=std::get_if<std::shared_ptr<Http1Carrier>>(&connection_)) {
                 if (auto id=co_await (*h1)->open(request,body,until)) co_return Ticket(*id);

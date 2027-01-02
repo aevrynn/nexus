@@ -1,18 +1,18 @@
 module;
 #include "../../../include/nexus/protocol_http.h"
-module relay:xhttp_http3_server;
+module relay:http_channel_http3_server;
 import std;
 import :http_h3_stream_io;
 import nghttp3;
 import http2.client_types;
 import http2.server_streams;
-import xhttp.wire;
+import http.channel.wire;
 import capy;
 import :types;
 import :session_interface;
-import :xhttp_http1;
-import :xhttp_http3_streams;
-import :xhttp_http3_channel;
+import :http_channel_http1;
+import :http_channel_http3_streams;
+import :http_channel_http3_channel;
 
 namespace relay::http_channel {
     template<class Channel>
@@ -31,12 +31,12 @@ namespace relay::http_channel {
         auto failure() noexcept -> bool { return !inspect(); }
         auto wait(Deadline until = {}) { return channel_.wait(until); }
         auto cancel() noexcept -> void { channel_.release(id_); }
-        auto respond(std::span<xhttp::Header const> headers,bool body) -> bool {
+        auto respond(std::span<http::channel::Header const> headers,bool body) -> bool {
             std::array<h3::nghttp3_nv,9> fields;
             if (headers.size()>fields.size()) return false;
             std::size_t count=0;
             for (auto const& [name,value]:headers)
-                fields[count++]=http_stream::h3_nv(xhttp::view(name),xhttp::view(value));
+                fields[count++]=http_stream::h3_nv(http::channel::view(name),http::channel::view(value));
             return channel_.respond(id_,std::span(fields).first(count),body);
         }
         auto read(std::span<std::uint8_t> output, Deadline until = {}) -> capy::task<std::expected<std::size_t, IoError>> {

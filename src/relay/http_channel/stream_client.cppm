@@ -1,18 +1,18 @@
-module relay:xhttp_stream_client;
+module relay:http_channel_stream_client;
 import std;
 import crypto;
 import http2.client_types;
 import platform.socket_options;
-import xhttp.client;
-import xhttp.config;
-import xhttp.wire;
+import http.channel.client;
+import http.channel.config;
+import http.channel.wire;
 import capy;
 import corosio;
 import :types;
 import :session_interface;
-import :xhttp_http1;
-import :xhttp_http1_dial;
-import :xhttp_http2_pool;
+import :http_channel_http1;
+import :http_channel_http1_dial;
+import :http_channel_pool;
 
 namespace relay::http_channel {
     template<class Carrier>
@@ -21,13 +21,13 @@ namespace relay::http_channel {
         using Pool = HttpPool<Carrier>;
         using Ticket = typename Carrier::Ticket;
         Session& session_;
-        xhttp::Wire const& wire_;
+        http::channel::Wire const& wire_;
         Profile const& profile_;
         TcpSocketOptions options_;
         std::shared_ptr<Worker> worker_;
         typename Pool::Lease up_, down_;
-        xhttp::StreamTickets<Ticket> tickets_;
-        xhttp::Client state_;
+        http::channel::StreamTickets<Ticket> tickets_;
+        http::channel::Client state_;
         std::string id_;
         std::stop_source stop_;
         bool stopped_ = false, output_closed_ = false;
@@ -35,10 +35,10 @@ namespace relay::http_channel {
         auto note_status(typename Pool::Lease const& lease) noexcept -> void {
             if (lease) if (auto s = lease->last_http_status(); s && s != 200) last_http_status_ = s;
         }
-        auto open(typename Pool::Lease& carrier, Peer const& peer, xhttp::RequestKind kind, http2::BodyView body, Clock::time_point until)
+        auto open(typename Pool::Lease& carrier, Peer const& peer, http::channel::RequestKind kind, http2::BodyView body, Clock::time_point until)
             -> capy::task<std::optional<Ticket>> {
             auto random=entropy();
-            xhttp::Request request;
+            http::channel::Request request;
             if (!random || !request.build(wire_,profile_.transport,peer.endpoint,kind,id_,state_.sequence(),*random,
                                           peer.secure(),body.bytes.size())) co_return std::nullopt;
             co_return co_await carrier->open(request,body,until);
@@ -50,7 +50,7 @@ namespace relay::http_channel {
                 up_ = co_await worker_->up.acquire(session_, profile_.up, profile_.bootstrap, options_, until);
                 if (!up_ || stopped_ || !up_.request()) co_return false;
             }
-            auto stream = co_await open(up_, profile_.up, xhttp::RequestKind::packet, {data, true}, until);
+            auto stream = co_await open(up_, profile_.up, http::channel::RequestKind::packet, {data, true}, until);
             if (!stream) co_return false;
             struct Pending {
                 Carrier& carrier;
@@ -82,11 +82,11 @@ namespace relay::http_channel {
             auto next=state_.next(false);
             while (next && *next && !stopped_) {
                 auto kind=**next;
-                bool download=kind==xhttp::RequestKind::download;
+                bool download=kind==http::channel::RequestKind::download;
                 if (download) {
                     std::array<std::uint8_t,16> random;
                     if (!crypto::random_bytes(random)) co_return false;
-                    id_=xhttp::session_id(wire_,random);
+                    id_=http::channel::session_id(wire_,random);
                     if (id_.empty()) co_return false;
                 }
                 auto& lease=download ? down_ : up_;
@@ -98,7 +98,7 @@ namespace relay::http_channel {
                 if (!ticket) co_return false;
                 if (stopped_) { lease->release(*ticket); co_return false; }
                 if (download) tickets_.bind_download(*ticket);
-                else if (kind==xhttp::RequestKind::stream) tickets_.bind_shared(*ticket);
+                else if (kind==http::channel::RequestKind::stream) tickets_.bind_shared(*ticket);
                 else tickets_.bind_upload(*ticket);
                 next=state_.next(true);
             }

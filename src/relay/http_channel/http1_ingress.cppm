@@ -1,18 +1,18 @@
-module relay:xhttp_http1_ingress;
+module relay:http_channel_http1_ingress;
 import std;
 import proxy.v5;
 import memory.budget;
 import rules;
-import xhttp.config;
-import xhttp.client;
-import xhttp.server;
-import xhttp.wire;
+import http.channel.config;
+import http.channel.client;
+import http.channel.server;
+import http.channel.wire;
 import capy;
 import corosio;
 import :types;
 import :session_interface;
-import :xhttp_http1;
-import :xhttp_inbound_types;
+import :http_channel_http1;
+import :http_channel_inbound_types;
 
 namespace relay::http_channel {
     inline auto process(Session& session, corosio::io_context& context, rules::RouteProgram const& policy,
@@ -27,8 +27,8 @@ namespace relay::http_channel {
                 if (auto head=response_head(profile,400,false,true)) (void)co_await lower.send(bytes(*head),deadline);
                 co_return;
             }
-            bool download=static_cast<xhttp::RequestKind>(request->kind)==xhttp::RequestKind::download;
-            auto id=xhttp::id(*request);
+            bool download=static_cast<http::channel::RequestKind>(request->kind)==http::channel::RequestKind::download;
+            auto id=http::channel::id(*request);
             std::vector<std::uint8_t> body;
             std::optional<memory::Budget::Reservation> body_charge;
             if (!download) {
@@ -58,7 +58,7 @@ namespace relay::http_channel {
             bool accepted = false;
             {
                 auto sides = split->sides;
-                if (sides.attach(static_cast<xhttp::RequestKind>(request->kind), Clock::now())) {
+                if (sides.attach(static_cast<http::channel::RequestKind>(request->kind), Clock::now())) {
                     if (download) { retire.active = true; retire.orphan = false; accepted = true; }
                     else {
                         accepted = split->input.submit_owned(request->sequence, std::move(body), std::move(*body_charge)).has_value();

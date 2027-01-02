@@ -1,11 +1,11 @@
-export module xhttp.config;
+export module http.channel.config;
 import std;
 
-export namespace xhttp {
+export namespace http::channel {
     enum class HttpVersion { http1, http2, http3 };
 
     struct Endpoint {
-        std::string authority,path="/";
+        std::string authority;
         HttpVersion version=HttpVersion::http2;
         auto operator==(Endpoint const&) const -> bool = default;
     };

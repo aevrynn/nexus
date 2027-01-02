@@ -1,14 +1,14 @@
-module relay:xhttp_http1_client;
+module relay:http_channel_http1_client;
 import std;
 import http2.client_types;
-import xhttp.client;
-import xhttp.wire;
+import http.channel.client;
+import http.channel.wire;
 import capy;
 import corosio;
 import :types;
 import :session_interface;
-import :xhttp_http1;
-import :xhttp_http1_dial;
+import :http_channel_http1;
+import :http_channel_http1_dial;
 
 namespace relay::http_channel {
     class Http1Carrier {
@@ -38,7 +38,7 @@ namespace relay::http_channel {
             if (std::exchange(stopped_, true)) return;
             connection_.cancel();
         }
-        auto open(xhttp::Request const& request, http2::BodyView body, Clock::time_point until)
+        auto open(http::channel::Request const& request, http2::BodyView body, Clock::time_point until)
             -> capy::task<std::optional<Ticket>> {
             if (stopped_ || response_ || !body.end_stream) co_return std::nullopt;
             downlink_=request.get();

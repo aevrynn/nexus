@@ -1,13 +1,13 @@
 module;
 #include "../../../../include/nexus/protocol_http_channel.h"
-export module xhttp.server;
+export module http.channel.server;
 import std;
 import memory.budget;
-import xhttp.config;
-import xhttp.wire;
-import xhttp.client;
+import http.channel.config;
+import http.channel.wire;
+import http.channel.client;
 
-export namespace xhttp {
+export namespace http::channel {
     enum class Progress : int {
         closed=NX_CHANNEL_CLOSED,space=NX_CHANNEL_WAIT_SPACE,pair=NX_CHANNEL_WAIT_PAIR,data=NX_CHANNEL_WAIT_DATA,
         fin=NX_CHANNEL_FIN,submit=NX_CHANNEL_UPLOAD_BLOCK,read=NX_CHANNEL_READ_BLOCK

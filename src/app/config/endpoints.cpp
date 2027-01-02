@@ -303,7 +303,7 @@ namespace config {
         };
         for (auto const& in : config.inbounds) {
             if (in.admission && in.admission->http_channel &&
-                in.admission->http_channel->endpoint.version == xhttp::HttpVersion::http3 &&
+                in.admission->http_channel->endpoint.version == http::channel::HttpVersion::http3 &&
                 !in.admission->ech_key_file.empty())
                 return kdl::error("HTTP/3 channel listener does not support TLS ech-key-file");
             if (in.admission) { if (auto ok = check_cert_provider(in.admission->certificate_provider); !ok) return ok; }

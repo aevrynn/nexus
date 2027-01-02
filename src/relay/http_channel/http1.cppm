@@ -1,4 +1,4 @@
-module relay:xhttp_http1;
+module relay:http_channel_http1;
 import std;
 import config;
 import relay.plugin_options;
@@ -9,8 +9,8 @@ import net.socket_stream;
 import net.unified_stream;
 import tls.byte_stream;
 import tls.corosio_application;
-import xhttp.config;
-import xhttp.wire;
+import http.channel.config;
+import http.channel.wire;
 import capy;
 import corosio;
 
@@ -51,12 +51,12 @@ namespace relay::http_channel {
         }
     };
 
-    [[nodiscard]] inline auto prepare(xhttp::Wire const& api, config::HttpChannelProfile const& cfg,
-                                      bool inbound, bool authenticated) -> std::expected<xhttp::Channel, std::string> {
+    [[nodiscard]] inline auto prepare(http::channel::Wire const& api, config::HttpChannelProfile const& cfg,
+                                      bool inbound, bool authenticated) -> std::expected<http::channel::Channel, std::string> {
         plugin::Options options;
         if (auto ok = options.assign(cfg.options); !ok)
             return std::unexpected(std::move(ok.error()));
-        auto channel = xhttp::bind(api, cfg, options.get(), inbound, authenticated);
+        auto channel = http::channel::bind(api, cfg, options.get(), inbound, authenticated);
         if (!channel)
             if (auto field = options.error(); !field.empty())
                 return std::unexpected("invalid HTTP channel field: " + field);
@@ -64,12 +64,12 @@ namespace relay::http_channel {
     }
 
     struct RequestHead {
-        std::optional<xhttp::Incoming> request;
+        std::optional<http::channel::Incoming> request;
         std::size_t consumed;
     };
-    inline auto parse_request(xhttp::Wire const& wire,xhttp::Channel const& profile,
+    inline auto parse_request(http::channel::Wire const& wire,http::channel::Channel const& profile,
                               http::HeaderView header,bool no_body) -> RequestHead {
-        xhttp::Head head{wire};
+        http::channel::Head head{wire};
         if (!head.start(profile,header.first)) return {};
         http::HeaderFieldCursor cursor(header.field_lines);
         for (;;) {

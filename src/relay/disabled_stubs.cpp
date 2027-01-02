@@ -3,7 +3,7 @@ import std;
 import config;
 import relay.plugin;
 import corosio;
-import xhttp.config;
+import http.channel.config;
 
 namespace relay {
 

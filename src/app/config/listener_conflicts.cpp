@@ -36,7 +36,7 @@ namespace config {
             if (entry.type == Inbound::http && entry.http && entry.http->has_tls && entry.http->http3)
                 return entry.http->http2 ? tcp | udp : udp;
             if (entry.admission && entry.admission->http_channel &&
-                entry.admission->http_channel->endpoint.version == xhttp::HttpVersion::http3) return udp;
+                entry.admission->http_channel->endpoint.version == http::channel::HttpVersion::http3) return udp;
             if (entry.type == Inbound::quic_app || entry.type == Inbound::masque || entry.type == Inbound::fixed_udp)
                 return udp;
             return tcp;

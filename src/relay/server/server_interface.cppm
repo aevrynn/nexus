@@ -245,9 +245,9 @@ export namespace relay {
 #ifdef MCPP_FEATURE_HTTP_CHANNEL
         friend class HttpChannelListener;
         bool split_listener = false;
-        std::shared_ptr<HttpChannelListener> xhttp3_inbound;
-        auto start_xhttp3(io::endpoint) -> std::expected<std::uint16_t, std::error_code>;
-        auto drain_xhttp3() noexcept -> void; auto stop_xhttp3() noexcept -> void; auto xhttp3_drained() const noexcept -> bool;
+        std::shared_ptr<HttpChannelListener> http3_channel_inbound;
+        auto start_http3_channel(io::endpoint) -> std::expected<std::uint16_t, std::error_code>;
+        auto drain_http3_channel() noexcept -> void; auto stop_http3_channel() noexcept -> void; auto http3_channel_drained() const noexcept -> bool;
 #endif
 #ifdef NEXUS_HTTP_SERVER
         std::unique_ptr<struct ModernHttp3Inbound, void(*)(ModernHttp3Inbound*)> modern_h3_inbound{

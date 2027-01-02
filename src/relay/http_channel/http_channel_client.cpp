@@ -31,17 +31,16 @@ import tls.corosio_application;
 import tls.connector;
 import tls.fingerprint;
 import tls.profiles;
-import xhttp.client;
-import xhttp.config;
-import xhttp.wire;
-import xhttp.xmux;
+import http.channel.client;
+import http.channel.config;
+import http.channel.wire;
 import capy;
 import corosio;
-import :xhttp_http1;
-import :xhttp_http1_dial;
-import :xhttp_carrier;
-import :xhttp_http2_pool;
-import :xhttp_stream_client;
+import :http_channel_http1;
+import :http_channel_http1_dial;
+import :http_channel_carrier;
+import :http_channel_pool;
+import :http_channel_stream_client;
 
 namespace relay {
     namespace http_channel {
@@ -142,8 +141,7 @@ namespace relay {
                 }
             };
             auto workers = std::make_shared<Workers>();
-            auto mux = profile->transport.mux;
-            auto* wire = profile->wire;
+            auto limits = profile->transport.connections;
             auto handle = profile->filter;
             bool udp = profile->udp;
             TunnelFactory factory{[profile = std::move(profile), workers](Session& session, corosio::io_context& context, bool local,
@@ -154,12 +152,12 @@ namespace relay {
                 return pro::make_proxy<TunnelFacade, Tunnel<Stream>>(session, context, *profile, local, settings, std::move(worker));
             }, timeout, {}, std::nullopt, options.configured()};
             factory.pinned_egress = PinnedEgress::from(options.binding);
-            factory.start_context = [workers, mux, upload, download, wire](OutboundContext const& env, TunnelFactory const*, bool) {
-                auto worker = std::make_shared<Worker>(env.context, mux, upload, download, *wire);
+            factory.start_context = [workers, limits, upload, download](OutboundContext const& env, TunnelFactory const*, bool) {
+                auto worker = std::make_shared<Worker>(env.context, limits, upload, download);
                 std::lock_guard lock(workers->mutex);
                 if (!workers->contexts.emplace(&env.context, worker).second) return false;
                 workers->workers_epoch.bump();
-                Worker::start(std::move(worker));
+                worker->start();
                 return true;
             };
             factory.stop_context = [workers](corosio::io_context& context) noexcept {
@@ -174,7 +172,7 @@ namespace relay {
                 if (worker) worker->stop();
             };
             factory.reap_context = [workers](corosio::io_context& context, ReclaimReason reason) noexcept {
-                if (auto worker = workers->get(context)) worker->reap(reason == ReclaimReason::network);
+                if (auto worker = workers->get(context)) worker->invalidate(reason == ReclaimReason::network);
             };
             factory.quiesced_context = [workers](corosio::io_context& context) noexcept {
                 auto worker = workers->get(context);
@@ -200,16 +198,16 @@ namespace relay {
         using namespace http_channel;
         if (!cfg.http_channel || !filter) return std::unexpected("missing HTTP channel configuration");
         auto const& transport = *cfg.http_channel;
-        auto carrier = module_descriptor(transport.module, NX_TRANSPORT);
+        auto carrier = plugin_descriptor(transport.library, {}, NX_TRANSPORT);
         if (!carrier) return std::unexpected(std::move(carrier.error()));
-        auto* api = xhttp::wire(*carrier);
+        auto* api = http::channel::wire(*carrier);
         if (!api) return std::unexpected("missing HTTP channel extension");
         auto const& options = cfg.tcp_options;
         if (!cfg.connect_timeout_ms || cfg.connect_timeout_ms > 3600000 || !options.valid())
             return std::unexpected("invalid HTTP channel limits");
         if (cfg.finalmask || cfg.http_tunnel || cfg.transport || cfg.detour)
             return std::unexpected("HTTP channel requires a direct HTTP carrier");
-        if (transport.endpoint.version == xhttp::HttpVersion::http3 &&
+        if (transport.endpoint.version == http::channel::HttpVersion::http3 &&
             (!cfg.tls || options.tcp_configured() || cfg.tls->record_size_limit))
             return std::unexpected("HTTP/3 requires TLS and UDP socket options");
         auto channel = http_channel::prepare(*api, transport, false, cfg.tls && cfg.tls->authentication);
@@ -218,7 +216,7 @@ namespace relay {
         if (!up) return std::unexpected(std::move(up.error()));
         std::optional<Peer> down;
         if (auto const& download = transport.download) {
-            if (download->endpoint.version == xhttp::HttpVersion::http3 &&
+            if (download->endpoint.version == http::channel::HttpVersion::http3 &&
                 (download->server_name.empty() || options.tcp_configured()))
                 return std::unexpected("HTTP/3 download requires TLS and UDP socket options");
             config::TcpProxyTls tls;
@@ -227,7 +225,7 @@ namespace relay {
             if (cfg.tls) {
                 tls.key_exchange = cfg.tls->key_exchange;
                 tls.fingerprint = cfg.tls->fingerprint;
-                if (download->endpoint.version != xhttp::HttpVersion::http3)
+                if (download->endpoint.version != http::channel::HttpVersion::http3)
                     tls.record_size_limit = cfg.tls->record_size_limit;
             }
             auto peer = make_peer(download->host, download->port, download->endpoint,

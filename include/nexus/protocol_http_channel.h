@@ -11,7 +11,7 @@ extern "C" {
    syntax, sockets, timeouts, memory reservations and stream tickets.
    This extension is supplied by a separate NX_TRANSPORT descriptor. */
 #define NX_HTTP_CHANNEL_EXTENSION "nexus.http.channel"
-#define NX_HTTP_CHANNEL_ABI 2u
+#define NX_HTTP_CHANNEL_ABI 3u
 #define NX_CHANNEL_BIDI 0
 #define NX_CHANNEL_DOWNLOAD 1
 #define NX_CHANNEL_UPLOAD 2
@@ -22,13 +22,11 @@ extern "C" {
 /* All settings are borrowed for prepare. A successful plan describes
    bounded transport resources and an opaque policy owned by the module.
    The policy outlives every request and pool. Versions are 1, 2 or 3.
-   The selected mode and interpretation of path inputs belong to the plugin.
-   The download path is present only for a separately configured download. */
+   The selected mode and request metadata belong to the plugin. */
 typedef struct nx_channel_config {
     const nx_options_v1 *options;
     const nx_http_field *headers;
     size_t count;
-    nx_http_text upload_path, download_path;
     uint32_t role;
     uint8_t upload, download, separate, authenticated;
 } nx_channel_config;
@@ -38,6 +36,10 @@ typedef struct nx_channel_plan {
     uint32_t interval_ms, pair_timeout_ms;
     uint16_t window, sessions, connections, concurrency;
     uint8_t mode;
+    /* Hard limits on a physical HTTP connection. Zero means unlimited.
+       Reuses exclude the first lease. Age and request limits apply to
+       new HTTP requests on existing leases as well as new leases. */
+    uint32_t connection_reuses, connection_requests, connection_lifetime_ms;
 } nx_channel_plan;
 typedef struct nx_channel_format {
     nx_http_text authority;
@@ -104,21 +106,7 @@ typedef struct nx_channel_post {
     size_t available, maximum, bytes;
 } nx_channel_post;
 
-/* One pool per executor. Tickets are valid only until removal. A bit in
-   eligible names an existing transport with capacity for this endpoint.
-   Only an idle ticket may be removed, after its HTTP tasks have drained. */
-typedef struct nx_channel_ticket {
-    uint64_t generation;
-    uint16_t slot;
-} nx_channel_ticket;
-#define NX_CHANNEL_IDLE 1u
-#define NX_CHANNEL_RECLAIM 2u
-#define NX_CHANNEL_USE 1u
-#define NX_CHANNEL_RELEASE 2u
-#define NX_CHANNEL_RETIRE 3u
-#define NX_CHANNEL_REMOVE 4u
-
-typedef struct nx_http_channel_v2 {
+typedef struct nx_http_channel_v3 {
     uint32_t version, size;
     int (*prepare)(const nx_channel_config *, nx_channel_plan *);
     void (*release)(void *policy);
@@ -141,21 +129,15 @@ typedef struct nx_http_channel_v2 {
     int (*begin_post)(nx_channel_client *, nx_channel_post *);
     int (*post_reply)(nx_channel_client *, uint64_t started_ns, size_t bytes);
 
-    void *(*create_pool)(const void *policy, uint16_t concurrency);
-    void (*destroy_pool)(void *);
-    int (*acquire)(void *, uint64_t now_ns, uint64_t eligible, nx_channel_ticket *, int *created);
-    unsigned (*status)(void *, nx_channel_ticket, uint64_t now_ns);
-    int (*update)(void *, nx_channel_ticket, uint64_t now_ns, unsigned action);
-} nx_http_channel_v2;
+} nx_http_channel_v3;
 
-NX_SDK_INLINE const nx_http_channel_v2 *nx_protocol_http_channel(const nx_protocol_v4 *api) {
-    return (const nx_http_channel_v2 *)nx_protocol_extension(api, NX_HTTP_CHANNEL_EXTENSION, NX_HTTP_CHANNEL_ABI);
+NX_SDK_INLINE const nx_http_channel_v3 *nx_protocol_http_channel(const nx_protocol_v4 *api) {
+    return (const nx_http_channel_v3 *)nx_protocol_extension(api, NX_HTTP_CHANNEL_EXTENSION, NX_HTTP_CHANNEL_ABI);
 }
-NX_SDK_INLINE int nx_http_channel_valid(const nx_http_channel_v2 *p) {
+NX_SDK_INLINE int nx_http_channel_valid(const nx_http_channel_v3 *p) {
     return p && p->version == NX_HTTP_CHANNEL_ABI && p->size >= sizeof(*p) &&
         p->prepare && p->release && p->session && p->request && p->reply && p->inspect && p->attach &&
-        p->admit && p->consume && p->progress && p->next_open && p->begin_post && p->post_reply &&
-        p->create_pool && p->destroy_pool && p->acquire && p->status && p->update;
+        p->admit && p->consume && p->progress && p->next_open && p->begin_post && p->post_reply;
 }
 
 #ifdef __cplusplus

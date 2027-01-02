@@ -9,6 +9,7 @@ export namespace net {
         std::chrono::milliseconds idle_timeout{30000},check_interval{30000};
         std::optional<std::size_t> max_leases{};
         std::chrono::milliseconds rotation_interval{0};
+        bool limit_draining = false;
         auto valid() const noexcept -> bool {
             return rotation_interval.count()>=0 && (max_sessions==0 || min_idle<=max_sessions) &&
                 idle_timeout>=std::chrono::milliseconds(1) && idle_timeout<=std::chrono::hours(24) &&
@@ -126,8 +127,9 @@ export namespace net {
             }
             ~Creation() { reset(); }
             auto reset() noexcept -> void { if (pool_) { --pool_->creating_; pool_=nullptr; } }
-            // Commit only a fully authenticated, usable connection. Startup
-            // owns cancellation/drain when authentication fails instead.
+            // A published connection must be usable. A connection that
+            // pools concurrently during startup must gate its I/O until
+            // setup completes and invalidate itself if setup fails.
             auto commit(std::unique_ptr<Connection>&& connection,PoolClock::time_point now=PoolClock::now())
                 -> std::expected<Lease,PoolError> {
                 if (!pool_ || !connection || !connection->usable()) return std::unexpected(PoolError::invalid);
@@ -151,6 +153,11 @@ export namespace net {
         auto operator=(ConnectionPool const&) -> ConnectionPool& = delete;
         auto acquire(std::uint64_t exclude_seq = 0,PoolClock::time_point now=PoolClock::now(),
                      std::size_t spread = 0) noexcept -> std::optional<Lease> {
+            return acquire_if([](Connection const&) noexcept { return true; }, exclude_seq, now, spread);
+        }
+        template<class Match>
+        auto acquire_if(Match match, std::uint64_t exclude_seq = 0, PoolClock::time_point now = PoolClock::now(),
+                        std::size_t spread = 0) noexcept -> std::optional<Lease> {
             if (closed_) return {};
             if constexpr(Shared)if(auto cap=lease_limit();cap && leases_+creating_>=cap)return {};
             Guard guard(depth_);
@@ -163,7 +170,7 @@ export namespace net {
                 if (exclude_seq && entry.sequence == exclude_seq) continue;
                 bool available;
                 if constexpr(Shared)available=entry.connection->available();else available=!entry.leased;
-                if (!available || entry.retiring) continue;
+                if (!available || entry.retiring || !match(*entry.connection)) continue;
                 if constexpr (Shared) {
                     if (spread) {
                         if (entry.leased >= spread) continue;
@@ -188,7 +195,8 @@ export namespace net {
             Guard guard(depth_);
             if (options_.rotation_interval.count() || requires(Connection const& connection) { connection.reusable(now); })
                 for (auto& entry:entries_) rotate(*entry,now);
-            if (options_.max_sessions && active_count()+creating_>=options_.max_sessions) return std::unexpected(PoolError::full);
+            auto const count = options_.limit_draining ? entries_.size() : active_count();
+            if (options_.max_sessions && count+creating_>=options_.max_sessions) return std::unexpected(PoolError::full);
             return Creation(*this);
         }
         auto idle_count() const noexcept -> std::size_t {
@@ -220,10 +228,14 @@ export namespace net {
         }
         // Memory pressure must not advance live carriers' rotation clocks.
         auto trim_idle() noexcept -> void {
+            trim_idle_if([](Connection const&) noexcept { return true; });
+        }
+        template<class Match>
+        auto trim_idle_if(Match match) noexcept -> void {
             {
                 Guard guard(depth_);
                 for (auto& entry : entries_)
-                    if (!entry->leased) retire(*entry);
+                    if (!entry->leased && match(*entry->connection)) retire(*entry);
             }
             collect();
         }

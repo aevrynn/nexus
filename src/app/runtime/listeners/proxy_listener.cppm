@@ -96,7 +96,7 @@ export namespace cli::run_detail {
         return std::ranges::none_of(config.inbounds, [](auto const& entry) {
             return !entry.unix_path.empty() || (entry.fixed_tcp && !entry.fixed_tcp->unix_path.empty()) || entry.fixed_udp || entry.quic_app || entry.masque || entry.tun ||
                 entry.transparent_udp || (entry.admission && entry.admission->http_channel &&
-                    entry.admission->http_channel->endpoint.version == xhttp::HttpVersion::http3) ||
+                    entry.admission->http_channel->endpoint.version == http::channel::HttpVersion::http3) ||
                 (entry.http && entry.http->http3);
         });
     }

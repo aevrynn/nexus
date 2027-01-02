@@ -354,7 +354,7 @@ namespace relay {
             return start_fixed_udp(endpoint);
         }
 #ifdef MCPP_FEATURE_HTTP_CHANNEL
-        if (inbound == Inbound::admission && xhttp3_inbound) return start_xhttp3(endpoint);
+        if (inbound == Inbound::admission && http3_channel_inbound) return start_http3_channel(endpoint);
 #endif
 #ifdef NEXUS_HTTP_SERVER
         if (want_h3 && !http_modern_tcp_enabled) { auto h3_port=start_modern_h3(endpoint); if (h3_port) inbound_type=inbound; return h3_port; }

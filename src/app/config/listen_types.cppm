@@ -3,14 +3,14 @@ export module config.listen_types;
 import std;
 import platform.ip_address;
 import quic.receive_windows;
-import xhttp.config;
+import http.channel.config;
 import config.extra_types;
 import config.kdl_common;
 import config.tun_types;
 
 export namespace config {
-    struct HttpChannelProfile : xhttp::Profile {
-        std::string module;
+    struct HttpChannelProfile : http::channel::Profile {
+        std::string library;
         kdl::OptionBlock options;
         auto operator==(HttpChannelProfile const&) const -> bool = default;
     };

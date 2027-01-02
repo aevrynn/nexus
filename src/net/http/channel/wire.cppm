@@ -1,13 +1,13 @@
 module;
 #include "../../../../include/nexus/protocol_http_channel.h"
-export module xhttp.wire;
+export module http.channel.wire;
 import std;
-import xhttp.config;
+import http.channel.config;
 
-export namespace xhttp {
+export namespace http::channel {
     using Field=std::pair<std::string,std::string>;
 
-    using Wire = nx_http_channel_v2;
+    using Wire = nx_http_channel_v3;
     using Header = nx_http_field;
     using Incoming = nx_channel_incoming;
     [[nodiscard]] inline auto wire(nx_protocol_v4 const* api) noexcept -> Wire const* {
@@ -28,16 +28,17 @@ export namespace xhttp {
         std::uint16_t buffered_posts{}, sessions{};
         std::chrono::milliseconds post_interval{}, pair_timeout{};
     };
-    struct MuxLimits {
-        void const* policy{};
+    struct ConnectionLimits {
         std::uint16_t concurrency{}, connections{};
+        std::uint32_t reuses{}, requests{};
+        std::chrono::milliseconds lifetime{};
     };
     struct Channel {
         Endpoint endpoint;
         std::vector<Field> headers;
         std::unique_ptr<void, void (*)(void*)> policy{nullptr, nullptr};
         Limits limits;
-        MuxLimits mux;
+        ConnectionLimits connections;
         std::uint8_t mode{};
     };
     [[nodiscard]] inline auto bind(Wire const& api, Profile const& cfg, nx_options_v1 const* options,
@@ -47,9 +48,7 @@ export namespace xhttp {
         std::vector<Header> headers;
         headers.reserve(cfg.headers.size());
         for (auto const& [name, value] : cfg.headers) headers.push_back({text(name), text(value)});
-        nx_channel_config input{options, headers.data(), headers.size(), text(cfg.endpoint.path),
-                                 cfg.download ? text(cfg.download->endpoint.path) : nx_http_text{},
-                                 inbound ? NX_INBOUND : NX_OUTBOUND,
+        nx_channel_config input{options, headers.data(), headers.size(), inbound ? NX_INBOUND : NX_OUTBOUND,
                                  upload, download, cfg.download.has_value(), authenticated};
         nx_channel_plan plan{};
         if (api.prepare(&input, &plan) || !plan.policy)
@@ -60,13 +59,15 @@ export namespace xhttp {
             plan.buffer_bytes > 64 * 1024 * 1024 || !plan.window || plan.window > 256 ||
             !plan.sessions || plan.sessions > 1024 || !plan.connections || plan.connections > 64 ||
             !plan.concurrency || plan.concurrency > 256 || plan.interval_ms > 1000 ||
-            plan.pair_timeout_ms < 100 || plan.pair_timeout_ms > 120000)
+            plan.pair_timeout_ms < 100 || plan.pair_timeout_ms > 120000 ||
+            plan.connection_lifetime_ms > 86400000)
             return std::unexpected("HTTP channel limits exceed the transport budget");
         channel.endpoint = cfg.endpoint;
         channel.headers = cfg.headers;
         channel.limits = {plan.max_body, plan.buffer_bytes, plan.window, plan.sessions,
                           std::chrono::milliseconds(plan.interval_ms), std::chrono::milliseconds(plan.pair_timeout_ms)};
-        channel.mux = {plan.policy, plan.concurrency, plan.connections};
+        channel.connections = {plan.concurrency, plan.connections, plan.connection_reuses,
+                               plan.connection_requests, std::chrono::milliseconds(plan.connection_lifetime_ms)};
         channel.mode = plan.mode;
         return channel;
     }

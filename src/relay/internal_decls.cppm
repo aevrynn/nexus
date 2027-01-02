@@ -4,7 +4,7 @@ import std;
 import capy;
 import corosio;
 import config;
-import xhttp.config;
+import http.channel.config;
 import rules;
 import socks5;
 import dns.corosio_query;

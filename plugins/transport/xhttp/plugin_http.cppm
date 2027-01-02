@@ -277,26 +277,9 @@ namespace nexus::xhttp::channel {
 }
 
 export namespace nexus::xhttp::channel {
-    inline constexpr nx_http_channel_v2 api{
-            NX_HTTP_CHANNEL_ABI, sizeof(nx_http_channel_v2),
+    inline constexpr nx_http_channel_v3 api{
+            NX_HTTP_CHANNEL_ABI, sizeof(nx_http_channel_v3),
             prepare, [](void* p) { delete static_cast<Policy*>(p); },
             session, request, reply, inspect, attach, admit, consume, progress, next_open, begin_post, post_reply,
-            [](void const* policy, std::uint16_t concurrency) noexcept -> void* {
-                if (!policy || !concurrency) return nullptr;
-                auto limits = static_cast<Policy const*>(policy)->pool;
-                limits.concurrency = std::min(limits.concurrency, concurrency);
-                return new Pool(limits);
-            },
-            [](void* p) { delete static_cast<Pool*>(p); },
-            [](void* p, std::uint64_t now, std::uint64_t ready, nx_channel_ticket* ticket, int* created) {
-                if (!p || !ticket || !created) return -1;
-                return static_cast<Pool*>(p)->acquire(now, ready, *ticket, *created);
-            },
-            [](void* p, nx_channel_ticket ticket, std::uint64_t now) {
-                return p ? static_cast<Pool*>(p)->status(ticket, now) : 0u;
-            },
-            [](void* p, nx_channel_ticket ticket, std::uint64_t now, unsigned action) {
-                return p ? static_cast<Pool*>(p)->update(ticket, now, action) : -1;
-            }
     };
 }

@@ -1,4 +1,4 @@
-module relay:xhttp_http1_dial;
+module relay:http_channel_http1_dial;
 import std;
 import config;
 import platform.ip_address;
@@ -10,8 +10,8 @@ import tls.fingerprint;
 import tls.profiles;
 import quic.ech_config;
 import quic.http3_client_profile;
-import xhttp.config;
-import xhttp.wire;
+import http.channel.config;
+import http.channel.wire;
 import relay.plugin;
 import :tls_auth_client;
 import :tls_dial;
@@ -23,13 +23,13 @@ import :route_interface;
 import :session_interface;
 import :internal_decls;
 import :quic_ech;
-import :xhttp_http1;
+import :http_channel_http1;
 
 namespace relay::http_channel {
     struct Peer {
         std::string host;
         std::uint16_t port;
-        xhttp::Endpoint endpoint;
+        http::channel::Endpoint endpoint;
         std::optional<tls_dial::Profile> tls;
         quic_ech::Profile ech{};
         std::shared_ptr<quic::Http3TicketCache> h3_tickets;
@@ -39,9 +39,9 @@ namespace relay::http_channel {
     struct Profile {
         Peer up;
         std::optional<Peer> down;
-        xhttp::Channel transport;
+        http::channel::Channel transport;
         plugin::Handle filter;
-        xhttp::Wire const* wire;
+        http::channel::Wire const* wire;
         bool udp;
         std::optional<std::size_t> bootstrap;
         std::uint32_t timeout;
@@ -101,7 +101,7 @@ namespace relay::http_channel {
                 if (connected != tls::detail::ConnectResult::connected || !tls_->application()) co_return false;
                 auto negotiated = tls_->negotiated();
                 if (!negotiated) co_return false;
-                if (peer_.endpoint.version == xhttp::HttpVersion::http2) {
+                if (peer_.endpoint.version == http::channel::HttpVersion::http2) {
                     // REALITY listeners may start HTTP/2 without an ALPN selection.
                     if (negotiated->alpn) {
                         if (!std::ranges::equal(*negotiated->alpn, std::string_view("h2"))) co_return false;
@@ -128,7 +128,7 @@ namespace relay::http_channel {
         }
     };
 
-    inline auto make_peer(std::string_view host, std::uint16_t port, xhttp::Endpoint endpoint,
+    inline auto make_peer(std::string_view host, std::uint16_t port, http::channel::Endpoint endpoint,
                           config::TcpProxyTls const* settings, bool dns_available)
         -> std::expected<Peer, std::string> {
         if (endpoint.authority.empty()) {
@@ -138,12 +138,12 @@ namespace relay::http_channel {
         }
         Peer peer{std::string(host), port, std::move(endpoint), {}, {}, {}};
         if (!settings) return peer;
-        auto protocol = peer.endpoint.version == xhttp::HttpVersion::http3 ? "h3" :
-                        peer.endpoint.version == xhttp::HttpVersion::http2 ? "h2" : "http/1.1";
+        auto protocol = peer.endpoint.version == http::channel::HttpVersion::http3 ? "h3" :
+                        peer.endpoint.version == http::channel::HttpVersion::http2 ? "h2" : "http/1.1";
         if (!settings->alpn.empty() && (settings->alpn.size() != 1 || settings->alpn.front() != protocol))
             return std::unexpected("HTTP channel ALPN does not match its version");
         if (settings->authentication) {
-            if (peer.endpoint.version == xhttp::HttpVersion::http3)
+            if (peer.endpoint.version == http::channel::HttpVersion::http3)
                 return std::unexpected("HTTP/3 cannot use REALITY");
             auto authenticated = tls_dial::AuthenticatedProfile::load(*settings, protocol);
             if (!authenticated) return std::unexpected(std::move(authenticated.error()));
@@ -156,7 +156,7 @@ namespace relay::http_channel {
         auto tls = plugin::load_tls(plugin::TlsSettings{*settings}, protocol, settings->record_size_limit);
         if (!tls) return std::unexpected(std::move(tls.error()));
         peer.tls.emplace(std::move(*tls));
-        if (peer.endpoint.version == xhttp::HttpVersion::http3)
+        if (peer.endpoint.version == http::channel::HttpVersion::http3)
             peer.h3_tickets = std::make_shared<quic::Http3TicketCache>();
         return peer;
     }

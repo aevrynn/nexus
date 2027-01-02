@@ -3,7 +3,7 @@ import std;
 import config;
 import corosio;
 import relay.plugin;
-import xhttp.config;
+import http.channel.config;
 import proxy.v5;
 #ifdef MCPP_FEATURE_PLUGIN_IP
 import :plugin_ip;
@@ -49,11 +49,11 @@ namespace relay {
         auto policy = plugin::load_admission(spec, cfg, shared);
         if (!policy) return std::unexpected(std::move(policy.error()));
 #ifdef MCPP_FEATURE_HTTP_CHANNEL
-        if (cfg.http_channel && cfg.http_channel->endpoint.version == xhttp::HttpVersion::http3) {
+        if (cfg.http_channel && cfg.http_channel->endpoint.version == http::channel::HttpVersion::http3) {
             if (cfg.authentication) return std::unexpected("HTTP/3 channels require ordinary TLS and a stream plugin");
             auto listener = make_http_channel_h3(*this, std::move(policy->filter), cfg, inbound_tls_runtime, tcp, udp);
             if (!listener) return std::unexpected(std::move(listener.error()));
-            xhttp3_inbound = std::move(*listener);
+            http3_channel_inbound = std::move(*listener);
             split_listener = true;
             stream_admission = {};
             return {};
@@ -64,7 +64,7 @@ namespace relay {
         auto prepared = make_admission_factory(std::move(*policy), cfg, inbound_tls_runtime, tcp, udp);
         if (!prepared) return std::unexpected(std::move(prepared.error()));
 #ifdef MCPP_FEATURE_HTTP_CHANNEL
-        xhttp3_inbound.reset();
+        http3_channel_inbound.reset();
         split_listener = cfg.http_channel.has_value();
 #endif
         if (resolver && (!max_bootstrap_index || *resolver > *max_bootstrap_index)) max_bootstrap_index = resolver;

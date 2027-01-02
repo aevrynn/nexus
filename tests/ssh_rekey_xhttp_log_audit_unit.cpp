@@ -14,7 +14,7 @@ import encoding.base64;
 import plugin.ssh.wire;
 import plugin.ssh.keys;
 import plugin.ssh.cipher;
-import xhttp.client;
+import http.channel.client;
 #include "support/ssh_rekey_mock.hpp"
 
 namespace {
@@ -176,7 +176,7 @@ namespace {
     // R8 P2-1: XHTTP stream-up colliding upload/download stream IDs & tickets
     auto test_xhttp_stream_up_ticket_release() -> void {
         {
-            xhttp::StreamTickets<std::int64_t> tickets;
+            http::channel::StreamTickets<std::int64_t> tickets;
             tickets.bind_download(0);
             tickets.bind_upload(0);
             int down_rel = 0, up_rel = 0;
@@ -189,7 +189,7 @@ namespace {
             expect(down_rel == 1 && up_rel == 1, "R8 P2-1A: second release_all is a no-op");
         }
         {
-            xhttp::StreamTickets<http2::StreamTicket> tickets;
+            http::channel::StreamTickets<http2::StreamTicket> tickets;
             http2::StreamTicket const colliding{.slot = 0, .generation = 1};
             tickets.bind_download(colliding);
             tickets.bind_upload(colliding);
@@ -199,14 +199,14 @@ namespace {
             expect(down_rel == 1 && up_rel == 1, "R8 P2-1B: stream-up releases BOTH colliding HTTP/2 StreamTickets");
         }
         {
-            xhttp::StreamTickets<std::int64_t> tickets;
+            http::channel::StreamTickets<std::int64_t> tickets;
             tickets.bind_shared(0);
             int down_rel = 0, up_rel = 0;
             tickets.release_all([&](std::int64_t) noexcept { ++down_rel; }, [&](std::int64_t) noexcept { ++up_rel; });
             expect(down_rel == 1 && up_rel == 0, "R8 P2-1C: stream-one shared stream releases exactly once");
         }
         {
-            xhttp::StreamTickets<std::int64_t> tickets;
+            http::channel::StreamTickets<std::int64_t> tickets;
             tickets.bind_download(4);
             int down_rel = 0, up_rel = 0;
             tickets.release_all([&](std::int64_t) noexcept { ++down_rel; }, [&](std::int64_t) noexcept { ++up_rel; });

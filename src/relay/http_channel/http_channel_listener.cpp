@@ -39,19 +39,19 @@ import socks5;
 import tls.byte_stream;
 import tls.corosio_application;
 import tls.corosio_server_handshake;
-import xhttp.client;
-import xhttp.config;
-import xhttp.server;
-import xhttp.wire;
+import http.channel.client;
+import http.channel.config;
+import http.channel.server;
+import http.channel.wire;
 import relay.stream_relay;
 import capy;
 import corosio;
-import :xhttp_http1;
+import :http_channel_http1;
 import :tls_auth_server;
-import :xhttp_inbound_types;
-import :xhttp_http1_ingress;
-import :xhttp_http2_server;
-import :xhttp_http3_listener;
+import :http_channel_inbound_types;
+import :http_channel_http1_ingress;
+import :http_channel_http2_server;
+import :http_channel_http3_listener;
 
 namespace relay {
     namespace http_channel {
@@ -75,7 +75,7 @@ namespace relay {
                 if (!accepted->release_unread_reservation()) co_return;
                 lower.attach(*connection);
             }
-            if (profile.transport.endpoint.version==xhttp::HttpVersion::http1) {
+            if (profile.transport.endpoint.version==http::channel::HttpVersion::http1) {
                 co_await process(session,context,policy,profile,lower);
                 co_return;
             }
@@ -97,11 +97,11 @@ namespace relay {
         -> std::expected<std::unique_ptr<http_channel::InboundProfile>, std::string> {
         if (!cfg.http_channel || !filter) return std::unexpected("missing HTTP channel profile");
         auto const& transport = *cfg.http_channel;
-        auto carrier = module_descriptor(transport.module, NX_TRANSPORT);
+        auto carrier = plugin_descriptor(transport.library, {}, NX_TRANSPORT);
         if (!carrier) return std::unexpected(std::move(carrier.error()));
-        auto* wire = xhttp::wire(*carrier);
+        auto* wire = http::channel::wire(*carrier);
         if (!wire) return std::unexpected("missing HTTP channel extension");
-        if (transport.endpoint.version == xhttp::HttpVersion::http3 &&
+        if (transport.endpoint.version == http::channel::HttpVersion::http3 &&
             (cfg.authentication || !tls_rt.ech_key_file.empty() ||
              (!tls_rt.atomic_credential && cfg.certificate_provider.empty() && cfg.certificate_file.empty())))
             return std::unexpected("HTTP/3 channel requires a standard TLS credential without ECH");
@@ -122,11 +122,11 @@ namespace relay {
             return std::unexpected(std::move(result.error()));
         profile->secure = stream.authentication || stream.credential || stream.atomic_credential;
         auto version = transport.endpoint.version;
-        auto required = version == xhttp::HttpVersion::http3 ? "h3" :
-                        version == xhttp::HttpVersion::http2 ? "h2" : "http/1.1";
+        auto required = version == http::channel::HttpVersion::http3 ? "h3" :
+                        version == http::channel::HttpVersion::http2 ? "h2" : "http/1.1";
         if (!tls_rt.alpn.empty() && (tls_rt.alpn.size() != 1 || tls_rt.alpn.front() != required))
             return std::unexpected("HTTP channel listener ALPN does not match the HTTP version");
-        if (version != xhttp::HttpVersion::http1 || !tls_rt.alpn.empty()) stream.policy.required = required;
+        if (version != http::channel::HttpVersion::http1 || !tls_rt.alpn.empty()) stream.policy.required = required;
         return profile;
     }
 
@@ -154,13 +154,13 @@ namespace relay {
             std::move(stream.credential), std::move(stream.atomic_credential));
     }
 
-    auto Server::start_xhttp3(io::endpoint endpoint) -> std::expected<std::uint16_t, std::error_code> {
-        if (!xhttp3_inbound || admission)
+    auto Server::start_http3_channel(io::endpoint endpoint) -> std::expected<std::uint16_t, std::error_code> {
+        if (!http3_channel_inbound || admission)
             return std::unexpected(std::make_error_code(std::errc::operation_not_supported));
         if (auto active = activate_context(); !active) { stop(); return std::unexpected(active.error()); }
         try {
-            if (auto fresh = xhttp3_inbound->restart_owner()) xhttp3_inbound = std::move(fresh);
-            auto bound = xhttp3_inbound->start(endpoint);
+            if (auto fresh = http3_channel_inbound->restart_owner()) http3_channel_inbound = std::move(fresh);
+            auto bound = http3_channel_inbound->start(endpoint);
             if (!bound) { stop(); return std::unexpected(bound.error()); }
             bound_listener = *bound;
             inbound_type = Inbound::admission;
@@ -172,7 +172,7 @@ namespace relay {
             throw;
         }
     }
-    auto Server::drain_xhttp3() noexcept -> void { if (xhttp3_inbound) xhttp3_inbound->drain(); }
-    auto Server::stop_xhttp3() noexcept -> void { if (xhttp3_inbound) xhttp3_inbound->stop(); }
-    auto Server::xhttp3_drained() const noexcept -> bool { return !xhttp3_inbound || xhttp3_inbound->drained(); }
+    auto Server::drain_http3_channel() noexcept -> void { if (http3_channel_inbound) http3_channel_inbound->drain(); }
+    auto Server::stop_http3_channel() noexcept -> void { if (http3_channel_inbound) http3_channel_inbound->stop(); }
+    auto Server::http3_channel_drained() const noexcept -> bool { return !http3_channel_inbound || http3_channel_inbound->drained(); }
 }

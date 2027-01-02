@@ -1,4 +1,4 @@
-module relay:xhttp_http2_server;
+module relay:http_channel_http2_server;
 import std;
 import proxy.v5;
 import relay.session_quota;
@@ -9,17 +9,17 @@ import http2.headers;
 import memory.budget;
 import net.stream_relay;
 import rules;
-import xhttp.config;
-import xhttp.client;
-import xhttp.server;
-import xhttp.wire;
+import http.channel.config;
+import http.channel.client;
+import http.channel.server;
+import http.channel.wire;
 import capy;
 import corosio;
 import :types;
 import :session_interface;
-import :xhttp_http1;
+import :http_channel_http1;
 import :http_h2_stream_io;
-import :xhttp_inbound_types;
+import :http_channel_inbound_types;
 
 namespace relay::http_channel {
     using H2Ticket = http2::StreamTicket;
@@ -35,12 +35,12 @@ namespace relay::http_channel {
         auto failure() noexcept -> bool { auto state = inspect(); return !state || state->failure.has_value(); }
         auto wait(Deadline until = {}) { return wire_.wait(until); }
         auto cancel() noexcept -> void { wire_.cancel(); }
-        auto respond(std::span<xhttp::Header const> headers, bool stream) -> bool {
+        auto respond(std::span<http::channel::Header const> headers, bool stream) -> bool {
             std::array<http2::FieldView, 9> fields;
             if (headers.size() > fields.size()) return false;
             std::size_t count = 0;
             for (auto const& [name, value] : headers)
-                fields[count++] = {xhttp::view(name), xhttp::view(value)};
+                fields[count++] = {http::channel::view(name), http::channel::view(value)};
             return wire_.respond(std::span(fields).first(count), !stream);
         }
         auto read(std::span<std::uint8_t> out, Deadline until = {})
@@ -70,7 +70,7 @@ namespace relay::http_channel {
     class Request {
         using Watch=capy::task<capy::results<>>;
         struct Ops {
-            bool (*respond)(void*,std::span<xhttp::Header const>,bool);
+            bool (*respond)(void*,std::span<http::channel::Header const>,bool);
             capy::task<bool> (*wait_sent)(void*,Deadline);
             Watch (*watch)(void*,Session&);
         };
@@ -89,7 +89,7 @@ namespace relay::http_channel {
             requires (!std::same_as<Stream, Request>)
         explicit Request(Stream& stream) : owner_(&stream),io_(PayloadStream::from(stream)) {
             static constexpr Ops ops{
-                [](void* p,std::span<xhttp::Header const> fields,bool body) {
+                [](void* p,std::span<http::channel::Header const> fields,bool body) {
                     return static_cast<Stream*>(p)->respond(fields,body);
                 },
                 [](void* p,Deadline until) {return static_cast<Stream*>(p)->wait_sent(until);},
@@ -105,21 +105,21 @@ namespace relay::http_channel {
         auto respond(InboundProfile const& profile,unsigned status,bool body) -> bool {
             auto random=entropy();
             if (!random) return false;
-            xhttp::Reply reply;
+            http::channel::Reply reply;
             auto headers = reply.fields(*profile.wire, profile.transport, status, body, false, *random);
             return !headers.empty() && ops_->respond(owner_,headers,body);
         }
     };
 
-    auto request_metadata(InboundProfile const& profile,http2::IncomingView view) -> std::optional<xhttp::Incoming> {
-        xhttp::Head head{*profile.wire};
+    auto request_metadata(InboundProfile const& profile,http2::IncomingView view) -> std::optional<http::channel::Incoming> {
+        http::channel::Head head{*profile.wire};
         if (!head.start(profile.transport)) return {};
         for (auto const& field:view.headers)
             if (!head.add(field.name,field.value)) return {};
         return head.finish(profile.transport,view.remote_end);
     }
 
-    auto accept_packet(Request& request,InboundProfile& profile,xhttp::Incoming const& meta,Clock::time_point until)
+    auto accept_packet(Request& request,InboundProfile& profile,http::channel::Incoming const& meta,Clock::time_point until)
         -> capy::task<std::optional<std::pair<std::shared_ptr<Split>,bool>>> {
         // Lengthless bodies grow directly into the owned queue payload.
         // Probe EOF separately at the limit without an extra 16 KiB frame.
@@ -152,11 +152,11 @@ namespace relay::http_channel {
             offset+=*size;
         }
         (void)charge->shrink(input.capacity()+128);
-        auto id=xhttp::id(meta);
+        auto id=http::channel::id(meta);
         auto [split,created]=profile.find(id);
         if (!split) co_return std::nullopt;
         auto sides = split->sides;
-        auto kind = xhttp::RequestKind::packet;
+        auto kind = http::channel::RequestKind::packet;
         if (!sides.attach(kind, Clock::now()) ||
             !split->input.submit_owned(meta.sequence, std::move(input), std::move(*charge))) {
             if (created) profile.retire(id, split, true);
@@ -183,19 +183,19 @@ namespace relay::http_channel {
                 return split.input.progress(split.sides.state,Clock::now()>=split.sides.deadline,split.upload_end,*size);
             };
             auto action=next();
-            if (action==xhttp::Progress::fin) {
+            if (action==http::channel::Progress::fin) {
                 split.upload_end=true;
                 split.change.set();
                 (void)co_await request.close_output(deadline);
                 co_return;
             }
-            while (action==xhttp::Progress::space) {
+            while (action==http::channel::Progress::space) {
                 split.space.clear();
                 auto [error]=co_await corosio::timeout(split.space.wait(),deadline);
                 if (error) break;
                 action=next();
             }
-            if (action!=xhttp::Progress::submit) break;
+            if (action!=http::channel::Progress::submit) break;
             if (!split.input.submit(split.sequence++, block.first(*size))) break;
             split.change.set();
         }
@@ -228,15 +228,15 @@ namespace relay::http_channel {
     }
 
     auto handle_request(Session& session, corosio::io_context& context, rules::RouteProgram const& policy,
-        InboundProfile& profile,Request request,RelaySlots& slots,std::optional<xhttp::Incoming> meta) -> capy::task<> {
+        InboundProfile& profile,Request request,RelaySlots& slots,std::optional<http::channel::Incoming> meta) -> capy::task<> {
         auto until = Clock::now() + std::chrono::seconds(10);
         if (!meta) {
             if (request.respond(profile, 400, false)) (void)co_await request.wait_sent(until);
             co_return;
         }
-        using Kind = xhttp::RequestKind;
+        using Kind = http::channel::RequestKind;
         auto kind=static_cast<Kind>(meta->kind);
-        auto id=xhttp::id(*meta);
+        auto id=http::channel::id(*meta);
         if (kind == Kind::stream) {
             if (profile.sessions.size() + profile.streaming >= profile.transport.limits.sessions) {
                 if (request.respond(profile, 503, false)) (void)co_await request.wait_sent(until);

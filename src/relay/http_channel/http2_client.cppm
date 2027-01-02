@@ -1,18 +1,18 @@
-module relay:xhttp_http2_client;
+module relay:http_channel_http2_client;
 import std;
 import :http_buffers;
 import http.header;
 import http2.client_channel;
 import http2.client_types;
 import http2.headers;
-import xhttp.client;
-import xhttp.wire;
+import http.channel.client;
+import http.channel.wire;
 import capy;
 import corosio;
 import :types;
 import :session_interface;
-import :xhttp_http1;
-import :xhttp_http1_dial;
+import :http_channel_http1;
+import :http_channel_http1_dial;
 
 namespace relay::http_channel {
     class Http2Carrier {
@@ -87,13 +87,13 @@ namespace relay::http_channel {
         auto record_peer(Session& session) const noexcept -> void {
             if (connection_.connected_peer) session.record_physical_peer(*connection_.connected_peer);
         }
-        auto open(xhttp::Request const& request, http2::BodyView body, Clock::time_point until)
+        auto open(http::channel::Request const& request, http2::BodyView body, Clock::time_point until)
             -> capy::task<std::optional<Ticket>> {
             auto headers = request.fields();
             http_stream::Storage<http2::FieldView, 8> scratch(headers.size());
             auto fields = std::span(scratch.data(), headers.size());
             std::ranges::transform(headers, fields.begin(), [](auto const& field) {
-                return http2::FieldView{xhttp::view(field.name), xhttp::view(field.value)};
+                return http2::FieldView{http::channel::view(field.name), http::channel::view(field.value)};
             });
             while (!failed()) {
                 auto stream = channel_->submit(fields, body);

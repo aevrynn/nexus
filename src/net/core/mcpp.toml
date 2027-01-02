@@ -107,8 +107,8 @@ tls-certificate-compression = { implies = ["tls", "policy/zlib"], defines = ["NE
 ktls = { implies = ["tls"], defines = ["NEXUS_ENABLE_KTLS"], sources = ["../tls/ktls/ktls.cppm", "../tls/ktls/ktls.cpp", "../tls/ktls/ktls_stub.cpp", "!../tls/ktls/ktls_disabled.cppm"] }
 
 websocket = { implies = ["tls"], sources = ["../transport/websocket/frame.cppm", "../transport/websocket/handshake.cppm", "../transport/websocket/stream.cppm"] }
-xhttp-client = { implies = ["memory-budget"], sources = ["../transport/xhttp/client.cppm", "../transport/xhttp/xmux.cppm"] }
-xhttp = { implies = ["xhttp-client"], sources = ["../transport/xhttp/server.cppm"] }
+http-channel-client = { implies = ["memory-budget"], sources = ["../http/channel/client.cppm"] }
+http-channel = { implies = ["http-channel-client"], sources = ["../http/channel/server.cppm"] }
 
 http2-client = { implies = ["memory-budget"], sources = [
     "../../../3rdparty/modules/nghttp2.cppm", "../http2/headers.cppm",
@@ -181,7 +181,7 @@ sources = [
     "../../../3rdparty/modules/capy.cppm", "../../../3rdparty/modules/corosio.cppm",
     "../../../include/nexus/http_fields.cppm", "../http/header.cppm", "../http/connect.cppm", "../http/connect.cpp", "../http/forward.cpp", "../http/request.cpp", "../http/chunk.cpp", "../http/response.cpp", "../http/sniff.cppm",
     "../quic/receive_windows.cppm", "../quic/diagnostics.cppm", "../socket/connect_stage.cppm",
-    "../transport/xhttp/config.cppm", "../transport/xhttp/wire.cppm",
+    "../http/channel/config.cppm", "../http/channel/wire.cppm",
     "../transport/httpupgrade/httpupgrade.cppm", "../transport/httpupgrade/stream.cppm",
     "../socket/udp_socket.cppm", "../socket/udp_domain_cache.cppm", "../socket/udp_dial.cppm", "../socket/udp_dial.cpp", "../socket/udp_connect.cppm", "../socket/udp_route.cppm", "../socket/udp_route.cpp", "../socket/packet_channel.cppm", "../socket/datagram_frame.cppm", "../socket/datagram_frame.cpp", "../socket/ordered_datagram.cppm",
     "../socket/udp_authorization.cppm", "../socket/principal_bytes.cppm", "../socket/stream_views.cppm", "../socket/stream_relay.cppm", "../socket/happy_eyeballs.cppm", "../socket/tcp_connect_plan.cppm", "../socket/tcp_network_snapshot.cpp", "../socket/tcp_connect_attempts.cppm", "../socket/tcp_connect.cppm", "../socket/tcp_fast_open.cppm", "../socket/connection_pool.cppm", "../socket/operation_token.cppm",

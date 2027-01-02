@@ -160,7 +160,7 @@ namespace config {
             return error("gRPC and WebSocket listeners require authenticated TLS");
         if (profile.http_channel && profile.multiplex && profile.multiplex->enabled)
             return error("HTTP channel listener cannot use nested multiplexing");
-        if (profile.http_channel && profile.http_channel->endpoint.version == xhttp::HttpVersion::http3 &&
+        if (profile.http_channel && profile.http_channel->endpoint.version == http::channel::HttpVersion::http3 &&
             (!tls || profile.authentication)) return error("HTTP/3 requires ordinary TLS");
         return port;
     }
