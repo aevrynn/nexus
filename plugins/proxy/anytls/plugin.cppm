@@ -1,6 +1,7 @@
 module;
 #include <nexus/protocol_plugin.h>
 #include <nexus/protocol_multiplex.h>
+#include <nexus/protocol_packet_stream.h>
 
 export module plugin.anytls;
 import std;

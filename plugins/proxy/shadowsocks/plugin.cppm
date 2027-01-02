@@ -2,6 +2,7 @@ module;
 #include <nexus/protocol_plugin.h>
 #include <nexus/protocol_keyed.h>
 #include <nexus/protocol_listener.h>
+#include <nexus/protocol_packet_stream.h>
 export module plugin.shadowsocks;
 import std;
 import plugin.shadowsocks.client;
