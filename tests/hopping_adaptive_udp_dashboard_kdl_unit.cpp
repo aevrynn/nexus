@@ -153,10 +153,11 @@ namespace {
             if (binding) {
                 auto& b = **binding;
                 std::uint32_t delay{};
-                expect(b.factory->contains_port(b.configuration,20001) &&
-                       b.factory->contains_port(b.configuration,20010) &&
-                       !b.factory->contains_port(b.configuration,20006) &&
-                       b.factory->next_port(b.configuration,0,&delay) && delay == 1000, "149C: hop intervals and membership");
+                auto* configuration = b.configuration();
+                expect(b.factory->contains_port(configuration,20001) &&
+                       b.factory->contains_port(configuration,20010) &&
+                       !b.factory->contains_port(configuration,20006) &&
+                       b.factory->next_port(configuration,0,&delay) && delay == 1000, "149C: hop intervals and membership");
             }
         }
 
