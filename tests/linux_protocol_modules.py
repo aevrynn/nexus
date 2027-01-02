@@ -419,6 +419,28 @@ services {{
     await verify(binary, "derp", derp, port)
     await verify_control_service(binary, root, reject, running, loaded, control, api_port, control_headers)
 
+    local = f"""
+workers 1
+log {{ privacy "verbose"; }}
+inbounds {{ socks5 "local" {{ listen host="{HOST}" port={port}; authentication "none"; }} }}
+"""
+    await verify(binary, "reversetunnel", local + f"""
+outbounds {{ direct; }}
+routing {{ final "direct"; }}
+libraries {{ - "reverse" module="reversetunnel"; }}
+services {{ reverse "edge" {{
+    options {{ mode "server"; token "test-only"; control-host "{HOST}"; control-port 0;
+                expose-host "{HOST}"; expose-port 0; }}
+}} }}
+""", port)
+    await verify(binary, "socks5", local + f"""
+outbounds {{
+    direct
+    socks5 "upstream" {{ server host="{HOST}" port=9; udp #true; }}
+}}
+routing {{ final "upstream"; }}
+""", port)
+
     # Server and client adapters share one module. The host must not load
     # unrelated listeners when a single QUIC service is configured.
     for kind in ("trojan", "tuic", "hysteria2", "masque"):
