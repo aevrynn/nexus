@@ -28,7 +28,7 @@ import :types;
 import :session_interface;
 import :quic_ech;
 import :tls_dial;
-import :reality_client;
+import :tls_auth_client;
 import :xhttp_http1;
 import :xhttp_http3_streams;
 import :xhttp_http3_channel;

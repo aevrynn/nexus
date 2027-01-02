@@ -1,5 +1,6 @@
 export module config.tls_types;
 import std;
+import config.kdl_common;
 export import utility.tls_fingerprint;
 
 export namespace config {
@@ -19,11 +20,10 @@ export namespace config {
         auto operator==(OutboundTlsFragment const&) const -> bool = default;
     };
     using TlsFingerprint = utility::TlsFingerprintId;
-    struct RealityClient {
-        std::array<std::uint8_t,32> public_key{};
-        std::array<std::uint8_t,8> short_id{};
-        std::vector<std::uint8_t> mldsa65_verify;
-        auto operator==(RealityClient const&) const -> bool = default;
+    struct TlsAuthOptions {
+        std::string library;
+        kdl::OptionBlock options;
+        auto operator==(TlsAuthOptions const&) const -> bool = default;
     };
     struct TcpProxyTls {
         std::string server_name, ca_file;
@@ -33,7 +33,7 @@ export namespace config {
         QuicEchOptions ech{};
         OutboundTlsFragment tls_fragment{};
         std::vector<std::string> alpn;
-        std::shared_ptr<RealityClient const> reality;
+        std::shared_ptr<TlsAuthOptions const> authentication;
         std::optional<std::uint16_t> record_size_limit;
         auto operator==(this TcpProxyTls const& left, TcpProxyTls const& right) noexcept -> bool {
             return left.server_name == right.server_name && left.ca_file == right.ca_file &&
@@ -41,7 +41,7 @@ export namespace config {
                 left.fingerprint == right.fingerprint && left.ech == right.ech &&
                 left.tls_fragment == right.tls_fragment && left.alpn == right.alpn &&
                 left.record_size_limit == right.record_size_limit &&
-                (left.reality == right.reality || (left.reality && right.reality && *left.reality == *right.reality));
+                (left.authentication == right.authentication || (left.authentication && right.authentication && *left.authentication == *right.authentication));
         }
     };
 }

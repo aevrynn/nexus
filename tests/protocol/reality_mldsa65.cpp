@@ -189,7 +189,7 @@ auto main() -> int {
     if (run_pair(*profile_plain, verify_shared, ts_sec + 3)) return 18;
 
     // Case E: Tampered ML-DSA-65 extension directly rejected by verify_certificate_mldsa65.
-    auto tmpl = tls::ServerCredential::generate_ed25519_mldsa65_template();
+    auto tmpl = tls::ServerCredential::generate_ed25519_template("0.0", 3309);
     if (!tmpl) return 19;
     std::array<std::uint8_t, 32> random_bytes{};
     auto dummy_x = crypto::X25519Private::generate();

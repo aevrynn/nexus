@@ -313,6 +313,9 @@ namespace cli {
         auto tls(this CredentialPaths& self, auto const& tls) -> void {
             self.add(tls.ca_file);
             self.add(tls.ech.config_file);
+            if constexpr (requires { tls.authentication; })
+                if (self.status && tls.authentication)
+                    self.status = config::kdl::plugin_files(tls.authentication->options, self.files);
         }
         auto plugin(this CredentialPaths& self, config::PluginSpec const& spec) -> void {
             if (self.status && spec.structured_options)
@@ -404,11 +407,10 @@ namespace cli {
             if (entry.admission) {
                 self.listener(*entry.admission);
                 self.filters(*entry.admission);
-                if (auto const& reality = entry.admission->reality) {
-                    self.add(reality->private_key_file);
-                    self.add(reality->certificate_file);
-                    self.add(reality->signing_key_file);
-                    self.add(reality->mldsa65_seed_file);
+                if (auto const& auth = entry.admission->authentication) {
+                    self.add(auth->certificate_file);
+                    self.add(auth->signing_key_file);
+                    if (self.status) self.status = config::kdl::plugin_files(auth->options, self.files);
                 }
             }
             if (entry.quic_app) {

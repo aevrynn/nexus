@@ -5,6 +5,7 @@ version = "0.1.0"
 # Protocol tests import the static C++ modules and exercise the public
 # descriptors. The default host and its tests stay independent of plugins.
 [dependencies]
+reality-wire-fixture = { path = "../fixtures/reality" }
 nexus = { path = "../..", features = ["vless", "snell", "masque-core", "trojan", "anytls", "wireguard"] }
 net-core = { path = "../../src/net/core", features = ["http3-datagram-wire", "datagram-driver"] }
 protocols = { path = "../../src/protocols", features = ["plugin-keys"] }

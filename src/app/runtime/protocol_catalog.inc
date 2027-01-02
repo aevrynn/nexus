@@ -78,6 +78,9 @@
 #if defined(MCPP_FEATURE_ANYTLS) || defined(MCPP_FEATURE_ANYTLS_CLIENT) || defined(MCPP_FEATURE_HY2_CLI) || defined(MCPP_FEATURE_HY2_CLIENT) || defined(MCPP_FEATURE_TROJAN) || defined(MCPP_FEATURE_TROJAN_CLIENT) || defined(MCPP_FEATURE_TUIC) || defined(MCPP_FEATURE_TUIC_CLIENT) || defined(MCPP_FEATURE_VLESS) || defined(MCPP_FEATURE_VLESS_CLIENT)
         {"finalmask", "finalmask", NX_TRANSPORT},
 #endif
+#if defined(MCPP_FEATURE_VLESS) || defined(MCPP_FEATURE_VLESS_CLIENT) || defined(MCPP_FEATURE_XHTTP_VLESS) || defined(MCPP_FEATURE_XHTTP_VLESS_CLIENT)
+        {"reality", "reality", NX_TRANSPORT},
+#endif
 #if defined(MCPP_FEATURE_XHTTP_VLESS) || defined(MCPP_FEATURE_XHTTP_VLESS_CLIENT)
         {"xhttp", "xhttp", NX_TRANSPORT},
 #endif

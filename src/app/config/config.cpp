@@ -281,14 +281,14 @@ namespace config {
         if (result.dns) for (auto& entry : result.dns->rule_files)
             if (auto ok=bind_remote_client(entry.file); !ok) return ok;
         for (auto& inbound_config:result.inbounds) {
-            if (!inbound_config.admission || !inbound_config.admission->reality) continue;
-            auto& reality=*inbound_config.admission->reality;
-            if (!reality.fallback_resolver) continue;
-            if (!result.dns || !dns_hostname(reality.fallback_host) || dns_ipv4(reality.fallback_host))
-                return error("Reality fallback-resolver requires DNS configuration and a domain fallback host");
-            auto found=std::ranges::find(result.dns->servers,*reality.fallback_resolver,&DnsServer::name);
-            if (found==result.dns->servers.end()) return error("Reality fallback-resolver not found");
-            reality.fallback_resolver_index=static_cast<std::size_t>(found-result.dns->servers.begin());
+            if (!inbound_config.admission || !inbound_config.admission->authentication) continue;
+            auto& auth=*inbound_config.admission->authentication;
+            if (!auth.fallback_resolver) continue;
+            if (!result.dns || !dns_hostname(auth.fallback_host) || dns_ipv4(auth.fallback_host))
+                return error("TLS authentication fallback-resolver requires DNS configuration and a domain fallback host");
+            auto found=std::ranges::find(result.dns->servers,*auth.fallback_resolver,&DnsServer::name);
+            if (found==result.dns->servers.end()) return error("TLS authentication fallback-resolver not found");
+            auth.fallback_resolver_index=static_cast<std::size_t>(found-result.dns->servers.begin());
         }
         if (auto valid = validate_outbounds(result, routing_detail::referenced_outbounds(result, *route)); !valid)
             return valid;

@@ -73,12 +73,9 @@ export namespace config {
         kdl::OptionBlock options;
         auto operator==(HttpTunnelTransport const&) const -> bool = default;
     };
-    struct RealityServer {
-        std::string private_key_file, certificate_file, signing_key_file, mldsa65_seed_file, fallback_host;
+    struct TlsAuthServer : TlsAuthOptions {
+        std::string certificate_file, signing_key_file, fallback_host;
         std::uint16_t fallback_port = 0;
-        std::vector<std::string> server_names;
-        std::vector<std::array<std::uint8_t, 8>> short_ids;
-        std::uint64_t max_time_difference_seconds = 0;
         std::optional<std::string> fallback_resolver;
         std::optional<std::size_t> fallback_resolver_index;
     };
@@ -98,7 +95,7 @@ export namespace config {
         std::string certificate_provider, ech_key_file;
         std::vector<std::string> alpn;
         bool cert_hot_reload = false;
-        std::optional<RealityServer> reality;
+        std::optional<TlsAuthServer> authentication;
         std::optional<HttpChannelProfile> http_channel;
         std::optional<config::CarrierTransforms> finalmask;
         std::optional<FallbackTarget> fallback;

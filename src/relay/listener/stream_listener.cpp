@@ -24,7 +24,7 @@ import :transport_helpers;
 import :http_tunnel_profile;
 import :stream_constraints;
 import :stream_admission;
-import :reality_tcp_server;
+import :tls_auth_server;
 
 namespace relay {
     namespace {
@@ -62,7 +62,7 @@ namespace relay {
                 if (!transformed.emplace(lower, profile.transform)) co_return;
                 socket.bind(*transformed);
             }
-            if (!profile.reality && !profile.credential && !profile.atomic_credential) {
+            if (!profile.authentication && !profile.credential && !profile.atomic_credential) {
                 net::SocketByteStream stream(socket);
                 if (!profile.transport) {
                     co_await admission::serve_filter(session, context, policy, profile, plugin::StreamIo(stream), deadline);
@@ -116,7 +116,7 @@ namespace relay {
         bool const dynamic = !cfg.certificate_provider.empty();
         if (dynamic && !preflight && !tls_rt.atomic_credential)
             return std::unexpected("missing dynamic TLS credential");
-        bool const secure = cfg.reality || dynamic || tls_rt.atomic_credential || !cfg.certificate_file.empty();
+        bool const secure = cfg.authentication || dynamic || tls_rt.atomic_credential || !cfg.certificate_file.empty();
         auto const& filter = profile.policy.filter;
         auto requirements = filter ? filter->requirements : NX_REQUIRE_TLS;
         if (auto result = check_stream_constraints(requirements, {
@@ -127,7 +127,7 @@ namespace relay {
                 .masked = cfg.finalmask && cfg.finalmask->has_tcp()
             }); !result) return result;
         if (cfg.finalmask) {
-            if (cfg.reality || cfg.http_channel || !cfg.finalmask->has_tcp())
+            if (cfg.authentication || cfg.http_channel || !cfg.finalmask->has_tcp())
                 return std::unexpected("stream transform requires a compatible byte stream");
             auto transform = stream_transform::load(cfg.finalmask->tcp);
             if (!transform) return std::unexpected(std::move(transform.error()));
@@ -137,12 +137,12 @@ namespace relay {
             profile.handover = std::make_unique<net::channel::ServerDirect::Handover>();
         profile.multiplex = cfg.multiplex;
         if (!secure) return {};
-        if (cfg.reality) {
+        if (cfg.authentication) {
             if (dynamic || !tls_rt.ech_key_file.empty() || tls_rt.atomic_credential || !cfg.certificate_file.empty())
-                return std::unexpected("conflicting REALITY and TLS identities");
-            auto authenticated = RealityTcpProfile::load(*cfg.reality);
+                return std::unexpected("conflicting TLS identities");
+            auto authenticated = TlsAuthServerProfile::load(*cfg.authentication);
             if (!authenticated) return std::unexpected(std::move(authenticated.error()));
-            profile.reality.emplace(std::move(*authenticated));
+            profile.authentication.emplace(std::move(*authenticated));
             return {};
         }
         if (tls_rt.atomic_credential) {

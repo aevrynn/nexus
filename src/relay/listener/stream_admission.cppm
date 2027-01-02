@@ -26,7 +26,7 @@ import :session_interface;
 import :traffic_interface;
 import :transport_helpers;
 import :http_tunnel_profile;
-import :reality_tcp_server;
+import :tls_auth_server;
 
 namespace relay::admission {
     struct Profile {
@@ -41,7 +41,7 @@ namespace relay::admission {
         std::optional<config::FallbackTarget> fallback;
         std::vector<config::FallbackTarget> overrides;
         TrafficProtocol tcp, udp;
-        std::optional<RealityTcpProfile> reality;
+        std::optional<TlsAuthServerProfile> authentication;
         net::StreamTransformProfile transform;
         std::unique_ptr<net::channel::ServerDirect::Handover> handover;
     };
@@ -58,8 +58,8 @@ namespace relay::admission {
         auto start = millis(session.started), end = millis(deadline);
         if (start < 0 || end <= start) co_return std::nullopt;
         auto budget = std::make_shared<memory::Budget>(8u * 1024 * 1024);
-        if (profile.reality)
-            co_return co_await reality_tcp::establish(session, context, *profile.reality, budget, start, end,
+        if (profile.authentication)
+            co_return co_await tls_auth_server::establish(session, context, *profile.authentication, budget, start, end,
                                                       profile.policy.required);
         std::optional<tls::ServerCredential> snapshot;
         if (profile.atomic_credential) {

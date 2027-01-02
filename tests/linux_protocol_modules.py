@@ -10,7 +10,7 @@ import subprocess
 
 from control_ws_probe_e2e import wait_operation
 from core_control_e2e import http_req
-from framed_udp import check_udp
+from framed_udp import check_udp, vless_pair
 from linux_leaf_modules import verify_leaf_modules
 from linux_module_loader import (mapped_modules, require_mappings, verify_control_service, verify_listener, verify_loader,
                                  verify_mesh, verify_module_abi, verify_quic_application)
@@ -368,6 +368,23 @@ routing {{ final "direct"; }}
         tuic.unlink()
     async with running(binary, cfg, port) as pid:
         loaded(pid, "nxd-finalmask.so", "nxd-tuic.so")
+
+    folder = root / "reality"
+    folder.mkdir()
+    _, _, client, port = vless_pair(folder, "xudp")
+    text = client.read_text().replace(f'ca-file "{folder / "server.crt"}"; verify #true;', """
+        authentication library="module:reality" {
+            public-key "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a";
+        }
+    """)
+    proxy = root / "nxd-vless.so"
+    proxy.symlink_to(binary.with_name(proxy.name).resolve())
+    try:
+        await reject(root / "nxd", cfg, text, "nxd-reality.so", "check")
+    finally:
+        proxy.unlink()
+    async with running(binary, cfg, port) as pid:
+        loaded(pid, "nxd-reality.so", "nxd-vless.so")
 
     for file in ("private", "peer"):
         path = root / file

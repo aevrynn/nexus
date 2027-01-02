@@ -147,7 +147,7 @@ namespace relay::plugin {
             if (exchange && role == NX_OUTBOUND) {
 #ifdef NEXUS_PLUGIN_TLS
                 if (!tls_options || tls_options->fingerprint == config::TlsFingerprint::tls12 ||
-                    tls_options->ech != config::QuicEchOptions{} || tls_options->reality || tls_options->record_size_limit ||
+                    tls_options->ech != config::QuicEchOptions{} || tls_options->authentication || tls_options->record_size_limit ||
                     tls_options->tls_fragment != config::OutboundTlsFragment{})
                     return std::unexpected("stream exchange requires a TLS 1.3 handshake");
                 auto tls = load_tls(TlsSettings{*tls_options});

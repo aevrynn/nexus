@@ -34,9 +34,6 @@ import ngtcp2;
 import memory.budget;
 import net.socket_stream;
 import net.unified_stream;
-import reality.server_profile;
-import reality.server_probe;
-import reality.fallback;
 import rules;
 import socks5;
 import tls.byte_stream;
@@ -50,7 +47,7 @@ import relay.stream_relay;
 import capy;
 import corosio;
 import :xhttp_http1;
-import :reality_tcp_server;
+import :tls_auth_server;
 import :xhttp_inbound_types;
 import :xhttp_http1_ingress;
 import :xhttp_http2_server;
@@ -105,12 +102,12 @@ namespace relay {
         auto* wire = xhttp::wire(*carrier);
         if (!wire) return std::unexpected("missing HTTP channel extension");
         if (transport.endpoint.version == xhttp::HttpVersion::http3 &&
-            (cfg.reality || !tls_rt.ech_key_file.empty() ||
+            (cfg.authentication || !tls_rt.ech_key_file.empty() ||
              (!tls_rt.atomic_credential && cfg.certificate_provider.empty() && cfg.certificate_file.empty())))
             return std::unexpected("HTTP/3 channel requires a standard TLS credential without ECH");
         if (cfg.multiplex && cfg.multiplex->enabled)
             return std::unexpected("HTTP channel cannot use nested multiplexing");
-        auto channel = http_channel::prepare(*wire, transport, true, cfg.reality.has_value());
+        auto channel = http_channel::prepare(*wire, transport, true, cfg.authentication.has_value());
         if (!channel) return std::unexpected(std::move(channel.error()));
         auto profile = std::make_unique<http_channel::InboundProfile>();
         profile->wire = wire;
@@ -123,7 +120,7 @@ namespace relay {
         stream.udp = udp;
         if (auto result = admission::load_security(stream, cfg, tls_rt, preflight); !result)
             return std::unexpected(std::move(result.error()));
-        profile->secure = stream.reality || stream.credential || stream.atomic_credential;
+        profile->secure = stream.authentication || stream.credential || stream.atomic_credential;
         auto version = transport.endpoint.version;
         auto required = version == xhttp::HttpVersion::http3 ? "h3" :
                         version == xhttp::HttpVersion::http2 ? "h2" : "http/1.1";

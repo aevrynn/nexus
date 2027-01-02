@@ -9,6 +9,7 @@ proxy/naive naive-client
 vpn/netbird netbird plugin.sdk.box plugin.sdk.stun plugin.sdk.bytes
 vpn/openconnect openconnect plugin.sdk.bytes
 vpn/openvpn openvpn plugin.sdk.bytes
+transport/reality reality plugin.sdk.bytes
 proxy/shadowsocks ss2022-client
 proxy/shadowtls shadowtls
 proxy/snell snell argon2

@@ -17,40 +17,35 @@ namespace tls {
         return *this;
     }
     auto ServerCredential::generate_ed25519() -> std::expected<ServerCredential,ServerCredentialError> {
-        std::unique_ptr<EVP_PKEY,decltype(&EVP_PKEY_free)> key(EVP_PKEY_generate_from_alg(EVP_pkey_ed25519()),EVP_PKEY_free);
-        if (!key) return std::unexpected(ServerCredentialError::crypto_error);
-        std::unique_ptr<X509,decltype(&X509_free)> certificate(X509_new(),X509_free);
-        if (!certificate || X509_set_version(certificate.get(),2)!=1 || ASN1_INTEGER_set_uint64(X509_get_serialNumber(certificate.get()),1)!=1 ||
-            !X509_gmtime_adj(X509_getm_notBefore(certificate.get()),-60) ||
-            !X509_gmtime_adj(X509_getm_notAfter(certificate.get()),31536000) ||
-            X509_set_pubkey(certificate.get(),key.get())!=1 ||
-            X509_set_issuer_name(certificate.get(),X509_get_subject_name(certificate.get()))!=1 ||
-            X509_sign(certificate.get(),key.get(),nullptr)<=0) return std::unexpected(ServerCredentialError::crypto_error);
-        auto size=i2d_X509(certificate.get(),nullptr);
-        if (size<=0 || static_cast<std::size_t>(size)>max_certificate_list_size-5) return std::unexpected(ServerCredentialError::invalid_certificate);
-        crypto::Bytes encoded(size); auto cursor=encoded.data();
-        if (i2d_X509(certificate.get(),&cursor)!=size) return std::unexpected(ServerCredentialError::crypto_error);
-        return ServerCredential(key.release(),0x0807,Certificates{std::move(encoded),{}});
+        return generate_ed25519_template(nullptr, 0);
     }
-    auto ServerCredential::generate_ed25519_mldsa65_template() -> std::expected<ServerCredential,ServerCredentialError> {
+    auto ServerCredential::generate_ed25519_template(char const* extension_oid, std::size_t extension_size)
+        -> std::expected<ServerCredential,ServerCredentialError> {
+        if (extension_size > 16384 || bool(extension_oid) != bool(extension_size))
+            return std::unexpected(ServerCredentialError::invalid_certificate);
         std::unique_ptr<EVP_PKEY,decltype(&EVP_PKEY_free)> key(EVP_PKEY_generate_from_alg(EVP_pkey_ed25519()),EVP_PKEY_free);
         if (!key) return std::unexpected(ServerCredentialError::crypto_error);
         std::unique_ptr<X509,decltype(&X509_free)> certificate(X509_new(),X509_free);
-        std::unique_ptr<ASN1_OBJECT,decltype(&ASN1_OBJECT_free)> oid(OBJ_txt2obj("0.0",1),ASN1_OBJECT_free);
-        std::unique_ptr<ASN1_OCTET_STRING,decltype(&ASN1_OCTET_STRING_free)> val(ASN1_OCTET_STRING_new(),ASN1_OCTET_STRING_free);
-        std::array<std::uint8_t,3309> zeros{};
-        if (!certificate || !oid || !val || ASN1_OCTET_STRING_set(val.get(),zeros.data(),static_cast<int>(zeros.size()))!=1)
-            return std::unexpected(ServerCredentialError::crypto_error);
-        std::unique_ptr<X509_EXTENSION,decltype(&X509_EXTENSION_free)> ext(
-            X509_EXTENSION_create_by_OBJ(nullptr,oid.get(),0,val.get()),X509_EXTENSION_free);
-        if (!ext || X509_set_version(certificate.get(),2)!=1 ||
+        if (!certificate || X509_set_version(certificate.get(),2)!=1 ||
             ASN1_INTEGER_set_uint64(X509_get_serialNumber(certificate.get()),1)!=1 ||
             !X509_gmtime_adj(X509_getm_notBefore(certificate.get()),-60) ||
             !X509_gmtime_adj(X509_getm_notAfter(certificate.get()),31536000) ||
             X509_set_pubkey(certificate.get(),key.get())!=1 ||
-            X509_set_issuer_name(certificate.get(),X509_get_subject_name(certificate.get()))!=1 ||
-            X509_add_ext(certificate.get(),ext.get(),-1)!=1 ||
-            X509_sign(certificate.get(),key.get(),nullptr)<=0)
+            X509_set_issuer_name(certificate.get(),X509_get_subject_name(certificate.get()))!=1)
+            return std::unexpected(ServerCredentialError::crypto_error);
+        if (extension_size) {
+            std::unique_ptr<ASN1_OBJECT,decltype(&ASN1_OBJECT_free)> oid(OBJ_txt2obj(extension_oid,1),ASN1_OBJECT_free);
+            std::unique_ptr<ASN1_OCTET_STRING,decltype(&ASN1_OCTET_STRING_free)> value(
+                ASN1_OCTET_STRING_new(),ASN1_OCTET_STRING_free);
+            crypto::Bytes zeros(extension_size);
+            if (!oid || !value || ASN1_OCTET_STRING_set(value.get(),zeros.data(),static_cast<int>(extension_size))!=1)
+                return std::unexpected(ServerCredentialError::crypto_error);
+            std::unique_ptr<X509_EXTENSION,decltype(&X509_EXTENSION_free)> extension(
+                X509_EXTENSION_create_by_OBJ(nullptr,oid.get(),0,value.get()),X509_EXTENSION_free);
+            if (!extension || X509_add_ext(certificate.get(),extension.get(),-1)!=1)
+                return std::unexpected(ServerCredentialError::crypto_error);
+        }
+        if (X509_sign(certificate.get(),key.get(),nullptr)<=0)
             return std::unexpected(ServerCredentialError::crypto_error);
         auto size=i2d_X509(certificate.get(),nullptr);
         if (size<=0 || static_cast<std::size_t>(size)>max_certificate_list_size-5)
@@ -76,6 +71,12 @@ namespace tls {
         crypto::Bytes encoded(size); auto cursor=encoded.data();
         if (i2d_X509(certificate.get(),&cursor)!=size) return std::unexpected(ServerCredentialError::crypto_error);
         return ServerCredential(key.release(),scheme,Certificates{std::move(encoded),{}});
+    }
+    auto ServerCredential::leaf_key_matches(std::span<std::uint8_t const> certificate) const -> bool {
+        auto cursor = certificate.data();
+        std::unique_ptr<X509, decltype(&X509_free)> cert(d2i_X509(nullptr, &cursor, static_cast<long>(certificate.size())),
+            X509_free);
+        return cert && cursor == certificate.data() + certificate.size() && X509_check_private_key(cert.get(), key_) == 1;
     }
     auto ServerCredential::with_certificate(std::span<std::uint8_t const> certificate) const -> std::expected<ServerCredential,ServerCredentialError> {
         if (!key_) return std::unexpected(ServerCredentialError::invalid_state);

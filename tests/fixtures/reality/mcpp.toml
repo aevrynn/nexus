@@ -1,0 +1,12 @@
+[package]
+name = "reality-wire-fixture"
+version = "0.1.0"
+
+[dependencies]
+net-core = { path = "../../../src/net/core", features = ["tls"] }
+
+[build]
+sources = [
+  "auth.cpp", "auth.cppm", "client.cpp", "client.cppm", "server_auth.cppm",
+  "server_credential.cppm", "server_probe.cppm", "server_profile.cppm",
+]

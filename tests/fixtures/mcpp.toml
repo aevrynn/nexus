@@ -5,6 +5,7 @@ name = "nexus-fixtures"
 version = "0.1.0"
 
 [dependencies]
+reality-wire-fixture = { path = "reality" }
 nexus = { path = "../.." }
 policy = { path = "../../src/net/rules" }
 net-core = { path = "../../src/net/core", features = ["logging", "state"] }

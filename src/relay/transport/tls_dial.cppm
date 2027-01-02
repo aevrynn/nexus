@@ -10,7 +10,7 @@ import tls.profiles;
 import tls.connector;
 import quic.ech_config;
 import :types;
-import :reality_client;
+import :tls_auth_client;
 import :tunnel_facade;
 import :route_interface;
 import :session_interface;
@@ -86,11 +86,11 @@ namespace relay::tls_dial {
             if (!app) co_return Result::failed;
             auto const* negotiated = self.transport_.negotiated();
             auto until = std::min(deadline, Clock::now() + std::chrono::seconds(2));
-            if (!negotiated || !negotiated->alpn || !std::ranges::equal(*negotiated->alpn, std::string_view("h2"))) {
-                auto request = std::format("GET / HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
-                                           self.identity_.custom->profile().server_name);
-                (void)co_await app->send({reinterpret_cast<std::uint8_t const*>(request.data()), request.size()}, until);
-            }
+            std::array<std::uint8_t, 320> request;
+            auto alpn = negotiated && negotiated->alpn ? std::span<std::uint8_t const>(*negotiated->alpn)
+                                                        : std::span<std::uint8_t const>{};
+            if (auto size = self.identity_.custom->cover_request(alpn, request))
+                (void)co_await app->send(std::span(request).first(size), until);
             (void)co_await app->close_notify(until);
             co_return Result::failed;
         }

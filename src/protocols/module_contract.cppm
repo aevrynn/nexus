@@ -7,6 +7,7 @@ module;
 #include "../../include/nexus/protocol_endpoint.h"
 #include "../../include/nexus/protocol_datagram_transform.h"
 #include "../../include/nexus/protocol_stream_transform.h"
+#include "../../include/nexus/protocol_tls_auth.h"
 #include "../../include/nexus/protocol_http_channel.h"
 #include "../../include/nexus/protocol_http_record.h"
 #include "../../include/nexus/protocol_http_upgrade.h"
@@ -154,15 +155,18 @@ namespace relay::contract {
         auto* frames = nx_protocol_websocket(api);
         auto* ws_handshake = nx_protocol_websocket_upgrade(api);
         auto* datagram = nx_protocol_datagram_transform(api);
+        auto* tls_auth = nx_protocol_tls_auth(api);
         auto* stream_transform = nx_protocol_stream_transform(api);
         if (api->capabilities & NX_TRANSPORT) {
             auto* datagram = nx_protocol_datagram_transform(api);
+        auto* tls_auth = nx_protocol_tls_auth(api);
         auto* stream_transform = nx_protocol_stream_transform(api);
-        if (api->capabilities != NX_TRANSPORT || (!channel && !tunnel && !upgrade && !frames && !datagram && !stream_transform) ||
+        if (api->capabilities != NX_TRANSPORT || (!channel && !tunnel && !upgrade && !frames && !datagram && !stream_transform && !tls_auth) ||
                 (frames && (!nx_websocket_valid(frames) || !nx_websocket_upgrade_valid(ws_handshake))) ||
                 (ws_handshake && !frames) ||
                 (datagram && !nx_datagram_transform_valid(datagram)) ||
                 (stream_transform && !nx_stream_transform_valid(stream_transform)) ||
+                (tls_auth && !nx_tls_auth_valid(tls_auth)) ||
                 (upgrade && !nx_http_upgrade_valid(upgrade)) ||
                 (channel && !nx_http_channel_valid(channel)) || (record && !nx_http_record_valid(record)) || (tunnel && !nx_http_tunnel_valid(tunnel)) ||
                 api->open || api->handshake || api->encode || api->decode || api->close ||
@@ -170,7 +174,7 @@ namespace relay::contract {
                 api->release || api->resource || api->lifecycle || api->result || api->principal)
                 return "invalid transport plugin ABI";
             return {};
-        } else if (channel || record || tunnel || upgrade || frames || ws_handshake || datagram || stream_transform) {
+        } else if (channel || record || tunnel || upgrade || frames || ws_handshake || datagram || stream_transform || tls_auth) {
             return "transport capability requires a transport descriptor";
         }
         if (auto* factory = nx_protocol_configure(api); factory && !nx_configure_valid(factory))

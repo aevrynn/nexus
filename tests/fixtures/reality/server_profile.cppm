@@ -99,7 +99,7 @@ export namespace reality {
             }
             std::optional<tls::ServerCredential> credential;
             if (certificate_path.empty() && signing_key_path.empty()) {
-                auto generated=mldsa65_key ? tls::ServerCredential::generate_ed25519_mldsa65_template()
+                auto generated=mldsa65_key ? tls::ServerCredential::generate_ed25519_template("0.0", 3309)
                                            : tls::ServerCredential::generate_ed25519();
                 if (!generated) return std::unexpected("cannot generate Reality signing credential");
                 credential.emplace(std::move(*generated));

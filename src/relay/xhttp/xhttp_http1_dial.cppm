@@ -13,7 +13,7 @@ import quic.http3_client_profile;
 import xhttp.config;
 import xhttp.wire;
 import relay.plugin;
-import :reality_client;
+import :tls_auth_client;
 import :tls_dial;
 import net.unified_stream;
 import capy;
@@ -142,7 +142,7 @@ namespace relay::http_channel {
                         peer.endpoint.version == xhttp::HttpVersion::http2 ? "h2" : "http/1.1";
         if (!settings->alpn.empty() && (settings->alpn.size() != 1 || settings->alpn.front() != protocol))
             return std::unexpected("HTTP channel ALPN does not match its version");
-        if (settings->reality) {
+        if (settings->authentication) {
             if (peer.endpoint.version == xhttp::HttpVersion::http3)
                 return std::unexpected("HTTP/3 cannot use REALITY");
             auto authenticated = tls_dial::AuthenticatedProfile::load(*settings, protocol);

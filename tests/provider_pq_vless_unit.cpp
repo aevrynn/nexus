@@ -93,6 +93,13 @@ auto main() -> int {
         }
     }
 
+    auto preserves_proof = [&](config::TcpProxyTls const& tls) {
+        return tls.authentication && std::ranges::any_of(tls.authentication->options.nodes(), [&](auto const& node) {
+            auto value = config::kdl::scalar(node);
+            return node.name == "mldsa65-verify" && value && *value == pqv_b64;
+        });
+    };
+
     // 2. Clash YAML import with reality-opts.mldsa65-verify + zero-TLS encryption.
     auto clash = std::format(
         "proxies:\n"
@@ -122,7 +129,7 @@ auto main() -> int {
         check(bool(parsed) && parsed->tcp_proxy_outbounds.size() == 2,
               parsed ? "Clash KDL parse ok" : ("Clash KDL parse: " + parsed.error()));
         if (parsed && parsed->tcp_proxy_outbounds.size() == 2) {
-            check(parsed->tcp_proxy_outbounds[0].config.tls->reality && !parsed->tcp_proxy_outbounds[0].config.tls->reality->mldsa65_verify.empty(),
+            check(preserves_proof(*parsed->tcp_proxy_outbounds[0].config.tls),
                   "Clash REALITY mldsa65-verify preserved");
             check(endpoint_options::Profile(*parsed->tcp_proxy_outbounds[1].config.plugin).text("encryption") == vless_enc && !parsed->tcp_proxy_outbounds[1].config.tls,
                   "Clash zero-TLS encryption preserved");
@@ -143,7 +150,7 @@ auto main() -> int {
         auto parsed = config::parse_kdl(sb_kdl->first);
         check(bool(parsed) && parsed->tcp_proxy_outbounds.size() == 2, "sing-box KDL parse ok");
         if (parsed && parsed->tcp_proxy_outbounds.size() == 2) {
-            check(parsed->tcp_proxy_outbounds[0].config.tls->reality && !parsed->tcp_proxy_outbounds[0].config.tls->reality->mldsa65_verify.empty(),
+            check(preserves_proof(*parsed->tcp_proxy_outbounds[0].config.tls),
                   "sing-box REALITY mldsa65_verify preserved");
             check(endpoint_options::Profile(*parsed->tcp_proxy_outbounds[1].config.plugin).text("encryption") == vless_enc, "sing-box VLESS encryption preserved");
         }
@@ -172,8 +179,7 @@ auto main() -> int {
             auto parsed = config::parse_kdl(composed.kdl);
             check(bool(parsed) && parsed->tcp_proxy_outbounds.size() == 2, "workspace composed KDL parses");
             if (parsed && parsed->tcp_proxy_outbounds.size() == 2) {
-                check(parsed->tcp_proxy_outbounds[0].config.tls->reality &&
-                      std::ranges::equal(parsed->tcp_proxy_outbounds[0].config.tls->reality->mldsa65_verify, dsa->public_key),
+                check(preserves_proof(*parsed->tcp_proxy_outbounds[0].config.tls),
                       "workspace REALITY mldsa65-verify preserved");
                 check(endpoint_options::Profile(*parsed->tcp_proxy_outbounds[1].config.plugin).text("encryption") == vless_enc && !parsed->tcp_proxy_outbounds[1].config.tls,
                       "workspace zero-TLS encryption preserved");

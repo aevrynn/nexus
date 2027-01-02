@@ -207,22 +207,30 @@ namespace relay::plugin::key_detail {
         return -1;
     }
 
-    auto hmac(std::uint32_t algorithm, nx_key_view key, nx_key_view first, nx_key_view second,
-              Byte* output, Size size) noexcept -> int {
+    auto hmac_parts(std::uint32_t algorithm, nx_key_view key, nx_key_view const* parts, Size count,
+                    Byte* output, Size size) noexcept -> int {
         using namespace boringssl;
         auto* md = digest_type(algorithm);
         if (!md || size != EVP_MD_size(md) || !valid(output, size) || !valid(key) ||
-            !valid(first) || !valid(second)) return -1;
+            count > 16 || (!parts && count)) return -1;
+        auto input = std::span(parts, count);
+        if (!std::ranges::all_of(input, [](nx_key_view view) { return valid(view); })) return -1;
         ScopedHMAC_CTX ctx;
         constexpr Byte empty = 0;
         unsigned length = 0;
         if (HMAC_Init_ex(ctx.get(), key.size ? key.data : &empty, key.size, md, nullptr) &&
-            (!first.size || HMAC_Update(ctx.get(), first.data, first.size)) &&
-            (!second.size || HMAC_Update(ctx.get(), second.data, second.size)) &&
-            HMAC_Final(ctx.get(), output, &length) && length == size) return 0;
+            std::ranges::all_of(input, [&](nx_key_view part) {
+                return !part.size || HMAC_Update(ctx.get(), part.data, part.size);
+            }) && HMAC_Final(ctx.get(), output, &length) && length == size) return 0;
         ERR_clear_error();
         crypto::cleanse({output, size});
         return -1;
+    }
+
+    auto hmac(std::uint32_t algorithm, nx_key_view key, nx_key_view first, nx_key_view second,
+              Byte* output, Size size) noexcept -> int {
+        std::array parts{first, second};
+        return hmac_parts(algorithm, key, parts.data(), parts.size(), output, size);
     }
 
     // Keep a single backend allocation per stream and clone. Snapshots use
@@ -427,6 +435,8 @@ export namespace relay::plugin {
         host.runtime = runtime;
         return host;
     }
+
+    [[nodiscard]] constexpr auto hmac_segments() noexcept { return &key_detail::hmac_parts; }
 
     [[nodiscard]] constexpr auto key_services() noexcept -> nx_key_services_v1 const* {
         return &key_detail::tables.keys;

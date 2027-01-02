@@ -2,7 +2,7 @@
 module;
 #include "../../../include/nexus/protocol_packet_stream.h"
 module relay;
-import :reality_client;
+import :tls_auth_client;
 import :tcp_proxy_handshake;
 import :quic_ech;
 import :transport_helpers;
@@ -47,7 +47,7 @@ namespace relay::tcp_proxy_detail {
             if (!loaded) return std::unexpected(std::move(loaded.error()));
             transform = std::move(*loaded);
         }
-        if (source.reality) {
+        if (source.authentication) {
             auto authenticated = tls_dial::AuthenticatedProfile::load(source, alpn, std::move(transform));
             if (!authenticated) return std::unexpected(std::move(authenticated.error()));
             p->tls_profile.emplace(std::move(*authenticated), std::move(*ech), std::move(transport));

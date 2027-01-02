@@ -223,8 +223,8 @@ export namespace cli::run_detail {
         for (std::size_t i = 0; i < running.inbounds.size(); ++i) {
             auto const& a = running.inbounds[i].admission;
             auto const& b = requested.inbounds[i].admission;
-            if (bool(a && a->reality) != bool(b && b->reality)) return false;
-            if (a && a->reality && a->reality->fallback_resolver_index != b->reality->fallback_resolver_index)
+            if (bool(a && a->authentication) != bool(b && b->authentication)) return false;
+            if (a && a->authentication && a->authentication->fallback_resolver_index != b->authentication->fallback_resolver_index)
                 return false;
         }
         return true;

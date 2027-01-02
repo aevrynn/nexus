@@ -43,14 +43,14 @@ namespace relay {
         if (running || (listener && listener->is_open()) || !sessions.empty() || !workers.empty())
             return std::unexpected("stop the server before changing authentication");
 #ifdef MCPP_FEATURE_STREAM_ADMISSION
-        auto resolver = cfg.reality ? cfg.reality->fallback_resolver_index : std::nullopt;
+        auto resolver = cfg.authentication ? cfg.authentication->fallback_resolver_index : std::nullopt;
         if (resolver && (!dns_routing || *resolver >= dns_routing->resolver_count()))
             return std::unexpected("invalid Reality fallback resolver");
         auto policy = plugin::load_admission(spec, cfg, shared);
         if (!policy) return std::unexpected(std::move(policy.error()));
 #ifdef MCPP_FEATURE_HTTP_CHANNEL
         if (cfg.http_channel && cfg.http_channel->endpoint.version == xhttp::HttpVersion::http3) {
-            if (cfg.reality) return std::unexpected("HTTP/3 channels require ordinary TLS and a stream plugin");
+            if (cfg.authentication) return std::unexpected("HTTP/3 channels require ordinary TLS and a stream plugin");
             auto listener = make_http_channel_h3(*this, std::move(policy->filter), cfg, inbound_tls_runtime, tcp, udp);
             if (!listener) return std::unexpected(std::move(listener.error()));
             xhttp3_inbound = std::move(*listener);

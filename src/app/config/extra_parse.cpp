@@ -105,7 +105,7 @@ namespace config {
             if (!ok) return ok;
         }
         for (auto& e : config.tcp_proxy_outbounds)
-            if (e.config.tls && !e.config.tls->reality) {
+            if (e.config.tls && !e.config.tls->authentication) {
                 auto label = e.config.protocol == TcpProxyProtocol::plugin ? "plugin" : "HTTP CONNECT";
                 if (auto ok = fill(e.config.tls->ca_file, label); !ok) return ok;
             }

@@ -86,7 +86,7 @@ namespace config {
         carrier.children.push_back(std::move(options));
         if (auto ok = parse_tcp_proxy_outbound(carrier, TcpProxyProtocol::plugin, out); !ok) return ok;
         if (!out.tls || out.tls->fingerprint == TlsFingerprint::tls12 || out.tls->ech != QuicEchOptions{} ||
-            out.tls->tls_fragment != OutboundTlsFragment{} || out.tls->record_size_limit || out.tls->reality)
+            out.tls->tls_fragment != OutboundTlsFragment{} || out.tls->record_size_limit || out.tls->authentication)
             return error("invalid ShadowTLS TLS settings");
         if (out.detour && out.tcp_options.tcp_fast_open)
             return error("tcp-fast-open belongs to the physical outbound");

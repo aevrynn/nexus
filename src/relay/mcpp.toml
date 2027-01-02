@@ -77,7 +77,8 @@ masque-outbound = { implies = ["protocols/masque-client", "http3-datagram-port",
 quic-ech = { implies = ["net-core/tls"], sources = ["quic/quic_ech.cppm", "quic/quic_ech.cpp"] }
 transport-helpers = { implies = ["protocols/httpupgrade", "protocols/websocket", "net-core/websocket"], sources = ["transport/transport_helpers.cppm"] }
 stream-transform = { implies = ["protocols/finalmask", "net-core/stream-transform"], sources = ["transport/stream_transform.cppm"] }
-tls-dial = { implies = ["net-core/reality-client", "stream-transform"], sources = ["transport/tls_dial.cppm", "transport/reality_client.cppm"] }
+tls-auth = { implies = ["protocols/reality", "net-core/tls"], sources = ["transport/tls_auth_binding.cppm", "transport/tls_auth_services.cppm"] }
+tls-dial = { implies = ["tls-auth", "stream-transform"], sources = ["transport/tls_dial.cppm", "transport/tls_auth_client.cppm"] }
 transport-workers = { implies = ["net-core/unified-stream"], sources = ["transport/transport_workers.cppm"] }
 http-tunnel-pool = { implies = ["tls-dial", "quic-ech", "http-h2-connection", "http-record-io", "transport-workers"], sources = ["http/http_tunnel_profile.cppm", "http/http_tunnel_client.cppm", "http/http_tunnel_pool.cppm"] }
 l3-mux = { sources = ["l3/l3_mux.cppm", "l3/l3_mux.cpp"] }
@@ -140,9 +141,9 @@ keyed-listener = { implies = ["mux-inbound", "packet-routing"], sources = ["plug
 multiplex-session = { sources = ["mux/multiplex_session.cppm", "mux/multiplex_session.cpp"] }
 multiplex-client = { implies = ["multiplex-session", "transport-workers"], sources = ["mux/multiplex_client.cppm", "mux/multiplex_pool.cppm", "mux/multiplex_client.cpp"] }
 setup-http-tunnel = { implies = ["http-connect-tls", "http-tunnel-pool", "multiplex-client"], sources = ["transport/setup_http_tunnel.cppm", "mux/multiplex_tls.cppm"] }
-stream-admission = { implies = ["setup-http-tunnel", "http-h2-stream-io", "mux-inbound", "packet-routing", "net-core/reality"], sources = [
+stream-admission = { implies = ["setup-http-tunnel", "http-h2-stream-io", "mux-inbound", "packet-routing", "net-core/stream-fallback"], sources = [
     "listener/stream_admission.cppm", "listener/stream_admission.cpp", "listener/stream_admission_http_tunnel.cpp", "listener/stream_listener.cpp",
-    "mux/multiplex_inbound.cpp", "transport/reality_tcp_server.cppm"
+    "mux/multiplex_inbound.cpp", "transport/tls_auth_server.cppm"
 ] }
 trojan-outbound = ["protocols/trojan", "setup-http-tunnel"]
 trojan = ["trojan-outbound", "stream-admission"]

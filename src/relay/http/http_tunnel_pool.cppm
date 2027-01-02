@@ -15,7 +15,7 @@ import :session_interface;
 import :internal_decls;
 import :quic_ech;
 import :tls_dial;
-import :reality_client;
+import :tls_auth_client;
 import :http_tunnel_client;
 import :http_record_io;
 import :http_h2_connection;

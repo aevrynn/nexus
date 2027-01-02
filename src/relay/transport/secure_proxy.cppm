@@ -4,7 +4,7 @@ import config;
 import httpupgrade;
 import tls.profiles;
 import :quic_ech;
-import :reality_client;
+import :tls_auth_client;
 import :tunnel_facade;
 import :tcp_proxy_handshake;
 

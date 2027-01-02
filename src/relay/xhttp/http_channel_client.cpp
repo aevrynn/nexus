@@ -212,7 +212,7 @@ namespace relay {
         if (transport.endpoint.version == xhttp::HttpVersion::http3 &&
             (!cfg.tls || options.tcp_configured() || cfg.tls->record_size_limit))
             return std::unexpected("HTTP/3 requires TLS and UDP socket options");
-        auto channel = http_channel::prepare(*api, transport, false, cfg.tls && cfg.tls->reality);
+        auto channel = http_channel::prepare(*api, transport, false, cfg.tls && cfg.tls->authentication);
         if (!channel) return std::unexpected(std::move(channel.error()));
         auto up = make_peer(cfg.host, cfg.port, transport.endpoint, cfg.tls ? &*cfg.tls : nullptr, dns_available);
         if (!up) return std::unexpected(std::move(up.error()));

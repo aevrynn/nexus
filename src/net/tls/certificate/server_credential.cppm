@@ -13,6 +13,7 @@ export namespace tls {
         std::uint16_t scheme_;
         struct Certificates { crypto::Bytes leaf; std::vector<crypto::Bytes> chain; };
         Certificates certificates_;
+        [[nodiscard]] auto leaf_key_matches(std::span<std::uint8_t const>) const -> bool;
         explicit ServerCredential(evp_pkey_st* key, std::uint16_t scheme, Certificates&& certificates) noexcept;
     public:
         static constexpr std::size_t max_certificate_list_size=1048576;
@@ -30,9 +31,15 @@ export namespace tls {
         // Create an in-memory, self-signed Ed25519 template. It is
         // not a public PKI credential and the private key is never serialized.
         [[nodiscard]] static auto generate_ed25519() -> std::expected<ServerCredential,ServerCredentialError>;
-        // Create an in-memory, self-signed Ed25519 template with an OID 0.0
-        // extension carrying a 3309-byte ML-DSA-65 placeholder for REALITY.
-        [[nodiscard]] static auto generate_ed25519_mldsa65_template() -> std::expected<ServerCredential,ServerCredentialError>;
+        // Create an Ed25519 template with a bounded, noncritical extension.
+        [[nodiscard]] static auto generate_ed25519_template(char const* oid, std::size_t extension_size)
+            -> std::expected<ServerCredential,ServerCredentialError>;
+        // The handshake owns this credential. Recheck the encoded key after
+        // applying an authenticated extension's same-size leaf update.
+        [[nodiscard]] auto update_leaf(auto&& update) -> bool {
+            if (!key_ || !update(std::span(certificates_.leaf))) return false;
+            return leaf_key_matches(certificates_.leaf);
+        }
         // Create an in-memory, self-signed ML-DSA-44/65/87 (0x0904/0x0905/0x0906) template.
         [[nodiscard]] static auto generate_mldsa(std::uint16_t scheme) -> std::expected<ServerCredential,ServerCredentialError>;
         // Replace the leaf while retaining the same key; validates key match.

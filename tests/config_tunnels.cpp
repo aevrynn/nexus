@@ -268,27 +268,21 @@ services { acme directory-url="https://acme.example/dir" email="a@b.c" state-dir
         max-time-difference 120; fallback host="cover.test" port=443;
     })");
     auto reality_in = config::parse_kdl(reality_in_config);
-    if (!reality_in || !reality_in->inbounds[0].admission || !reality_in->inbounds[0].admission->reality) return failed();
+    if (!reality_in || !reality_in->inbounds[0].admission || !reality_in->inbounds[0].admission->authentication) return failed();
     auto generated_in = replace(replace(reality_in_config, "certificate-file \"/cert.der\";", ""), "signing-key-file \"/sign.der\";", "");
     auto generated_parsed = config::parse_kdl(generated_in);
-    if (!generated_parsed || !generated_parsed->inbounds[0].admission->reality || !generated_parsed->inbounds[0].admission->reality->certificate_file.empty()) return failed();
+    if (!generated_parsed || !generated_parsed->inbounds[0].admission->authentication || !generated_parsed->inbounds[0].admission->authentication->certificate_file.empty()) return failed();
     if (config::parse_kdl(replace(reality_in_config, "signing-key-file \"/sign.der\";", ""))) return failed();
     auto named_fallback = replace(generated_in, "fallback host=\"cover.test\" port=443;", "fallback host=\"cover.test\" port=443; fallback-resolver \"bootstrap\";");
     auto dns_reality = std::string("dns { servers { server \"bootstrap\" type=\"udp\" host=\"127.0.0.1\" port=5353; }; }\n") + named_fallback;
     auto resolved_reality = config::parse_kdl(dns_reality);
-    if (!resolved_reality || resolved_reality->inbounds[0].admission->reality->fallback_resolver_index != 0) return failed();
+    if (!resolved_reality || resolved_reality->inbounds[0].admission->authentication->fallback_resolver_index != 0) return failed();
     if (config::parse_kdl(named_fallback) ||
         config::parse_kdl(replace(dns_reality, "fallback-resolver \"bootstrap\"", "fallback-resolver \"missing\"")) ||
         config::parse_kdl(replace(dns_reality, "fallback host=\"cover.test\"", "fallback host=\"127.0.0.1\""))) return failed();
-    auto const& inbound_reality = *reality_in->inbounds[0].admission->reality;
-    if (inbound_reality.private_key_file != "/reality.key" || inbound_reality.fallback_host != "cover.test" ||
-        inbound_reality.fallback_port != 443 || inbound_reality.max_time_difference_seconds != 120 ||
-        inbound_reality.server_names.size() != 2 || inbound_reality.short_ids.size() != 2 ||
-        inbound_reality.short_ids[0][0] != 1 || inbound_reality.short_ids[0][1] != 2 || inbound_reality.short_ids[0][2] != 0) return failed();
-    // Sing-box parity: omitted max-time-difference defaults to 0 (disabled) and >64 server-names/short-ids are allowed.
-    auto reality_default_td = config::parse_kdl(replace(reality_in_config, "max-time-difference 120;", ""));
-    if (!reality_default_td || !reality_default_td->inbounds[0].admission->reality ||
-        reality_default_td->inbounds[0].admission->reality->max_time_difference_seconds != 0) return failed();
+    auto const& inbound_reality = *reality_in->inbounds[0].admission->authentication;
+    if (inbound_reality.library != "module:reality" || inbound_reality.fallback_host != "cover.test" ||
+        inbound_reality.fallback_port != 443 || inbound_reality.options.nodes().size() != 6) return failed();
     std::string many_reality_entries;
     for (int i = 0; i < 70; ++i) {
         many_reality_entries += std::format("server-name \"s{}.cover.test\"; short-id \"{:04x}\"; ", i, i + 1);
@@ -296,14 +290,9 @@ services { acme directory-url="https://acme.example/dir" email="a@b.c" state-dir
     auto reality_many = config::parse_kdl(replace(reality_in_config,
         "server-name \"cover.test\"; server-name \"other.test\"; short-id \"0102\"; short-id \"\";",
         many_reality_entries));
-    if (!reality_many || !reality_many->inbounds[0].admission->reality ||
-        reality_many->inbounds[0].admission->reality->server_names.size() != 70 ||
-        reality_many->inbounds[0].admission->reality->short_ids.size() != 70) return failed();
-    for (auto bad : {replace(reality_in_config, "max-time-difference 120", "max-time-difference -1"),
-                     replace(reality_in_config, "fallback host=\"cover.test\" port=443;", ""),
-                     replace(reality_in_config, "short-id \"0102\"", "short-id \"xyz\""),
-                     replace(reality_in_config, "short-id \"0102\"", "short-id \"0000\""),
-                     replace(reality_in_config, "private-key-file \"/reality.key\"", "private-key-file \"relative\""),
+    if (!reality_many || !reality_many->inbounds[0].admission->authentication ||
+        reality_many->inbounds[0].admission->authentication->options.nodes().size() != 142) return failed();
+    for (auto bad : {replace(reality_in_config, "fallback host=\"cover.test\" port=443;", ""),
                      replace(reality_in_config, "reality {", "certificate-file \"/extra\"; reality {")})
         if (config::parse_kdl(bad)) return failed();
 
@@ -377,16 +366,16 @@ services { acme directory-url="https://acme.example/dir" email="a@b.c" state-dir
     if (!classical || classical->tcp_proxy_outbounds.empty() || classical->tcp_proxy_outbounds[0].config.tls->key_exchange != config::TlsKeyExchange::x25519) return failed();
     auto reality_config = replace(vless_config, "ca-file \"/tmp/ca.pem\"; verify #true", "reality { public-key \"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f\"; short-id \"0123\"; }");
     auto reality = config::parse_kdl(reality_config);
-    if (!reality || reality->tcp_proxy_outbounds.empty() || !reality->tcp_proxy_outbounds[0].config.tls->reality || reality->tcp_proxy_outbounds[0].config.tls->reality->public_key[31] != 31 ||
-        reality->tcp_proxy_outbounds[0].config.tls->reality->short_id[0] != 1 || reality->tcp_proxy_outbounds[0].config.tls->reality->short_id[1] != 0x23 || reality->tcp_proxy_outbounds[0].config.tls->reality->short_id[2] != 0) return failed();
-    if (config::parse_kdl(replace(reality_config, "short-id \"0123\"", "short-id \"123\"")) ||
-        config::parse_kdl(replace(reality_config, "short-id \"0123\"", "short-id \"zz\"")) ||
-        config::parse_kdl(replace(reality_config, "reality {", "ca-file \"/tmp/ca.pem\"; reality {"))) return failed();
+    if (!reality || reality->tcp_proxy_outbounds.empty()) return failed();
+    auto const& client_auth = reality->tcp_proxy_outbounds[0].config.tls->authentication;
+    if (!client_auth || client_auth->library != "module:reality" || client_auth->options.nodes().size() != 2)
+        return failed();
+    if (config::parse_kdl(replace(reality_config, "reality {", "ca-file \"/tmp/ca.pem\"; reality {"))) return failed();
     auto shaped_reality = config::parse_kdl(replace(reality_config, "reality {", "fingerprint \"tls13-randomized\"; reality {"));
     if (!shaped_reality || shaped_reality->tcp_proxy_outbounds.empty() || shaped_reality->tcp_proxy_outbounds[0].config.tls->fingerprint != config::TlsFingerprint::tls13_randomized) return failed();
     for (auto group : {"x25519-mlkem768", "x25519-mlkem768-only"}) {
         auto configured = config::parse_kdl(replace(reality_config, "reality {", std::string("key-exchange \"") + group + "\"; reality {"));
-        if (!configured || configured->tcp_proxy_outbounds.empty() || !configured->tcp_proxy_outbounds[0].config.tls->reality) return failed();
+        if (!configured || configured->tcp_proxy_outbounds.empty() || !configured->tcp_proxy_outbounds[0].config.tls->authentication) return failed();
     }
     auto bootstrap_config = replace(vless_config, "server host=\"127.0.0.1\"", "domain-resolver \"boot\"; server host=\"edge.example\"");
     bootstrap_config = "dns { servers { server \"boot\" type=\"udp\" host=\"127.0.0.1\"; }; }\n" + bootstrap_config;

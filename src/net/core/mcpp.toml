@@ -99,13 +99,7 @@ tls = { implies = ["memory-budget", "unified-stream", "stream-transform"], sourc
     "../tls/resumption/psk.cpp", "../tls/resumption/psk.cppm", "../tls/resumption/client_policy.cppm",
     "../quic/ech_config.cppm", "../quic/ech_config.cpp", "../quic/ech_client.cppm", "../quic/ech_client.cpp",
 ] }
-reality-client = { implies = ["tls"], sources = [
-    "../transport/reality/auth.cpp", "../transport/reality/auth.cppm", "../transport/reality/client.cpp", "../transport/reality/client.cppm",
-] }
-reality = { implies = ["reality-client"], sources = [
-    "../transport/reality/fallback.cppm", "../transport/reality/server_auth.cppm", "../transport/reality/server_credential.cppm",
-    "../transport/reality/server_probe.cppm", "../transport/reality/server_profile.cppm",
-] }
+stream-fallback = { sources = ["../socket/stream_fallback.cppm"] }
 http1-tls-client = { implies = ["tls"], sources = ["../http/corosio_https.cppm"] }
 tls-resumption-client = ["tls"]
 tls-resumption = { implies = ["tls-resumption-client"], sources = ["../tls/resumption/server_policy.cppm"] }

@@ -20,7 +20,7 @@ import :http_tunnel_pool;
 import :transport_workers;
 import :quic_ech;
 import :tcp_proxy_handshake;
-import :reality_client;
+import :tls_auth_client;
 
 namespace relay::setup_http_tunnel {
     using Mode = http_tunnel_pool::Mode;

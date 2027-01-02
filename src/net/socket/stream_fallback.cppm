@@ -1,9 +1,9 @@
-export module reality.fallback;
+export module net.stream_fallback;
 import std;
 import capy;
 import corosio;
 
-export namespace reality {
+export namespace net {
     namespace detail {
         // Each direction owns its buffer until its outstanding write completes.
         template<class Socket,class Touch,class Reset>

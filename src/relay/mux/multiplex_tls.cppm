@@ -19,7 +19,7 @@ import :route_interface;
 import :session_interface;
 import :internal_decls;
 import :tls_dial;
-import :reality_client;
+import :tls_auth_client;
 import :transport_helpers;
 import :secure_proxy;
 import :http_tunnel_pool;

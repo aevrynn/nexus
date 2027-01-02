@@ -4,7 +4,7 @@ import config.kdl_common;
 import glaze;
 
 namespace config {
-    auto parse_reality_client(kdl::Node const&) -> std::expected<RealityClient, std::string>;
+    auto parse_tls_auth_client(kdl::Node const&) -> std::expected<TlsAuthOptions, std::string>;
     auto parse_finalmask(kdl::Node const&) -> std::expected<config::CarrierTransforms, std::string>;
     auto parse_stream_transport(glaze::KdlNode const&, bool)
         -> std::expected<std::variant<HttpUpgradeTransport, HttpTunnelTransport, HttpChannelProfile>, std::string>;
@@ -36,10 +36,10 @@ namespace config {
                 } else if (field.name == "certificate-sha256") {
                     if (auto parsed = parse_certificate_sha256(field, result.certificate_sha256); !parsed)
                         return std::unexpected(std::move(parsed.error()));
-                } else if (stream && field.name == "reality" && !result.reality) {
-                    auto parsed = parse_reality_client(field);
+                } else if (stream && (field.name == "reality" || field.name == "authentication") && !result.authentication) {
+                    auto parsed = parse_tls_auth_client(field);
                     if (!parsed) return std::unexpected(std::move(parsed.error()));
-                    result.reality = std::make_shared<RealityClient>(std::move(*parsed));
+                    result.authentication = std::make_shared<TlsAuthOptions>(std::move(*parsed));
                 } else if (stream && field.name == "record-size-limit" && !result.record_size_limit) {
                     auto limit = integer(field);
                     if (!limit || *limit < 64 || *limit > 16385)
@@ -68,12 +68,12 @@ namespace config {
                     return error("unsupported, invalid or duplicate TLS field: ", field.name);
                 }
             }
-            if (!exchange && (result.reality || fingerprint_defaults_pq(result.fingerprint)))
+            if (!exchange && (result.authentication || fingerprint_defaults_pq(result.fingerprint)))
                 result.key_exchange = TlsKeyExchange::x25519_mlkem768;
-            if (result.reality && (verified || !result.ca_file.empty() || !result.certificate_sha256.empty() ||
+            if (result.authentication && (verified || !result.ca_file.empty() || !result.certificate_sha256.empty() ||
                 result.fingerprint == TlsFingerprint::tls12 || result.ech.dns || !result.ech.config_file.empty()))
-                return error("Reality cannot be combined with certificate verification, TLS 1.2 or ECH");
-            if ((!verified && !result.reality) || result.server_name.empty())
+                return error("A TLS authentication role cannot be combined with certificate verification, TLS 1.2 or ECH");
+            if ((!verified && !result.authentication) || result.server_name.empty())
                 return error("TCP proxy requires authenticated TLS and a server-name");
             if (result.fingerprint == TlsFingerprint::tls12 &&
                 (result.key_exchange != TlsKeyExchange::x25519 || result.record_size_limit))
@@ -330,7 +330,7 @@ namespace config {
                 (result.tls && result.tls->fingerprint == TlsFingerprint::tls12))
                 return error("invalid HTTP channel transport layering");
             if (result.http_channel->endpoint.version == xhttp::HttpVersion::http3 &&
-                (!result.tls || result.tls->reality || result.tls->tls_fragment.enabled ||
+                (!result.tls || result.tls->authentication || result.tls->tls_fragment.enabled ||
                  result.tls->tls_fragment.record_fragment)) return error("HTTP/3 channel requires ordinary TLS");
         }
         if (!result.tls && (result.http_tunnel || (result.transport && result.transport->websocket)))

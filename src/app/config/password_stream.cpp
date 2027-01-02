@@ -157,7 +157,7 @@ namespace config {
         result.udp = true;
         auto parsed = parse_tcp_proxy_outbound(carrier, TcpProxyProtocol::plugin, result);
         if (!parsed) return error(kind, " outbound: ", parsed.error());
-        if (!result.tls || result.tls->reality) return error(kind, " requires authenticated TLS");
+        if (!result.tls || result.tls->authentication) return error(kind, " requires authenticated TLS");
         if (result.http_channel) return error(kind, " transport needs an HTTP upgrade or an HTTP tunnel");
         if (result.detour && result.tcp_options.tcp_fast_open)
             return error("tcp-fast-open belongs to the physical outbound");

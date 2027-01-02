@@ -4,7 +4,7 @@
 module;
 #include "../../../include/nexus/protocol_packet_stream.h"
 module relay;
-import :reality_client;
+import :tls_auth_client;
 import std;
 import capy;
 import corosio;
