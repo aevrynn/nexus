@@ -445,3 +445,17 @@ XHTTP 和 HTTP CONNECT 共用 H2 入站流票据、提交响应、写入等待�
 gRPC 隧道使用独立的 C++ 传输模块。记录前缀、载荷定位、初始元数据、请求超时和结束状态由插件处理。首部视图由宿主在同步提交时使用，解析后的记录通过偏移引用接收缓冲。语义表在配置绑定时获取。缺少模块的配置在校验时失败，转发过程中无需重新查找描述符。[gRPC 模块](../../plugins/transport/grpc/plugin.cppm) · [HTTP 记录与隧道契约](../../include/nexus/protocol_http_record.h)
 
 同档位的 Linux 和 Android `nxd` 分别为 18,074,216 B 和 15,609,200 B，独立 gRPC 模块分别为 201,552 B 和 59,912 B。Linux 检查了模块缺失、按需装载、代理转发和两个事件后端的池回归。Android QEMU 通过 gRPC 和 XHTTP 池回归。下一阶段把 gRPC 的 H2 会话与流信用迁到共用载体，并复用池的装配路径。[独立模块回归](../../tests/protocol_plugin_e2e.py) · [池回归](../../tests/relay_http_pool_e2e.py)
+
+gRPC 入出站改用共用 H2 驱动，出站和 CONNECT 共用连接池获取路径。HTTP/2 状态表按流记录写入完成，单个流等待自身最后一帧提交。宿主借用两个发送片段，并允许插件直接解析接收环形缓冲的两段。流票据归还由驱动回收，XHTTP 和 CONNECT 移除了各自的待回收列表。gRPC 配置作为 `nx_options_v1` 交给插件，`relay/` 按通用 HTTP 隧道角色消费计划。旧 gRPC 会话只用于现有帧级回归。固定提交的 Xray 和 sing-box 双向通过绝对库路径装载的 gRPC 隧道。Linux 的两个事件后端均通过池复用回归，Android QEMU 通过 gRPC 与 XHTTP 池回环。[隧道计划](../../include/nexus/protocol_http_record.h) · [宿主绑定](../../src/relay/http/http_tunnel_profile.cppm)
+
+#### HTTP Upgrade 独立装载
+
+HTTP Upgrade 插件生成和检查完整 H1 首部。宿主扫描首部边界并将预读内容移交给后续流。Linux 对 22 个模块逐个检查运行时映射，HTTP Upgrade 覆盖缺模块、入站、出站、TCP 半关闭及 UDP。Android 调试 APK 验证了随包内核和 22 个模块。[模块](../../plugins/transport/httpupgrade/plugin.cppm) · [升级契约](../../include/nexus/protocol_http_upgrade.h)
+
+| 发行文件 | Linux x86_64 | Android ARM64 |
+| --- | ---: | ---: |
+| `nxd` | 18,082,024 B | 15,615,728 B |
+| HTTP Upgrade 模块 | 201,752 B | 61,624 B |
+| 22 个模块合计 | 6,793,080 B | 3,460,960 B |
+
+相对 gRPC 元数据阶段，Linux 增加 7,808 B，Android 增加 6,528 B。Linux 链接输入已无旧 gRPC 会话和 `app-provider`。还需要在后续批次继续核对可选传输的宿主开销。
