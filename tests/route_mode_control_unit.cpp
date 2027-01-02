@@ -326,7 +326,7 @@ routing {{ final "up"; }})kdl", pw_file.string());
 
         auto endpoint = relay::Server::create_routing_only();
         expect(endpoint && (*endpoint)->enable_traffic_stats(0), "endpoint accounting");
-        auto flow = (*endpoint)->track_traffic(relay::TrafficProtocol::masque_ip, relay::ConnectPath::direct, std::nullopt, 53, true);
+        auto flow = (*endpoint)->track_traffic(relay::TrafficProtocol::http3_ip, relay::ConnectPath::direct, std::nullopt, 53, true);
         flow.count(true, 42, false);
         auto endpoint_snap = (*endpoint)->traffic_snapshot();
         expect(endpoint_snap.active.size() == 1, "endpoint tracks exactly one flow");

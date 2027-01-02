@@ -343,7 +343,7 @@ namespace tailscale_r2_b2_detail {
 
             // M-14: Snapshot with empty search_domains and is_default=false MUST still be blocked when accept_default=false!
             cli::register_vpn_dns_lookup([](config::DnsServerKind k, std::string_view t) -> std::optional<cli::VpnDnsSnapshotData> {
-                if (k != config::DnsServerKind::openvpn || t != "ovpn-m14") return std::nullopt;
+                if (k != config::DnsServerKind::plugin || t != "ovpn-m14") return std::nullopt;
                 cli::VpnDnsSnapshotData d{};
                 d.servers.push_back({platform::IpAddress{.bytes = {10, 55, 0, 53}, .size = 4}, 53});
                 d.is_default = false; // Explicitly false, empty search_domains!
@@ -351,11 +351,11 @@ namespace tailscale_r2_b2_detail {
             });
             config::DnsServer ds{};
             ds.name = "ovpn-m14-dns";
-            ds.kind = config::DnsServerKind::openvpn;
+            ds.kind = config::DnsServerKind::plugin;
             ds.endpoint_tag = "ovpn-m14";
             ds.accept_default_resolvers = false;
             ds.accept_search_domain = true;
-            cli::EndpointDnsBinding bind{.kind = config::DnsServerKind::openvpn, .endpoint_tag = "ovpn-m14"};
+            cli::EndpointDnsBinding bind{.kind = config::DnsServerKind::plugin, .endpoint_tag = "ovpn-m14"};
             auto prot = cli::prepare_endpoint_dns_transport(ds, bind);
             require(prot.has_value(), "M-14 prepare transport");
             auto shared_prot = std::make_shared<dns::detail::ProtectedQuery>(std::move(*prot));

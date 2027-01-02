@@ -20,7 +20,6 @@ namespace relay {
         std::uint32_t timeout_ms = 10000;
         bool detour = false;
         std::string dns_tag;
-        endpoints::VpnDnsKind dns_kind = endpoints::VpnDnsKind::plugin;
 #ifdef MCPP_FEATURE_TLS_DIAL
         std::shared_ptr<tls::ShapedClientProfile const> tls_profile;
 #endif

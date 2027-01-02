@@ -359,7 +359,7 @@ export namespace cli::run_detail {
                         {listener.port, listener.inbound, workers, listener.ipv6, listener.address});
                 }();
                 if (!bound) {
-                    std::string_view name = listener.quic_app ? listener.plugin_label : "proxy";
+                    std::string_view name = listener.quic_app ? std::string_view(listener.plugin_label) : "proxy";
                     return std::unexpected(std::format("cannot listen {}: {}", name, bound.error()));
                 }
                 listener.port = *bound;

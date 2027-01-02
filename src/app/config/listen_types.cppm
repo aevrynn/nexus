@@ -113,15 +113,7 @@ export namespace config {
         PluginSpec application;
     };
     struct QuicAppInbound {
-        enum class Label { plugin, tuic, hysteria2 } label{};
-        [[nodiscard]] auto display_name(this QuicAppInbound const& self) noexcept -> std::string_view {
-            switch (self.label) {
-            case Label::tuic: return "TUIC";
-            case Label::hysteria2: return "Hysteria2";
-            case Label::plugin: return "QUIC";
-            }
-            std::unreachable();
-        }
+        bool explicit_library = false;
         std::string listen_host, certificate_file, private_key_file;
         std::array<std::uint8_t, 16> listen_address{};
         std::string certificate_provider, ech_key_file;

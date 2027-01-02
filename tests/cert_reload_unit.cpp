@@ -96,7 +96,7 @@ namespace {
         require(options.has_value(), options ? "" : options.error());
         config::PluginSpec plugin{.library="module:vless", .structured_options=std::move(*options)};
         config::StreamInbound settings{.certificate_provider="mesh-cert", .alpn={"h2", "http/1.1"}};
-        auto prep = (*srv)->prepare_admission(plugin, settings, relay::TrafficProtocol::vless, relay::TrafficProtocol::xudp, nullptr);
+        auto prep = (*srv)->prepare_admission(plugin, settings, relay::TrafficProtocol::plugin, relay::TrafficProtocol::plugin_udp, nullptr);
         require(prep.has_value(), prep ? "" : prep.error());
         auto port = (*srv)->start(0, relay::Inbound::admission, 1, false);
         require(port.has_value(), "start vless server");
@@ -137,7 +137,7 @@ namespace {
         (*srv)->set_inbound_tls_runtime({(*reloader)->credential_erased(), {"http/1.1"}, ""});
         config::StreamInbound settings{.users={{"alice", pass_file.string()}}, .alpn={"http/1.1"}, .cert_hot_reload=true};
         auto prep = (*srv)->prepare_admission({.library="module:anytls"}, settings,
-            relay::TrafficProtocol::anytls, relay::TrafficProtocol::anytls_uot, nullptr);
+            relay::TrafficProtocol::plugin, relay::TrafficProtocol::plugin_udp, nullptr);
         require(prep.has_value(), prep ? "" : prep.error());
         auto port = (*srv)->start(0, relay::Inbound::admission, 1, false);
         require(port.has_value(), "start anytls server");

@@ -445,9 +445,7 @@ namespace cli {
         binding.endpoint_tag = server.endpoint_tag;
         switch (server.kind) {
         case config::DnsServerKind::mesh: return prepare_mesh_dns(server, std::move(binding));
-        case config::DnsServerKind::plugin:
-        case config::DnsServerKind::openvpn:
-        case config::DnsServerKind::openconnect: return prepare_vpn_dns(server, std::move(binding));
+        case config::DnsServerKind::plugin: return prepare_vpn_dns(server, std::move(binding));
         default: return std::unexpected("unsupported endpoint DNS server kind");
         }
     }

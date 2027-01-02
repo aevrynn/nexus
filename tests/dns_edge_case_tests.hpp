@@ -274,7 +274,7 @@ namespace dns_r2_b2_detail {
             require(rt.configure_endpoint("ovpn-dns-r2", ep, &logs, hooks).has_value() && rt.start().has_value(),
                     "R2 start OpenVPN server for H-2/M-1/M-2");
 
-            relay::endpoints::clear_vpn_dns(relay::endpoints::VpnDnsKind::openvpn, "ovpn-r2");
+            relay::endpoints::clear_vpn_dns("ovpn-r2");
 
             auto cfg = config::parse_kdl(std::format(
                 "dns {{ servers {{ openvpn \"ovpn-dns\" endpoint=\"ovpn-r2\" accept-search-domain=#true; }}\nfinal \"ovpn-dns\"; }}\n"
@@ -300,7 +300,7 @@ namespace dns_r2_b2_detail {
             require(bound.has_value(), "R2 start server");
 
             // Confirm VPN DNS snapshot is completely empty BEFORE first DNS query (M-2)!
-            require(!cli::lookup_vpn_dns(config::DnsServerKind::openvpn, "ovpn-r2").has_value(),
+            require(!cli::lookup_vpn_dns(config::DnsServerKind::plugin, "ovpn-r2").has_value(),
                     "M-2 snapshot must be empty before cold first query");
 
             auto query_on = [&](std::string_view qname, std::array<std::uint8_t, 4>& ip_out) -> bool {
@@ -342,21 +342,21 @@ namespace dns_r2_b2_detail {
             (*srv)->stop();
             rt.begin_drain();
             rt.stop();
-            relay::endpoints::clear_vpn_dns(relay::endpoints::VpnDnsKind::openvpn, "ovpn-r2");
+            relay::endpoints::clear_vpn_dns("ovpn-r2");
             auto const ep0 = cli::endpoint_dns_metadata_epoch();
             require(ep0 != 0 && cli::endpoint_dns_metadata_epoch() == ep0, "L-2 bridge epoch stable");
             require(relay::endpoints::publish_vpn_dns(
-                relay::endpoints::VpnDnsKind::openvpn, "ovpn-l2", {"10.55.0.53:53"}, {"l2.corp"}, false, 88) != 0, "L-2 publish");
+                "ovpn-l2", {"10.55.0.53:53"}, {"l2.corp"}, false, 88) != 0, "L-2 publish");
             auto const ep1 = cli::endpoint_dns_metadata_epoch();
             require(ep1 != ep0, "L-2 bridge epoch advances on VpnDnsRegistry publish");
             relay::endpoints::clear_vpn_dns_config_generation(88);
             require(cli::endpoint_dns_metadata_epoch() != ep1, "L-2 bridge epoch advances on VpnDnsRegistry clear");
             // R3 M-8: Distinct non-null executor_id snapshots stay isolated on same (kind, tag, config_generation).
             int ex_a = 1, ex_b = 2;
-            auto ex1 = relay::endpoints::publish_vpn_dns(relay::endpoints::VpnDnsKind::openvpn, "ovpn-m8", {"10.61.0.53:53"}, {"ex1.corp"}, false, 99, &ex_a);
-            auto ex2 = relay::endpoints::publish_vpn_dns(relay::endpoints::VpnDnsKind::openvpn, "ovpn-m8", {"10.62.0.53:53"}, {"ex2.corp"}, false, 99, &ex_b);
-            auto snap1 = cli::lookup_vpn_dns(config::DnsServerKind::openvpn, "ovpn-m8", 99, &ex_a);
-            auto snap2 = cli::lookup_vpn_dns(config::DnsServerKind::openvpn, "ovpn-m8", 99, &ex_b);
+            auto ex1 = relay::endpoints::publish_vpn_dns("ovpn-m8", {"10.61.0.53:53"}, {"ex1.corp"}, false, 99, &ex_a);
+            auto ex2 = relay::endpoints::publish_vpn_dns("ovpn-m8", {"10.62.0.53:53"}, {"ex2.corp"}, false, 99, &ex_b);
+            auto snap1 = cli::lookup_vpn_dns(config::DnsServerKind::plugin, "ovpn-m8", 99, &ex_a);
+            auto snap2 = cli::lookup_vpn_dns(config::DnsServerKind::plugin, "ovpn-m8", 99, &ex_b);
             require(ex1 != 0 && ex2 != 0 && snap1 && snap2 &&
                     snap1->servers[0].address.bytes[1] == 61 && snap2->servers[0].address.bytes[1] == 62,
                     "R3 M-8 per-executor_id VPN DNS snapshots stay isolated within same config_generation");

@@ -289,7 +289,7 @@ routing { final "direct"; }
         require(ports && ports->size() == 1 && (*ports)[0] > 0 && ovpn_rt.healthy() && ovpn_rt.bound_port(0) == (*ports)[0],
                 ports ? "ovpn srv bound" : "start ovpn srv: " + ports.error());
 
-        relay::endpoints::clear_vpn_dns(relay::endpoints::VpnDnsKind::openvpn, "ovpn-cli");
+        relay::endpoints::clear_vpn_dns("ovpn-cli");
         auto cli_cfg = config::parse_kdl(std::format(
             "dns {{ servers {{ openvpn \"ovpn-dns\" endpoint=\"ovpn-cli\" accept-search-domain=#true; openconnect \"oc-dns\" endpoint=\"oc-cli\" accept-search-domain=#true; }}\nfinal \"ovpn-dns\"; }}\n"
             "inbounds {{ inbound \"socks-in\" type=\"socks5\" {{ listen host=\"127.0.0.1\" port=1080; authentication \"none\"; }} }}\n"
@@ -338,7 +338,7 @@ routing { final "direct"; }
         auto st = ovpn_rt.stats(0);
         require(st.handshakes_completed >= 1 && st.mtls_verified_clients >= 1, "IpListenerRuntime mTLS stats");
 
-        auto bridged = cli::lookup_vpn_dns(config::DnsServerKind::openvpn, "ovpn-cli");
+        auto bridged = cli::lookup_vpn_dns(config::DnsServerKind::plugin, "ovpn-cli");
         require(bridged && bridged->servers.size() == 1 && bridged->servers[0].address.bytes[0] == 10 &&
                 bridged->servers[0].address.bytes[1] == 44 && bridged->servers[0].address.bytes[3] == 53 &&
                 bridged->search_domains == std::vector<std::string>{"ovpn.internal"},
@@ -380,32 +380,32 @@ routing { final "direct"; }
 
         // (c) B-H4 (fail-closed + live tunneled DNS) + M-8/#417#1/#419#1 (canonical gen-scoped multi-publisher) + M-14!
         {
-            auto ga = relay::endpoints::publish_vpn_dns(relay::endpoints::VpnDnsKind::openvpn, "ovpn-a", {"10.1.0.53:53"}, {"a.corp"}, false, 10);
-            auto gb = relay::endpoints::publish_vpn_dns(relay::endpoints::VpnDnsKind::openvpn, "ovpn-a", {"10.2.0.53:53"}, {"b.corp"}, false, 20);
-            auto ga2 = relay::endpoints::publish_vpn_dns(relay::endpoints::VpnDnsKind::openvpn, "ovpn-a", {"10.3.0.53:53"}, {"a2.corp"}, false, 10);
-            auto la = cli::lookup_vpn_dns(config::DnsServerKind::openvpn, "ovpn-a", 10);
-            auto lb = cli::lookup_vpn_dns(config::DnsServerKind::openvpn, "ovpn-a", 20);
+            auto ga = relay::endpoints::publish_vpn_dns("ovpn-a", {"10.1.0.53:53"}, {"a.corp"}, false, 10);
+            auto gb = relay::endpoints::publish_vpn_dns("ovpn-a", {"10.2.0.53:53"}, {"b.corp"}, false, 20);
+            auto ga2 = relay::endpoints::publish_vpn_dns("ovpn-a", {"10.3.0.53:53"}, {"a2.corp"}, false, 10);
+            auto la = cli::lookup_vpn_dns(config::DnsServerKind::plugin, "ovpn-a", 10);
+            auto lb = cli::lookup_vpn_dns(config::DnsServerKind::plugin, "ovpn-a", 20);
             require(ga != 0 && gb != 0 && ga2 != 0 && la && lb && la->servers[0].address.bytes[1] == 3 && lb->servers[0].address.bytes[1] == 2,
                     "M-8 VPN DNS snapshots isolated by config_generation");
             // #417#1: tearing down newer peer preserves remaining live publisher in same generation!
-            require(relay::endpoints::clear_vpn_dns_if_generation(relay::endpoints::VpnDnsKind::openvpn, "ovpn-a", ga2, 10), "clear peer ga2");
-            auto la_after = cli::lookup_vpn_dns(config::DnsServerKind::openvpn, "ovpn-a", 10);
+            require(relay::endpoints::clear_vpn_dns_if_generation("ovpn-a", ga2, 10), "clear peer ga2");
+            auto la_after = cli::lookup_vpn_dns(config::DnsServerKind::plugin, "ovpn-a", 10);
             require(la_after && la_after->servers[0].address.bytes[1] == 1, "#417#1 remaining live publisher survives peer teardown");
             cli::retire_vpn_dns_generation(10);
-            require(!cli::lookup_vpn_dns(config::DnsServerKind::openvpn, "ovpn-a", 10).has_value() &&
-                    cli::lookup_vpn_dns(config::DnsServerKind::openvpn, "ovpn-a", 20).has_value(),
+            require(!cli::lookup_vpn_dns(config::DnsServerKind::plugin, "ovpn-a", 10).has_value() &&
+                    cli::lookup_vpn_dns(config::DnsServerKind::plugin, "ovpn-a", 20).has_value(),
                     "M-8 retiring gen 10 leaves gen 20 untouched");
             cli::retire_vpn_dns_generation(20);
             // #419#1: canonical bridge lookup requires matching (kind, tag, config_generation)
-            require(!cli::lookup_vpn_dns(config::DnsServerKind::openvpn, "ovpn-a").has_value() &&
-                    !cli::lookup_vpn_dns(config::DnsServerKind::openvpn, "shared-if").has_value(),
+            require(!cli::lookup_vpn_dns(config::DnsServerKind::plugin, "ovpn-a").has_value() &&
+                    !cli::lookup_vpn_dns(config::DnsServerKind::plugin, "shared-if").has_value(),
                     "#419#1 zero legacy alias fallback in vpn_dns_bridge");
         }
         MockDnsResponder mock_dns;
         mock_dns.start();
-        require(relay::endpoints::publish_vpn_dns(relay::endpoints::VpnDnsKind::openvpn, "ovpn-cli",
+        require(relay::endpoints::publish_vpn_dns("ovpn-cli",
                     {std::format("127.0.0.1:{}", mock_dns.port)}, {"ovpn.internal"}, false) != 0 &&
-                relay::endpoints::publish_vpn_dns(relay::endpoints::VpnDnsKind::openconnect, "oc-cli",
+                relay::endpoints::publish_vpn_dns("oc-cli",
                     {std::format("127.0.0.1:{}", mock_dns.port)}, {}, false) != 0, "publish vpn dns snapshots");
         auto dns_tr = cli::prepare_dns_transports(*cli_cfg);
         require(dns_tr && dns_tr->size() == 2, "prepare openvpn + openconnect DNS transports");
@@ -417,7 +417,7 @@ routing { final "direct"; }
         auto r_oc_def = run_protected_dns((*dns_tr)[1], "api", 1);
         require(r_oc_def && r_oc_def->rcode == 3 && mock_dns.query_count.load() == 0,
                 "B-M11 accept_default_resolvers=#false skips is_default snapshot");
-        require(relay::endpoints::publish_vpn_dns(relay::endpoints::VpnDnsKind::openvpn, "ovpn-cli", {"10.44.0.53:53"}, {"ovpn.internal"}) != 0,
+        require(relay::endpoints::publish_vpn_dns("ovpn-cli", {"10.44.0.53:53"}, {"ovpn.internal"}) != 0,
                 "publish live tunnel DNS 10.44.0.53");
         auto both_ctx = cli::collect_active_dns_context(*cli_cfg->dns);
         require(has_addr(both_ctx, "ovpn-dns", 10, 44, 53) && has_dom(both_ctx, "ovpn-dns", "ovpn.internal") &&
@@ -467,8 +467,8 @@ routing { final "direct"; }
 
         (*dns_srv)->stop(); echo_acc.close(); dns_ovpn_rt.begin_drain(); dns_ovpn_rt.stop();
         require(dns_ovpn_rt.drained() && dns_ovpn_rt.healthy() && dns_ovpn_rt.bound_port(0) == 0, "dns ovpn srv drained & stopped");
-        relay::endpoints::clear_vpn_dns(relay::endpoints::VpnDnsKind::openvpn, "ovpn-cli");
-        relay::endpoints::clear_vpn_dns(relay::endpoints::VpnDnsKind::openconnect, "oc-cli");
+        relay::endpoints::clear_vpn_dns("ovpn-cli");
+        relay::endpoints::clear_vpn_dns("oc-cli");
         auto cleared = cli::collect_active_dns_context(*cli_cfg->dns);
         require(cleared.server_addresses.empty() && cleared.search_domains.empty(), "cleared VpnDnsRegistry empties context");
         mock_dns.shutdown();

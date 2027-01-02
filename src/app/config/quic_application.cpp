@@ -85,9 +85,8 @@ namespace config {
         if (!tag || !valid_name(*tag) || node.properties.size() != 1) return error("invalid QUIC inbound");
         result.type = Inbound::quic_app;
         auto& cfg = result.quic_app.emplace();
-        if (type == "tuic") cfg.label = QuicAppInbound::Label::tuic;
-        if (type == "hysteria2") cfg.label = QuicAppInbound::Label::hysteria2;
-        Options options{{}, type == "plugin"};
+        cfg.explicit_library = type == "plugin";
+        Options options{{}, cfg.explicit_library};
         bool tls = false;
         for (auto& child : node.children) {
             if (child.name == "listen") {

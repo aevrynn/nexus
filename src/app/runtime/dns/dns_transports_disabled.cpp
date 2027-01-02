@@ -43,8 +43,6 @@ namespace cli {
             return std::unexpected("DNS hosts transport requires dns-tls build feature");
         case config::DnsServerKind::mesh:
         case config::DnsServerKind::plugin:
-        case config::DnsServerKind::openvpn:
-        case config::DnsServerKind::openconnect:
             return prepare_endpoint_dns_transport(server, std::move(binding));
         case config::DnsServerKind::standard:
             return std::unexpected("invalid extra DNS server kind");

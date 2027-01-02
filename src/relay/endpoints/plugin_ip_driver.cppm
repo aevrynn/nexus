@@ -101,7 +101,7 @@ namespace relay::endpoints::ip_detail {
         }
         auto clear_dns() noexcept -> void {
             if (auto old = std::exchange(dns_lease, 0)) {
-                try { clear_vpn_dns_if_generation(binding.dns_kind, binding.dns_tag, old, config->dns_generation); }
+                try { clear_vpn_dns_if_generation(binding.dns_tag, old, config->dns_generation); }
                 catch (...) {}
             }
         }
@@ -153,7 +153,7 @@ namespace relay::endpoints::ip_detail {
             }
             std::uint64_t published = 0;
             if (!binding.dns_tag.empty() && (!next.servers.empty() || !next.domains.empty())) {
-                published = publish_vpn_dns(binding.dns_kind, binding.dns_tag, std::move(next.servers),
+                published = publish_vpn_dns(binding.dns_tag, std::move(next.servers),
                     std::move(next.domains), (update.flags & NX_IP_DEFAULT_DNS) != 0, config->dns_generation, &context);
             }
             clear_dns();

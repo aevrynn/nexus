@@ -216,8 +216,6 @@ namespace cli {
         case config::DnsServerKind::local_bridge: return prepare_local_bridge_dns_transport(server);
         case config::DnsServerKind::mesh:
         case config::DnsServerKind::plugin:
-        case config::DnsServerKind::openvpn:
-        case config::DnsServerKind::openconnect:
             return prepare_endpoint_dns_transport(server, std::move(binding));
         case config::DnsServerKind::standard:
             return std::unexpected("invalid extra DNS server kind");

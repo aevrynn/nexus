@@ -286,8 +286,8 @@ namespace {
                 std::uint64_t tcp_id = 0, udp_id = 0;
                 for (int i = 0; i < 40 && (!tcp_id || !udp_id); ++i) {
                     for (auto const& r : parent.traffic_snapshot().active) {
-                        if (r.protocol == relay::TrafficProtocol::tuic) tcp_id = r.id;
-                        if (r.protocol == relay::TrafficProtocol::tuic_udp) udp_id = r.id;
+                        if (r.protocol == relay::TrafficProtocol::plugin) tcp_id = r.id;
+                        if (r.protocol == relay::TrafficProtocol::plugin_udp) udp_id = r.id;
                     }
                     if (!tcp_id || !udp_id) (void)co_await io::delay(std::chrono::milliseconds(10));
                 }
@@ -321,7 +321,7 @@ namespace {
                 std::uint64_t hy2_id = 0;
                 for (int i = 0; i < 60 && !hy2_id; ++i) {
                     for (auto const& r : parent.traffic_snapshot().active)
-                        if (r.protocol == relay::TrafficProtocol::hysteria2) hy2_id = r.id;
+                        if (r.protocol == relay::TrafficProtocol::plugin) hy2_id = r.id;
                     if (!hy2_id) (void)co_await io::delay(std::chrono::milliseconds(15));
                 }
                 require(hy2_id != 0, "2-worker Hysteria2 TCP visible in parent traffic_snapshot");

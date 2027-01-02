@@ -338,7 +338,7 @@ namespace {
                 std::string rx; std::array<std::uint8_t, 2048> buf{};
                 for (;;) { auto n = co_await (*ch)->read(buf); require(n.has_value(), "tuic tcp read"); if (*n == 0) break; rx.append(reinterpret_cast<char const*>(buf.data()), *n); }
                 require(rx == big, "tuic tcp echo exact");
-                auto has_udp = [&] { return std::ranges::any_of(parent.traffic_snapshot().active, [](auto const& r) { return r.protocol == relay::TrafficProtocol::tuic_udp; }); };
+                auto has_udp = [&] { return std::ranges::any_of(parent.traffic_snapshot().active, [](auto const& r) { return r.protocol == relay::TrafficProtocol::plugin_udp; }); };
                 require(has_udp(), "tuic udp active before dissociate");
                 client.close_udp(*flow);
                 for (int i = 0; i < 40 && has_udp(); ++i) (void)co_await io::delay(std::chrono::milliseconds(10));

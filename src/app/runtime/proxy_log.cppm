@@ -89,7 +89,7 @@ export namespace cli::run_detail {
         for (auto const& listener : listeners) {
             if (!listener.unix_path.empty()) { std::cout << "Fixed TCP listening on " << listener.unix_path << '\n'; continue; }
             if (listener.tun) { std::cout << "TUN listening on " << listener.host << '\n'; continue; }
-            std::cout << ((listener.quic_app || listener.inbound == relay::Inbound::plugin) ? listener.plugin_label : listener.inbound == relay::Inbound::fixed_tcp ? "Fixed TCP" : listener.inbound == relay::Inbound::http ? "HTTP" : listener.inbound == relay::Inbound::mixed ? "Mixed" : listener.inbound == relay::Inbound::admission ? "TLS stream" : listener.inbound == relay::Inbound::redirect ? "Redirect TCP" : listener.inbound == relay::Inbound::tproxy ? "TPROXY TCP" : "SOCKS5")
+            std::cout << ((listener.quic_app || listener.inbound == relay::Inbound::plugin) ? std::string_view(listener.plugin_label) : listener.inbound == relay::Inbound::fixed_tcp ? "Fixed TCP" : listener.inbound == relay::Inbound::http ? "HTTP" : listener.inbound == relay::Inbound::mixed ? "Mixed" : listener.inbound == relay::Inbound::admission ? "TLS stream" : listener.inbound == relay::Inbound::redirect ? "Redirect TCP" : listener.inbound == relay::Inbound::tproxy ? "TPROXY TCP" : "SOCKS5")
                       << " listening on " << ((listener.quic_app || listener.address) ? (listener.ipv6 ? "[" + listener.host + "]:" : listener.host + ":") : (listener.ipv6 ? "[::1]:" : "127.0.0.1:")) << listener.port << '\n';
         }
         std::cout.flush();

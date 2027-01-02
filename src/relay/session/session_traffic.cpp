@@ -67,16 +67,7 @@ namespace relay {
         case TrafficProtocol::socks5: return "socks5"; case TrafficProtocol::http_connect: return "http-connect";
         case TrafficProtocol::http_forward: return "http-forward"; case TrafficProtocol::socks_udp: return "socks5-udp";
         case TrafficProtocol::plugin: return "plugin"; case TrafficProtocol::plugin_udp: return "plugin-udp";
-        case TrafficProtocol::trojan: return "trojan"; case TrafficProtocol::shadowsocks: return "ss2022";
-        case TrafficProtocol::vless: return "vless";
-        case TrafficProtocol::anytls: return "anytls"; case TrafficProtocol::snell: return "snell";
-        case TrafficProtocol::hysteria2: return "hysteria2";
-        case TrafficProtocol::tuic: return "tuic"; case TrafficProtocol::trojan_udp: return "trojan-udp";
-        case TrafficProtocol::shadowsocks_uot: return "ss2022-uot"; case TrafficProtocol::anytls_uot: return "anytls-uot";
-        case TrafficProtocol::snell_udp: return "snell-udp"; case TrafficProtocol::hysteria2_udp: return "hysteria2-udp";
         case TrafficProtocol::tun_tcp: return "tun-tcp"; case TrafficProtocol::tun_udp: return "tun-udp";
-        case TrafficProtocol::tuic_udp: return "tuic-udp"; case TrafficProtocol::shadowsocks_udp: return "ss2022-udp";
-        case TrafficProtocol::xudp: return "xudp";
         case TrafficProtocol::http3_ip: return "http3-ip"; case TrafficProtocol::redirect: return "redirect";
         case TrafficProtocol::tproxy: return "tproxy"; case TrafficProtocol::tproxy_udp: return "tproxy-udp";
         case TrafficProtocol::fixed_tcp: return "fixed-tcp";

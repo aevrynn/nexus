@@ -419,7 +419,7 @@ namespace {
                 constexpr std::string_view first = "hold-1", second = "hold-2";
                 static_assert(first.size() == second.size());
                 require(ch1 && ch2 && co_await (*ch1)->send(as_u8(first)) && co_await (*ch2)->send(as_u8(second)), "tuic hold");
-                auto snap = co_await wait_for_uploads(parent,relay::TrafficProtocol::tuic,stall.port,first.size());
+                auto snap = co_await wait_for_uploads(parent,relay::TrafficProtocol::plugin,stall.port,first.size());
                 require(parent.request_traffic_close(snap.active[0].id) == relay::TrafficCloseRequest::queued, "tuic close id");
                 for (int i = 0; i < 60 && parent.traffic_snapshot().active.size() >= 2; ++i) (void)co_await io::delay(20ms);
                 require(parent.traffic_snapshot().active.size() == 1, "tuic close id closed first stream");
@@ -457,7 +457,7 @@ namespace {
                 constexpr std::string_view first = "hy2-stream-one", second = "hy2-stream-two";
                 static_assert(first.size() == second.size());
                 require(co_await (*s1)->send(as_u8(first)) && co_await (*s2)->send(as_u8(second)), "hy2 hold");
-                auto snap = co_await wait_for_uploads(parent,relay::TrafficProtocol::hysteria2,stall.port,first.size());
+                auto snap = co_await wait_for_uploads(parent,relay::TrafficProtocol::plugin,stall.port,first.size());
                 require(parent.request_traffic_close(snap.active[0].id) == relay::TrafficCloseRequest::queued, "hy2 close id");
                 for (int i = 0; i < 60 && parent.traffic_snapshot().active.size() >= 2; ++i) (void)co_await io::delay(20ms);
                 require(parent.traffic_snapshot().active.size() == 1, "hy2 close id closed first stream");

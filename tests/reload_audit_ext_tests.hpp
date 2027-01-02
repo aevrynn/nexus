@@ -125,8 +125,8 @@ namespace f3_reload_r2_b2_detail {
         {
             constexpr std::uint64_t kUnarmedGen = 91001;
             constexpr std::uint64_t kArmedGen = 91002;
-            (void)relay::endpoints::publish_vpn_dns(relay::endpoints::VpnDnsKind::openvpn, "h1-unarmed", {"10.11.0.53:53"}, {}, false, kUnarmedGen);
-            (void)relay::endpoints::publish_vpn_dns(relay::endpoints::VpnDnsKind::openvpn, "h1-armed", {"10.12.0.53:53"}, {}, false, kArmedGen);
+            (void)relay::endpoints::publish_vpn_dns("h1-unarmed", {"10.11.0.53:53"}, {}, false, kUnarmedGen);
+            (void)relay::endpoints::publish_vpn_dns("h1-armed", {"10.12.0.53:53"}, {}, false, kArmedGen);
             bool unarmed_finalized = false;
             {
                 cli::run_detail::RetiredTcpGeneration ret{};
@@ -137,7 +137,7 @@ namespace f3_reload_r2_b2_detail {
                     return true;
                 };
             }
-            check(!unarmed_finalized && cli::lookup_vpn_dns(config::DnsServerKind::openvpn, "h1-unarmed", kUnarmedGen).has_value(),
+            check(!unarmed_finalized && cli::lookup_vpn_dns(config::DnsServerKind::plugin, "h1-unarmed", kUnarmedGen).has_value(),
                   "R3 H-1 unarmed RetiredTcpGeneration destructor preserves UDP & VPN DNS snapshot");
             bool armed_finalized = false;
             {
@@ -149,7 +149,7 @@ namespace f3_reload_r2_b2_detail {
                     return true;
                 };
             }
-            check(armed_finalized && !cli::lookup_vpn_dns(config::DnsServerKind::openvpn, "h1-armed", kArmedGen).has_value(),
+            check(armed_finalized && !cli::lookup_vpn_dns(config::DnsServerKind::plugin, "h1-armed", kArmedGen).has_value(),
                   "R3 H-1 armed RetiredTcpGeneration destructor finalizes UDP & retires VPN DNS snapshot");
             cli::retire_vpn_dns_generation(kUnarmedGen);
         }

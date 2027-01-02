@@ -1,4 +1,4 @@
-// Pooled gRPC carrier for handshake-only and filtered stream protocols.
+// Pooled HTTP tunnel carrier for handshake-only and filtered stream protocols.
 module relay:setup_http_tunnel;
 import std;
 import proxy.v5;
@@ -164,7 +164,7 @@ namespace relay::setup_http_tunnel {
                 co_return result;
             }
             auto r = co_await adapted_->read(b);
-            if (!r) { cancel(); co_return std::unexpected("gRPC stream read failed"); }
+            if (!r) { cancel(); co_return std::unexpected("HTTP tunnel stream read failed"); }
             co_return *r;
         }
         auto close_output() -> capy::task<bool> {

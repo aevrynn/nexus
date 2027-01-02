@@ -112,7 +112,7 @@ auto main() -> int {
     auto accounting = relay::Server::create_routing_only();
     if (!binding || !accounting) return 3;
     m::ListenerConfig cfg{std::move(*binding), 8 << 20, std::chrono::seconds(5),
-        relay::TrafficProtocol::masque_udp, relay::TrafficProtocol::masque_ip};
+        relay::TrafficProtocol::http3_udp, relay::TrafficProtocol::http3_ip};
     dns::LocalSnapshotSource snapshots(tmp->resolv_file, tmp->hosts_file, std::chrono::milliseconds(50));
 
     io::io_context ctx;

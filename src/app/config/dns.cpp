@@ -174,9 +174,8 @@ namespace config {
                     server_entry.kind = (*type=="dhcp") ? DnsServerKind::dhcp : DnsServerKind::mdns;
                     if (iface) server_entry.interface_name = *iface;
                 } else if (*type=="mesh" || *type=="tailscale" || *type=="openvpn" || *type=="openconnect" || *type=="plugin") {
-                    server_entry.kind = (*type=="mesh" || *type=="tailscale") ? DnsServerKind::mesh :
-                                        *type=="openvpn" ? DnsServerKind::openvpn :
-                                        *type=="openconnect" ? DnsServerKind::openconnect : DnsServerKind::plugin;
+                    server_entry.kind = (*type=="mesh" || *type=="tailscale") ? DnsServerKind::mesh
+                                                                                   : DnsServerKind::plugin;
                     auto ep=text_property(child,"endpoint");
                     if (!ep || !valid_name(*ep)) return error("DNS ", *type, " server requires a valid endpoint");
                     server_entry.endpoint_tag=*ep;

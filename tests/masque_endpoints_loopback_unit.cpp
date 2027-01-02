@@ -223,7 +223,7 @@ advertise-routes "10.99.0.0/24"
         }
     }
 
-    auto test_masque_server_client_loopback(TempEnv const& env) -> void {
+    auto test_masque_server_client_loopback(TempEnv const& env, bool system = false) -> void {
         // Parse a real KDL config containing certificate-provider + masque-server + masque-client endpoints.
         auto kdl = std::format(R"kdl(
             certificate-providers {{
@@ -245,7 +245,8 @@ advertise-routes "10.99.0.0/24"
                 }}
                 masque-server "ms-srv" {{
                     listen host="127.0.0.1" port=443
-                    system #false
+                    system #{}
+                    interface-name "nxm-test0"
                     version 3
                     authority "localhost"
                     authentication bearer-file="{}"
@@ -256,7 +257,7 @@ advertise-routes "10.99.0.0/24"
                     allow-ip "10.99.0.0/24"
                 }}
             }}
-        )kdl", env.bearer_file);
+        )kdl", system ? "true" : "false", env.bearer_file);
         auto parsed = config::parse_kdl(kdl);
         require(parsed.has_value(), parsed ? "" : parsed.error());
         require(parsed->certificate_providers.size() == 1 && parsed->endpoints.size() == 2, "parsed provider & endpoints");
@@ -377,6 +378,10 @@ advertise-routes "10.99.0.0/24"
                 auto* state = client.network();
                 if (!state || state->addresses.empty() || state->addresses.front().address.family != 4 ||
                     state->routes.size() != 1) co_return capy::results<>{};
+                if (system && server_rt.endpoint_device_name(*idx) != "nxm-test0") {
+                    fail_stage = "system device unavailable";
+                    co_return capy::results<>{};
+                }
                 auto const& route = state->routes.front();
                 if (route.start.address.bytes[0] != 10 || route.start.address.bytes[1] != 99 ||
                     route.end.family != 4 || route.end.bytes[3] != 255) {
@@ -426,7 +431,12 @@ advertise-routes "10.99.0.0/24"
         std::array<std::uint8_t, 4> ip1{}, ip2{};
         run_session(1, ip1);
         require(ip1 == std::array<std::uint8_t, 4>{10, 99, 0, 2}, "first leased IP should be 10.99.0.2 (skipping .0 and server .1)");
-        {
+        if (system) {
+            auto deadline = Clock::now() + std::chrono::seconds(3);
+            while (!server_rt.endpoint_device_name(*idx).empty() && Clock::now() < deadline)
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            require(server_rt.endpoint_device_name(*idx).empty(), "system device closes when its lease retires");
+        } else {
             std::unique_lock lock(hooks->mu);
             bool released = hooks->cv.wait_for(lock, std::chrono::seconds(3), [&] {
                 return hooks->leases_released.load(std::memory_order_acquire) >= 1;
@@ -435,17 +445,24 @@ advertise-routes "10.99.0.0/24"
         }
         run_session(2, ip2);
         require(ip2 == std::array<std::uint8_t, 4>{10, 99, 0, 3}, "second leased IP rotates to 10.99.0.3 from /29 pool");
-        require(hooks->leases_acquired.load() >= 2 && hooks->leases_released.load() >= 1, "lease pool acquired & rotated across sessions");
-        require(hooks->packets_in.load() == 2 && hooks->packets_out.load() == 2,
-                "disallowed packet dropped & 2 allowed ICMP echoes replied");
+        if (!system) {
+            require(hooks->leases_acquired.load() >= 2 && hooks->leases_released.load() >= 1, "lease pool acquired & rotated across sessions");
+            require(hooks->packets_in.load() == 2 && hooks->packets_out.load() == 2,
+                    "disallowed packet dropped & 2 allowed ICMP echoes replied");
+        }
 
         server_rt.stop();
         require(server_rt.healthy(), "masque-server stopped cleanly");
     }
 }
 
-auto main() -> int {
+auto main(int argc, char** argv) -> int {
     auto env = make_temp_env();
+    if (argc == 2 && std::string_view(argv[1]) == "--system-tun") {
+        test_masque_server_client_loopback(env, true);
+        std::cout << "masque-endpoints-loopback-unit: system TUN PASS\n";
+        return 0;
+    }
     test_kdl_and_validation(env);
     test_masque_server_client_loopback(env);
     masque_r2_b2_detail::run_masque_r2_b2_tests(env, require);

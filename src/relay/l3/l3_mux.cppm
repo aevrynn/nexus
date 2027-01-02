@@ -1,4 +1,4 @@
-// Shared user-space L3 IP <-> active TCP / UDP-NAT multiplexer for WireGuard & CONNECT-IP outbounds.
+// Shared user-space L3 IP <-> active TCP / UDP-NAT multiplexer for IP outbounds.
 export module relay.l3_mux;
 import std;
 import containers.ring_queue;

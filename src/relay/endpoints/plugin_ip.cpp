@@ -140,7 +140,7 @@ namespace relay::endpoints::ip_detail {
     // The descriptor source, name and native spelling have no effect on
     // protocol selection after binding. The module consumes its own KDL.
     template<class Endpoint>
-    auto bind_ip_endpoint(Endpoint const& ep, std::string const& name, VpnDnsKind kind, bool system,
+    auto bind_ip_endpoint(Endpoint const& ep, std::string const& name, bool system,
                           plugin::EndpointProfiles* identities = nullptr) -> Prepared {
         constexpr bool external = std::same_as<Endpoint, config::PluginEndpoint>;
         if constexpr (external) {
@@ -171,7 +171,7 @@ namespace relay::endpoints::ip_detail {
             return std::unexpected("invalid IP port detour or physical socket settings");
         IpBinding binding{.options = ep.tcp_options, .bootstrap = ep.bootstrap_index,
             .timeout_ms = ep.connect_timeout_ms, .detour = detour.value_or(0) >= 2,
-            .dns_tag = name, .dns_kind = kind};
+            .dns_tag = name};
         if constexpr (external) {
             binding.monitor = true;
             if (ep.explicit_mtu) binding.mtu = ep.l3.mtu;
@@ -200,31 +200,15 @@ namespace relay::endpoints::ip_detail {
 namespace relay {
     auto prepare_ip_port(config::NamedEndpoint const& ep, bool system, plugin::EndpointProfiles* identities)
         -> std::expected<IpPortHandle, std::string> {
-        using endpoints::VpnDnsKind;
         using endpoints::ip_detail::bind_ip_endpoint;
         if (system && !ep.is_system()) return std::unexpected("expected a system IP endpoint");
         switch (ep.kind()) {
         case config::EndpointKind::plugin:
-            return bind_ip_endpoint(std::get<config::PluginEndpoint>(ep.config), ep.name, VpnDnsKind::plugin, system, identities);
-#ifdef NEXUS_ENABLE_WIREGUARD
+            return bind_ip_endpoint(std::get<config::PluginEndpoint>(ep.config), ep.name, system, identities);
         case config::EndpointKind::datagram_ip:
-            return bind_ip_endpoint(std::get<config::WireGuardEndpoint>(ep.config), ep.name, VpnDnsKind::plugin, system);
-#endif
-#if defined(NEXUS_ENABLE_OPENVPN) || defined(NEXUS_ENABLE_OPENCONNECT)
-        case config::EndpointKind::tls_ip: {
-            auto const& client = std::get<config::TlsIpEndpoint>(ep.config);
-            auto source = client.dns_kind();
-#ifdef NEXUS_ENABLE_OPENVPN
-            if (source == config::DnsServerKind::openvpn)
-                return bind_ip_endpoint(client, ep.name, VpnDnsKind::openvpn, system);
-#endif
-#ifdef NEXUS_ENABLE_OPENCONNECT
-            if (source == config::DnsServerKind::openconnect)
-                return bind_ip_endpoint(client, ep.name, VpnDnsKind::openconnect, system);
-#endif
-            return std::unexpected("TLS IP endpoint unavailable in this build");
-        }
-#endif
+            return bind_ip_endpoint(std::get<config::WireGuardEndpoint>(ep.config), ep.name, system);
+        case config::EndpointKind::tls_ip:
+            return bind_ip_endpoint(std::get<config::TlsIpEndpoint>(ep.config), ep.name, system);
         default: return std::unexpected("IP endpoint unavailable in this build");
         }
     }

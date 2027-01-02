@@ -4,8 +4,8 @@ namespace ss_test {
     inline auto prepare(relay::Server& server, config::InboundConfig const& entry)
         -> std::expected<std::unique_ptr<relay::ListenerKeys>, std::string> {
         if (!entry.plugin || !entry.keyed) return std::unexpected("missing Shadowsocks listener");
-        return server.prepare_keyed_inbound(*entry.plugin, *entry.keyed, relay::TrafficProtocol::shadowsocks,
-                                            relay::TrafficProtocol::shadowsocks_uot);
+        return server.prepare_keyed_inbound(*entry.plugin, *entry.keyed, relay::TrafficProtocol::plugin,
+                                            relay::TrafficProtocol::plugin_udp);
     }
 
     inline auto stage(cli::NativeUdpRuntime& udp, config::Config const& cfg, relay::Server& server) -> bool {

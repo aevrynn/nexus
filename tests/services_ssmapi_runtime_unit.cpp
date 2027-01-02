@@ -320,8 +320,8 @@ namespace {
         auto ss_tcp = relay::Server::create();
         require(ss_tcp.has_value(), "ss_tcp create");
         (*ss_tcp)->set_listener_users(dir);
-        auto staged = (*ss_tcp)->prepare_keyed_inbound(spec, {}, relay::TrafficProtocol::shadowsocks,
-            relay::TrafficProtocol::shadowsocks_uot);
+        auto staged = (*ss_tcp)->prepare_keyed_inbound(spec, {}, relay::TrafficProtocol::plugin,
+            relay::TrafficProtocol::plugin_udp);
         require(staged && std::ranges::equal((*staged)->primary, i_psk), "load TCP and UDP primary credential");
         require((*ss_tcp)->set_indexed_routes({}, 0).has_value(), "ss_tcp routes");
         auto ss_tcp_port = (*ss_tcp)->start(0, relay::Inbound::plugin, 1);

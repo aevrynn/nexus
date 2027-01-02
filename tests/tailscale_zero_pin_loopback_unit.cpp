@@ -327,9 +327,9 @@ auto main() -> int {
     auto loopback_ip = *platform::parse_ip_address("127.0.0.1");
     cli::register_vpn_dns_lookup([port = mock_dns.port, loopback_ip](config::DnsServerKind kind, std::string_view tag)
         -> std::optional<cli::VpnDnsSnapshotData> {
-        if (kind == config::DnsServerKind::openvpn && tag == "ovpn-1")
+        if (kind == config::DnsServerKind::plugin && tag == "ovpn-1")
             return cli::VpnDnsSnapshotData{{{loopback_ip, port}}, {"vpn.corp"}};
-        if (kind == config::DnsServerKind::openconnect && tag == "oc-1")
+        if (kind == config::DnsServerKind::plugin && tag == "oc-1")
             return cli::VpnDnsSnapshotData{{{loopback_ip, port}}, {"oc.corp"}};
         return std::nullopt;
     });

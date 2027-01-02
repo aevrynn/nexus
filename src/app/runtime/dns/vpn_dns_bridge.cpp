@@ -8,13 +8,6 @@ import relay.endpoints.vpn_dns_registry;
 
 namespace cli {
     namespace {
-        auto to_vpn_kind(config::DnsServerKind kind) noexcept -> std::optional<relay::endpoints::VpnDnsKind> {
-            if (kind == config::DnsServerKind::plugin) return relay::endpoints::VpnDnsKind::plugin;
-            if (kind == config::DnsServerKind::openvpn) return relay::endpoints::VpnDnsKind::openvpn;
-            if (kind == config::DnsServerKind::openconnect) return relay::endpoints::VpnDnsKind::openconnect;
-            return std::nullopt;
-        }
-
         auto parse_vpn_dns_endpoint(std::string_view raw) noexcept -> std::optional<VpnDnsEndpoint> {
             if (raw.empty()) return std::nullopt;
             if (auto ip = platform::parse_ip_address(raw))
@@ -29,10 +22,9 @@ namespace cli {
         auto lookup_bridged_vpn_dns(config::DnsServerKind kind, std::string_view endpoint_tag,
                                     std::uint64_t config_generation, void const* executor_id,
                                     bool allow_fallback) -> std::optional<VpnDnsSnapshotData> {
-            auto vpn_kind = to_vpn_kind(kind);
-            if (!vpn_kind || endpoint_tag.empty()) return std::nullopt;
+            if (!config::uses_ip_lease(kind) || endpoint_tag.empty()) return std::nullopt;
             auto snap = relay::endpoints::lookup_vpn_dns(
-                *vpn_kind, endpoint_tag, config_generation, executor_id, allow_fallback);
+                endpoint_tag, config_generation, executor_id, allow_fallback);
             if (!snap) return std::nullopt;
 
             VpnDnsSnapshotData out;

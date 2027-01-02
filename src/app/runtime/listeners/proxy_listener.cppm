@@ -30,7 +30,7 @@ export namespace cli::run_detail {
         std::string host, unix_path;
         std::optional<std::array<std::uint8_t, 16>> address;
         bool routed_tun = false;
-        std::string_view plugin_label = "Plugin";
+        std::string plugin_label = "Plugin";
         std::size_t packet_slots = 0;
         config::ListenOptions listen{};
     };
@@ -56,8 +56,11 @@ export namespace cli::run_detail {
 
     inline auto make_listener(std::unique_ptr<relay::Server> server, config::InboundConfig const& entry) -> Listener {
         Listener listener{std::move(server), entry.port, convert_inbound(entry.type), entry.listen_ipv6};
-        if (entry.keyed && entry.plugin && entry.plugin->library == "module:shadowsocks")
-            listener.plugin_label = "SS-2022";
+        auto set_plugin_label = [&](config::PluginSpec const& spec) {
+            if (!spec.protocol.empty()) listener.plugin_label = spec.protocol;
+            else if (spec.library.starts_with("module:")) listener.plugin_label = spec.library.substr(7);
+        };
+        if (entry.plugin) set_plugin_label(*entry.plugin);
         listener.host = entry.listen_host;
         listener.address = entry.listen_address;
         listener.unix_path = entry.unix_path;
@@ -65,11 +68,11 @@ export namespace cli::run_detail {
         listener.tun = entry.tun.has_value();
         if (entry.quic_app) {
             listener.host = entry.quic_app->listen_host;
-            listener.plugin_label = entry.quic_app->display_name();
+            set_plugin_label(entry.quic_app->plugin);
         }
         if (entry.http3_datagrams) {
             listener.host = entry.http3_datagrams->listen_host;
-            listener.plugin_label = entry.http3_datagrams->application.protocol;
+            set_plugin_label(entry.http3_datagrams->application);
         }
         if (entry.http && entry.http->has_tls) {
             listener.host = entry.http->listen_host;
@@ -226,9 +229,7 @@ export namespace cli::run_detail {
             listener_resources = std::make_shared<relay::plugin::ListenerResources>();
         if (entry.plugin && !entry.admission && !entry.keyed) {
             using Traffic = relay::TrafficProtocol;
-            auto [tcp, udp] = entry.plugin->library == "module:snell"
-                ? std::pair{Traffic::snell, Traffic::snell_udp} : std::pair{Traffic::plugin, Traffic::plugin_udp};
-            if (auto ok = server.set_plugin(*entry.plugin, listener_resources.get(), tcp, udp); !ok)
+            if (auto ok = server.set_plugin(*entry.plugin, listener_resources.get(), Traffic::plugin, Traffic::plugin_udp); !ok)
                 return std::unexpected(entry.name + " inbound: " + ok.error());
         }
         if (entry.fixed_tcp && !(entry.fixed_tcp->unix_path.empty() ?
@@ -246,10 +247,7 @@ export namespace cli::run_detail {
         if (entry.keyed) {
             if (!entry.plugin) return std::unexpected(entry.name + " missing listener descriptor");
             using Traffic = relay::TrafficProtocol;
-            auto bundled = entry.plugin->library == "module:shadowsocks";
-            auto prepared = server.prepare_keyed_inbound(*entry.plugin, *entry.keyed,
-                bundled ? Traffic::shadowsocks : Traffic::plugin,
-                bundled ? Traffic::shadowsocks_uot : Traffic::plugin_udp);
+            auto prepared = server.prepare_keyed_inbound(*entry.plugin, *entry.keyed, Traffic::plugin, Traffic::plugin_udp);
             if (!prepared) return std::unexpected(entry.name + " inbound: " + prepared.error());
             if (entry.native_listener() && (!config.ordered_tcp || config.ordered_tcp->udp))
                 stage_keys(std::move(*prepared));
@@ -279,7 +277,6 @@ export namespace cli::run_detail {
         }
         if (entry.admission) {
             if (!entry.plugin) return std::unexpected(entry.name + " missing stream plugin");
-            auto const& library = entry.plugin->library;
             auto const& cfg = *entry.admission;
             if (cfg.http_channel && config.workers != 1)
                 return std::unexpected("HTTP channel listener requires one worker");
@@ -287,15 +284,9 @@ export namespace cli::run_detail {
                     cfg.certificate_provider, cfg.alpn, cfg.ech_key_file,
                     cfg.cert_hot_reload, cert_reloaders, logs); !tls_ok)
                 return std::unexpected(entry.name + ": " + tls_ok.error());
-            // Traffic labels are presentation metadata. The module and role
-            // determine the factory for bundled and explicit declarations.
             using Traffic = relay::TrafficProtocol;
-            auto labels = library == "module:anytls" ? std::pair{Traffic::anytls, Traffic::anytls_uot}
-                        : library == "module:trojan" ? std::pair{Traffic::trojan, Traffic::trojan_udp}
-                        : library == "module:vless" ? std::pair{Traffic::vless, Traffic::xudp}
-                                                : std::pair{Traffic::plugin, Traffic::plugin_udp};
             auto prepared = server.prepare_admission(*entry.plugin, cfg,
-                                                      labels.first, labels.second, listener_resources.get());
+                Traffic::plugin, Traffic::plugin_udp, listener_resources.get());
             if (!prepared) return std::unexpected(entry.name + ": " + prepared.error());
         }
         auto result = server.set_indexed_routes({}, config.default_outbound, entry.name);

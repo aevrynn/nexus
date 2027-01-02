@@ -19,8 +19,6 @@ export namespace relay::endpoints {
         }
         return peer;
     }
-    enum class VpnDnsKind : std::uint8_t { openvpn, openconnect, plugin };
-
     struct VpnDnsSnapshot {
         std::vector<std::string> servers;
         std::vector<std::string> search_domains;
@@ -97,7 +95,6 @@ export namespace relay::endpoints {
 
     class VpnDnsRegistry {
         struct Key {
-            VpnDnsKind kind = VpnDnsKind::openvpn;
             std::string tag;
             std::uint64_t config_generation = 0;
             auto operator<=>(Key const&) const = default;
@@ -128,7 +125,7 @@ export namespace relay::endpoints {
             return revision_.load(std::memory_order_acquire);
         }
 
-        auto publish_keyed(VpnDnsKind kind, std::string_view tag,
+        auto publish_keyed(std::string_view tag,
                            std::vector<std::string> servers,
                            std::vector<std::string> search_domains = {},
                            bool is_default = false,
@@ -141,7 +138,7 @@ export namespace relay::endpoints {
             {
                 std::lock_guard lock(mutex_);
                 gen = next_gen_++;
-                Key key{kind, std::string(tag), config_generation};
+                Key key{std::string(tag), config_generation};
                 push_snapshot(keyed_entries_[std::move(key)], PublisherEntry{
                     .snapshot = VpnDnsSnapshot{
                         .servers = std::move(servers),
@@ -158,12 +155,12 @@ export namespace relay::endpoints {
             return gen;
         }
 
-        auto clear_keyed(VpnDnsKind kind, std::string_view tag, std::uint64_t config_generation = 0) -> void {
+        auto clear_keyed(std::string_view tag, std::uint64_t config_generation = 0) -> void {
             if (tag.empty()) return;
             bool changed = false;
             {
                 std::lock_guard lock(mutex_);
-                Key key{kind, std::string(tag), config_generation};
+                Key key{std::string(tag), config_generation};
                 if (keyed_entries_.erase(key) > 0) {
                     revision_.fetch_add(1, std::memory_order_release);
                     changed = true;
@@ -172,13 +169,13 @@ export namespace relay::endpoints {
             if (changed) vpn_dns_gen_detail::notify_change();
         }
 
-        auto clear_keyed_if_generation(VpnDnsKind kind, std::string_view tag,
+        auto clear_keyed_if_generation(std::string_view tag,
                                        std::uint64_t generation, std::uint64_t config_generation = 0) -> bool {
             if (tag.empty() || generation == 0) return false;
             bool removed = false;
             {
                 std::lock_guard lock(mutex_);
-                Key key{kind, std::string(tag), config_generation};
+                Key key{std::string(tag), config_generation};
                 auto it = keyed_entries_.find(key);
                 if (it == keyed_entries_.end()) return false;
                 auto& bucket = it->second;
@@ -195,7 +192,7 @@ export namespace relay::endpoints {
             return removed;
         }
 
-        [[nodiscard]] auto snapshot_keyed(VpnDnsKind kind, std::string_view tag,
+        [[nodiscard]] auto snapshot_keyed(std::string_view tag,
                                           std::uint64_t config_generation = 0,
                                           void const* executor_id = nullptr,
                                           bool allow_fallback = true) const -> std::optional<VpnDnsSnapshot> {
@@ -204,7 +201,7 @@ export namespace relay::endpoints {
             auto const this_tid = std::this_thread::get_id();
             std::lock_guard lock(mutex_);
             auto lookup_bucket = [&](std::uint64_t cgen) -> std::optional<VpnDnsSnapshot> {
-                Key key{kind, std::string(tag), cgen};
+                Key key{std::string(tag), cgen};
                 auto it = keyed_entries_.find(key);
                 if (it == keyed_entries_.end() || it->second.empty()) return std::nullopt;
                 auto const& bucket = it->second;
@@ -242,30 +239,30 @@ export namespace relay::endpoints {
         }
     };
 
-    inline auto publish_vpn_dns(VpnDnsKind kind, std::string_view tag,
+    inline auto publish_vpn_dns(std::string_view tag,
                                 std::vector<std::string> servers,
                                 std::vector<std::string> search_domains = {},
                                 bool is_default = false,
                                 std::uint64_t config_generation = 0,
                                 void const* executor_id = nullptr) -> std::uint64_t {
         return VpnDnsRegistry::global().publish_keyed(
-            kind, tag, std::move(servers), std::move(search_domains), is_default, config_generation, executor_id);
+            tag, std::move(servers), std::move(search_domains), is_default, config_generation, executor_id);
     }
 
-    inline auto clear_vpn_dns(VpnDnsKind kind, std::string_view tag, std::uint64_t config_generation = 0) -> void {
-        VpnDnsRegistry::global().clear_keyed(kind, tag, config_generation);
+    inline auto clear_vpn_dns(std::string_view tag, std::uint64_t config_generation = 0) -> void {
+        VpnDnsRegistry::global().clear_keyed(tag, config_generation);
     }
 
-    inline auto clear_vpn_dns_if_generation(VpnDnsKind kind, std::string_view tag,
+    inline auto clear_vpn_dns_if_generation(std::string_view tag,
                                             std::uint64_t generation, std::uint64_t config_generation = 0) -> bool {
-        return VpnDnsRegistry::global().clear_keyed_if_generation(kind, tag, generation, config_generation);
+        return VpnDnsRegistry::global().clear_keyed_if_generation(tag, generation, config_generation);
     }
 
-    [[nodiscard]] inline auto lookup_vpn_dns(VpnDnsKind kind, std::string_view tag,
+    [[nodiscard]] inline auto lookup_vpn_dns(std::string_view tag,
                                              std::uint64_t config_generation = 0,
                                              void const* executor_id = nullptr,
                                              bool allow_fallback = true) -> std::optional<VpnDnsSnapshot> {
-        return VpnDnsRegistry::global().snapshot_keyed(kind, tag, config_generation, executor_id, allow_fallback);
+        return VpnDnsRegistry::global().snapshot_keyed(tag, config_generation, executor_id, allow_fallback);
     }
 
     inline auto clear_vpn_dns_config_generation(std::uint64_t config_generation) -> void {

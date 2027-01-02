@@ -221,8 +221,8 @@ auto test_traffic_registry_children_and_ids() -> bool {
     parent->attach_child(child_b);
 
     auto* p_slot = parent->add({.destination_port = 80, .protocol = p::TrafficProtocol::socks5, .can_close = true, .group_tag = "grp"});
-    auto* a_slot = child_a->add({.destination_port = 443, .protocol = p::TrafficProtocol::hysteria2, .can_close = true, .group_tag = "grp"});
-    auto* b_slot = child_b->add({.destination_port = 8443, .protocol = p::TrafficProtocol::tuic, .can_close = false, .group_tag = "other"});
+    auto* a_slot = child_a->add({.destination_port = 443, .protocol = p::TrafficProtocol::plugin, .can_close = true, .group_tag = "grp"});
+    auto* b_slot = child_b->add({.destination_port = 8443, .protocol = p::TrafficProtocol::plugin, .can_close = false, .group_tag = "other"});
     if (!p_slot || !a_slot || !b_slot) return false;
     p_slot->direct_upload.store(100, std::memory_order_relaxed);
     a_slot->proxy_upload.store(200, std::memory_order_relaxed);

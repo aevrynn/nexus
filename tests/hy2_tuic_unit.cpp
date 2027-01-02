@@ -197,7 +197,7 @@ routing {{ final "exit"; }}
                 parsed->quic_app_outbounds.size() != 1) return 23;
             auto& in = *parsed->inbounds[0].quic_app;
             auto& out = parsed->quic_app_outbounds[0].config;
-            if (in.label != config::QuicAppInbound::Label::plugin || in.principals != std::vector<std::string>{"u1"} ||
+            if (!in.explicit_library || in.principals != std::vector<std::string>{"u1"} ||
                 in.plugin.library != "module:" + std::string(type) || out.plugin.library != in.plugin.library ||
                 !in.plugin.structured_options || !out.plugin.structured_options) return 24;
             // Only the application subtree is projected. The credential index

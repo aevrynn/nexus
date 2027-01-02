@@ -22,7 +22,7 @@ namespace config {
             for (auto const& user : inbound.http->users) limits.push_back({user.name});
         if (!block) return {};
         bool const extensible = limits.empty() && (inbound.plugin || (inbound.http && inbound.http->plugin) ||
-            (inbound.quic_app && inbound.quic_app->label == QuicAppInbound::Label::plugin));
+            (inbound.quic_app && inbound.quic_app->explicit_library));
         if ((limits.empty() && !extensible) || block->tag || !block->arguments.empty() || !block->properties.empty() || block->children.empty())
             return error("user-limits requires an inbound with named users and one or more user entries");
         bool const streams = inbound.plugin || inbound.admission || inbound.quic_app || inbound.http;

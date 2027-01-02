@@ -34,10 +34,6 @@ namespace cli::quic_application {
         if (!binding) return std::unexpected(entry.name + " " + binding.error());
         auto& profile = listener->profile.emplace();
         profile.binding = std::move(*binding);
-        using Label = config::QuicAppInbound::Label;
-        using Protocol = relay::TrafficProtocol;
-        if (cfg.label == Label::tuic) profile.labels = {Protocol::tuic, Protocol::tuic_udp};
-        if (cfg.label == Label::hysteria2) profile.labels = {Protocol::hysteria2, Protocol::hysteria2_udp};
         auto tls = prepare_quic_listener_tls(cfg.certificate_file, cfg.private_key_file, cfg.certificate_provider,
             cfg.ech_key_file, cfg.cert_hot_reload, reloaders, logs);
         if (!tls) return std::unexpected(std::move(tls.error()));

@@ -109,7 +109,7 @@ namespace {
         listener.fallback = config::FallbackTarget{"127.0.0.1", def_port};
         listener.fallback_for_alpn.emplace_back("h2", config::FallbackTarget{"127.0.0.1", h2_port});
         if (auto ok = (*srv)->prepare_admission({.library = "module:trojan"}, listener,
-                relay::TrafficProtocol::trojan, relay::TrafficProtocol::trojan_udp, nullptr); !ok) {
+                relay::TrafficProtocol::plugin, relay::TrafficProtocol::plugin_udp, nullptr); !ok) {
             std::println("prepare_admission failed: {}", ok.error());
             return 18;
         }

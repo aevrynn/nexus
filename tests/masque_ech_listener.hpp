@@ -10,7 +10,7 @@ namespace masque_test {
         auto server = relay::Server::create_routing_only();
         if (!binding || !server) return false;
         h3::ListenerConfig cfg{std::move(*binding), 8 << 20, std::chrono::seconds(5),
-            relay::TrafficProtocol::masque_udp, relay::TrafficProtocol::masque_ip};
+            relay::TrafficProtocol::http3_udp, relay::TrafficProtocol::http3_ip};
         corosio::io_context context;
         h3::Listener listener(context, cfg, nullptr, atomic, dns::system_local_snapshots(), nullptr, **server, ech);
         bool bound = listener.prepare({corosio::ipv4_address::loopback(), 0}).has_value();

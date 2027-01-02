@@ -100,13 +100,6 @@ export namespace config {
         platform::TcpSocketOptions tcp_options;
         OutboundTlsFragment tls_fragment{};
         std::vector<std::string> alpn;
-        // The two native KDL forms share a host transport but own distinct
-        // lease registries. No unknown application can inherit either lease.
-        [[nodiscard]] auto dns_kind() const noexcept -> std::optional<DnsServerKind> {
-            if (application.library == "module:openvpn") return DnsServerKind::openvpn;
-            if (application.library == "module:openconnect") return DnsServerKind::openconnect;
-            return {};
-        }
         auto operator==(TlsIpEndpoint const&) const -> bool = default;
     };
 
@@ -207,9 +200,9 @@ export namespace config {
                 return library.empty() || library == "module:tailscale" ? "tailscale" : "plugin";
             }
             case EndpointKind::tls_ip: {
-                auto source = std::get<TlsIpEndpoint>(config).dns_kind();
-                if (source == DnsServerKind::openvpn) return "openvpn-client";
-                if (source == DnsServerKind::openconnect) return "openconnect";
+                auto const& library = std::get<TlsIpEndpoint>(config).application.library;
+                if (library == "module:openvpn") return "openvpn-client";
+                if (library == "module:openconnect") return "openconnect";
                 return "plugin";
             }
             case EndpointKind::ip_listener:
@@ -238,9 +231,8 @@ export namespace config {
         }
         [[nodiscard]] auto supplies_dns(DnsServerKind source) const noexcept -> bool {
             if (is_exit_view()) return false;
-            if (auto tls = std::get_if<TlsIpEndpoint>(&config)) return tls->dns_kind() == source;
             return (kind() == EndpointKind::mesh && source == DnsServerKind::mesh) ||
-                   (kind() == EndpointKind::plugin && source == DnsServerKind::plugin);
+                   ((kind() == EndpointKind::tls_ip || kind() == EndpointKind::plugin) && uses_ip_lease(source));
         }
         [[nodiscard]] auto l3() const noexcept -> EndpointL3Options const& {
             return std::visit([](auto const& c) noexcept -> EndpointL3Options const& { return c.l3; }, config);
