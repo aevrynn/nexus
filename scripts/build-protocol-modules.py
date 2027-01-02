@@ -17,6 +17,8 @@ import tempfile
 from protocol_toolchain import (DEPENDENCIES, PLATFORMS, PLUGINS, ROOT, Toolchain,
                                 argon2_archive, dependency_root, mcpp_inputs)
 
+MODULE_IMPORT = re.compile(r"^\s*(?:export\s+)?import\s+([\w.]+)\s*;", re.M)
+
 
 def libraries(target, selected):
     result, seen = {}, set()
@@ -109,7 +111,7 @@ def units(folder, directory, name):
         module = declaration[1]
         if (module != prefix and not module.startswith(prefix + ".")) or (path.name == "plugin.cppm" and module != prefix):
             raise ValueError(f"{path}: invalid plugin module {module}")
-        imports = set(re.findall(r"^\s*(?:export\s+)?import\s+([\w.]+)\s*;", content, re.M))
+        imports = set(MODULE_IMPORT.findall(content))
         key = module if interface else path.name
         if key in sources:
             raise ValueError(f"{path}: duplicate unit {key}")
@@ -128,9 +130,15 @@ def build(toolchain, names, declarations, args):
     order = TopologicalSorter()
     tasks = {"std": (toolchain.standard_library,)}
     order.add("std")
+    sdk_imports = {}
     for dep, source in modules.items():
-        tasks[dep] = toolchain.interface, source, dep, local, common
-        order.add(dep, "std")
+        imports = set(MODULE_IMPORT.findall(source.read_text(encoding="utf-8"))) - {"std"}
+        if missing := imports - modules.keys():
+            raise ValueError(f"{source.name}: undeclared import {', '.join(sorted(missing))}")
+        sdk_imports[dep] = imports
+        flags = [*common, f"-fprebuilt-module-path={local}"]
+        tasks[dep] = toolchain.interface, source, dep, local, flags
+        order.add(dep, "std", *sorted(imports))
     archives = {}
     if "argon2" in external:
         archives["argon2"] = argon2_archive(toolchain, external["argon2"], order, tasks)
@@ -149,6 +157,9 @@ def build(toolchain, names, declarations, args):
                 flags += ["-I", external[dep] / "include"]
                 if dep in archives:
                     libs.append(archives[dep])
+        for dep in public - {"std"}:
+            if missing := sdk_imports[dep] - public:
+                raise ValueError(f"{name}: missing SDK dependencies {', '.join(sorted(missing))}")
         sources = units(args.source_root / folder, directory, name)
         for key, (source, imports) in sources.items():
             if missing := imports - public - sources.keys():
