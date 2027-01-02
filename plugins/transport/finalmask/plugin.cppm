@@ -1,8 +1,11 @@
 module;
 #include <nexus/protocol_datagram_transform.h>
+#include <nexus/protocol_stream_transform.h>
 export module plugin.finalmask;
 import std;
 import plugin.finalmask.udp_config;
+import plugin.finalmask.options;
+import plugin.finalmask.tcp;
 import plugin.sdk.bytes;
 
 namespace {
@@ -11,17 +14,6 @@ namespace {
             std::array<std::uint8_t, 2> b{};
             (void)crypto.host->secure_random(b.data(), b.size());
             return static_cast<std::uint16_t>((std::uint16_t{b[0]} << 8) | b[1]);
-        }
-        auto random_u32(nx_key_services_v1 const& crypto) noexcept -> std::uint32_t {
-            std::array<std::uint8_t, 4> b{};
-            (void)crypto.host->secure_random(b.data(), b.size());
-            return (std::uint32_t{b[0]} << 24) | (std::uint32_t{b[1]} << 16) |
-                   (std::uint32_t{b[2]} << 8) | std::uint32_t{b[3]};
-        }
-        auto random_in_range(nx_key_services_v1 const& crypto, Range r) noexcept -> std::uint32_t {
-            if (r.to <= r.from) return r.from;
-            auto span = static_cast<std::uint64_t>(r.to - r.from) + 1u;
-            return r.from + static_cast<std::uint32_t>(random_u32(crypto) % span);
         }
         inline auto encode_dns_qname(std::string_view domain) -> std::vector<std::uint8_t> {
             if (domain.empty()) domain = "www.baidu.com";
@@ -333,7 +325,10 @@ namespace {
 
     constexpr nx_datagram_transform_v1 transform{NX_DATAGRAM_TRANSFORM_ABI, sizeof(nx_datagram_transform_v1),
         configure, release, open, close, encode, decode, noise};
-    constexpr nx_extension extensions[]{{NX_DATAGRAM_TRANSFORM_EXTENSION, &transform}};
+    const nx_extension extensions[]{
+        {NX_DATAGRAM_TRANSFORM_EXTENSION, &transform},
+        {NX_STREAM_TRANSFORM_EXTENSION, &nexus::finalmask::stream_transform},
+    };
     constexpr nx_protocol_v4 descriptor{
         .version = NX_PROTOCOL_ABI,
         .size = sizeof(nx_protocol_v4),

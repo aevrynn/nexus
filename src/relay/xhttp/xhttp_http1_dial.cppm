@@ -153,7 +153,7 @@ namespace relay::http_channel {
         auto ech = quic_ech::Profile::load(settings->ech, settings->server_name, dns_available);
         if (!ech) return std::unexpected(std::move(ech.error()));
         peer.ech = std::move(*ech);
-        auto tls = plugin::load_tls(plugin::TlsSettings{*settings}, protocol, settings->record_size_limit, nullptr);
+        auto tls = plugin::load_tls(plugin::TlsSettings{*settings}, protocol, settings->record_size_limit);
         if (!tls) return std::unexpected(std::move(tls.error()));
         peer.tls.emplace(std::move(*tls));
         if (peer.endpoint.version == xhttp::HttpVersion::http3)

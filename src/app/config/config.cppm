@@ -10,7 +10,6 @@ import rules;
 export import dns.policy;
 export import quic.receive_windows;
 export import xhttp.config;
-export import net.finalmask_config;
 export import config.extra_types;
 export import config.dns_extra_types;
 export import config.group_types;
@@ -81,7 +80,7 @@ export namespace config {
         std::optional<std::size_t> bootstrap_index, detour_index;
         TcpSocketOptions tcp_options;
         QuicEchOptions ech;
-        utility::IndirectOptional<config::FinalMask> finalmask;
+        utility::IndirectOptional<config::CarrierTransforms> finalmask;
         PluginSpec plugin;
         bool udp = true;
         auto operator==(QuicAppOutbound const&) const -> bool = default;
@@ -99,7 +98,7 @@ export namespace config {
         std::size_t native_bytes=8*1024*1024;
         std::optional<TcpProxyTls> tls;
         std::optional<PluginSpec> plugin;
-        utility::IndirectOptional<config::FinalMask> finalmask;
+        utility::IndirectOptional<config::CarrierTransforms> finalmask;
         utility::IndirectOptional<HttpChannelProfile> http_channel;
         std::optional<MultiplexConfig> multiplex;
         utility::IndirectOptional<HttpTunnelTransport> http_tunnel;

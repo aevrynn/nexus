@@ -12,7 +12,7 @@ namespace config {
     auto parse_plugin_spec(Node&, std::optional<PluginSpec>&) -> std::expected<void, std::string>;
     auto parse_password_tls_inbound(Node const&, std::string_view, InboundConfig&) -> std::expected<std::uint16_t, std::string>;
     auto parse_stream_inbound(Node&, std::string_view, InboundConfig&) -> std::expected<std::uint16_t, std::string>;
-    auto parse_finalmask(g::KdlNode const&) -> std::expected<config::FinalMask, std::string>;
+    auto parse_finalmask(g::KdlNode const&) -> std::expected<config::CarrierTransforms, std::string>;
     auto http3_datagram_transport(Node const&, std::string_view) -> bool;
     auto parse_http3_listener(Node&, InboundConfig&) -> std::expected<std::uint16_t, std::string>;
     auto parse_snell_inbound(Node&, InboundConfig&) -> std::expected<std::uint16_t, std::string>;

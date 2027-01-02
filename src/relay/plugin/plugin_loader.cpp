@@ -23,6 +23,7 @@ import quic.transport_options;
 import tls.profiles;
 import tls.server_credential;
 import tls.fingerprint;
+import net.stream_transform;
 #endif
 import crypto;
 import relay.plugin_keys;
@@ -37,7 +38,7 @@ namespace relay::plugin {
 
 #if defined(NEXUS_PLUGIN_TLS) || defined(NEXUS_PLUGIN_QUIC) || defined(MCPP_FEATURE_TLS_DIAL)
     auto load_tls(TlsSettings const& tls_cfg, std::string_view default_alpn,
-                  std::optional<std::uint16_t> limit, config::FinalMask const* mask)
+                  std::optional<std::uint16_t> limit, net::StreamTransformProfile transform)
         -> std::expected<tls::ShapedClientProfile, std::string> {
 
         std::vector<std::string_view> custom_protocols;
@@ -58,7 +59,7 @@ namespace relay::plugin {
             .max_bytes = tls_cfg.tls_fragment.max_bytes,
             .fallback_delay_ms = tls_cfg.tls_fragment.fallback_delay_ms,
         };
-        if (mask && mask->has_tcp()) identity->finalmask_tcp = mask->tcp;
+        identity->transform = std::move(transform);
         return tls::ShapedClientProfile::create(std::move(*identity), tls_cfg.fingerprint, limit);
     }
 #endif

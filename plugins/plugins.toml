@@ -138,7 +138,7 @@ family = "transport"
 feature = "finalmask"
 platforms = ["linux", "android", "windows"]
 dependencies = ["plugin.sdk.bytes"]
-type.finalmask = { transport = ["tuic", "tuic-client", "hy2-cli", "hy2-client"] }
+type.finalmask = { transport = ["vless", "vless-client", "trojan", "trojan-client", "anytls", "anytls-client", "tuic", "tuic-client", "hy2-cli", "hy2-client"] }
 
 [module.xhttp]
 family = "transport"

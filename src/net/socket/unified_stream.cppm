@@ -143,6 +143,8 @@ export namespace net {
             kind_ = Kind::none; tcp_ = nullptr; fast_ = nullptr; lower_ptr_ = nullptr; lower_ops_ = nullptr;
         }
 
+        [[nodiscard]] auto physical_socket() const noexcept -> corosio::tcp_socket* { return tcp_; }
+
         [[nodiscard]] auto native_handle() const noexcept -> int {
             return kind_ == Kind::tcp && tcp_ ? static_cast<int>(tcp_->native_handle()) : -1;
         }

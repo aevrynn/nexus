@@ -34,6 +34,7 @@ import :stream_constraints;
 #ifdef NEXUS_PLUGIN_TLS
 import httpupgrade;
 import :secure_proxy;
+import relay.stream_transform;
 import :transport_helpers;
 #endif
 #ifdef MCPP_FEATURE_PACKET_FILTER
@@ -396,8 +397,10 @@ namespace relay::tcp_proxy_detail {
             if (config.transport || config.finalmask) {
                 profile->plain = std::make_unique<PlainTransport>();
                 if (config.finalmask) {
-                    if (!config.finalmask->has_tcp()) return std::unexpected("missing TCP FinalMask");
-                    profile->plain->mask = config.finalmask->tcp;
+                    if (!config.finalmask->has_tcp()) return std::unexpected("missing stream transform options");
+                    auto transform = stream_transform::load(config.finalmask->tcp);
+                    if (!transform) return std::unexpected(std::move(transform.error()));
+                    profile->plain->transform = std::move(*transform);
                 }
                 if (config.transport) {
                     auto hu = transport_detail::compile_httpupgrade(*config.transport, true, config.host);

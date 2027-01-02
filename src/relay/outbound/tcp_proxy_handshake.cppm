@@ -15,13 +15,13 @@ import :tunnel_facade;
 import :internal_decls;
 #ifdef NEXUS_PLUGIN_TLS
 import httpupgrade;
-import net.finalmask_config;
+import net.stream_transform;
 #endif
 
 namespace relay::tcp_proxy_detail {
 #ifdef NEXUS_PLUGIN_TLS
     struct PlainTransport {
-        std::vector<net::finalmask::TcpMaskEntry> mask;
+        net::StreamTransformProfile transform;
         std::unique_ptr<httpupgrade::Profile> upgrade;
     };
 #endif

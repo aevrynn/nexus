@@ -9,7 +9,8 @@ import websocket.stream;
 import net.packet_ports;
 import net.unified_stream;
 import net.socket_stream;
-import net.finalmask_tcp;
+import net.stream_transform;
+import relay.stream_transform;
 import tls.byte_stream;
 import tls.profiles;
 import tls.server_credential;
@@ -52,10 +53,15 @@ namespace relay {
                 ~Close() { session.close(); session.done = true; }
             } close{session};
             auto deadline = session.started + std::chrono::seconds(10);
-            std::optional<net::finalmask::TcpMaskStream<corosio::tcp_socket>> masked;
+            net::UnifiedStreamSocket lower;
+            std::optional<net::StreamTransform> transformed;
             net::UnifiedStreamSocket socket;
-            if (profile.mask.empty()) socket.bind(session.client);
-            else socket.bind(masked.emplace(session.client, profile.mask));
+            if (!profile.transform) socket.bind(session.client);
+            else {
+                lower.bind(session.client);
+                if (!transformed.emplace(lower, profile.transform)) co_return;
+                socket.bind(*transformed);
+            }
             if (!profile.reality && !profile.credential && !profile.atomic_credential) {
                 net::SocketByteStream stream(socket);
                 if (!profile.transport) {
@@ -75,7 +81,7 @@ namespace relay {
                 socket, std::move(established->records), std::move(established->unread));
             if (!established->release_unread_reservation()) co_return;
 #ifdef NEXUS_ENABLE_KTLS
-            if (!profile.http_tunnel && !profile.transport && profile.mask.empty() &&
+            if (!profile.http_tunnel && !profile.transport && !profile.transform &&
                 (!profile.policy.filter || !(profile.policy.filter->requirements & NX_REQUIRE_DETACHABLE)))
                 (void)connection.try_enable_ktls(tls::ApplicationRole::server);
 #endif
@@ -122,8 +128,10 @@ namespace relay {
             }); !result) return result;
         if (cfg.finalmask) {
             if (cfg.reality || cfg.http_channel || !cfg.finalmask->has_tcp())
-                return std::unexpected("FinalMask TCP requires a compatible byte stream");
-            profile.mask = cfg.finalmask->tcp;
+                return std::unexpected("stream transform requires a compatible byte stream");
+            auto transform = stream_transform::load(cfg.finalmask->tcp);
+            if (!transform) return std::unexpected(std::move(transform.error()));
+            profile.transform = std::move(*transform);
         }
         if (filter && filter->packets && !preflight)
             profile.handover = std::make_unique<net::channel::ServerDirect::Handover>();

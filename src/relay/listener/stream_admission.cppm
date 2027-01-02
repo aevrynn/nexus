@@ -3,6 +3,7 @@
 module relay:stream_admission;
 import std;
 import net.unified_stream;
+import net.stream_transform;
 import functional;
 import net.packet_ports;
 import config;
@@ -41,7 +42,7 @@ namespace relay::admission {
         std::vector<config::FallbackTarget> overrides;
         TrafficProtocol tcp, udp;
         std::optional<RealityTcpProfile> reality;
-        std::vector<net::finalmask::TcpMaskEntry> mask;
+        net::StreamTransformProfile transform;
         std::unique_ptr<net::channel::ServerDirect::Handover> handover;
     };
 

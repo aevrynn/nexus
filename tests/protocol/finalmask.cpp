@@ -4,11 +4,20 @@ import config;
 import corosio;
 import net.datagram_driver;
 import net.finalmask_config;
-import net.finalmask_tcp;
+import net.stream_transform;
+import net.unified_stream;
+import config.kdl_common;
+import relay.stream_transform;
 import net.finalmask_udp;
 
 namespace {
     namespace fm = net::finalmask;
+
+    auto transform(std::string_view text) -> std::expected<net::StreamTransformProfile, std::string> {
+        auto options = config::kdl::OptionBlock::parse(text);
+        if (!options) return std::unexpected(std::move(options.error()));
+        return relay::stream_transform::load({"module:finalmask", std::move(*options)});
+    }
 
     auto read_exact_sock(corosio::tcp_socket& sock, std::size_t n) -> capy::task<std::optional<std::vector<std::uint8_t>>> {
         std::vector<std::uint8_t> out(n);
@@ -72,9 +81,11 @@ namespace {
             if (cli.open()) co_return capy::results<>{};
             auto [cec] = co_await cli.connect(ep);
             if (cec) co_return capy::results<>{};
-            fm::TcpMaskEntry entry{fm::TcpMaskKind::fragment, fm::TcpFragmentConfig{
-                .tls_hello_only = true, .length = {10, 20}, .interval_ms = {0, 0}, .max_split = 0}, {}};
-            fm::TcpMaskStream<corosio::tcp_socket> masked(cli, std::span(&entry, 1));
+            auto profile = transform(R"(fragment packets="tlshello" length="10-20")");
+            if (!profile) co_return capy::results<>{};
+            net::UnifiedStreamSocket socket;
+            socket.bind(cli);
+            net::StreamTransform masked(socket, *profile);
             cli_ok = co_await masked.send(tls_rec);
             co_return capy::results<>{};
         };
@@ -91,19 +102,16 @@ namespace {
         auto ep = acceptor.local_endpoint();
         corosio::tcp_socket srv(io), cli(io);
 
-        fm::TcpHeaderConfig inner_hdr{};
-        inner_hdr.send_prefix = {0xde, 0xad, 0xbe, 0xef};
-        inner_hdr.recv_strip_bytes = 4;
-
-        std::vector<fm::TcpMaskEntry> cli_chain{
-            {fm::TcpMaskKind::header, {}, inner_hdr},
-            {fm::TcpMaskKind::header, {}, fm::TcpHeaderConfig::http_request("cdn.example.com", "/stream")},
-            {fm::TcpMaskKind::fragment, fm::TcpFragmentConfig{.tls_hello_only = false, .packets = {1, 1}, .length = {12, 24}}, {}},
-        };
-        std::vector<fm::TcpMaskEntry> srv_chain{
-            {fm::TcpMaskKind::header, {}, inner_hdr},
-            {fm::TcpMaskKind::header, {}, fm::TcpHeaderConfig::http_response()},
-        };
+        auto client_profile = transform(R"(
+header type="raw" prefix-hex="deadbeef" strip-bytes=4
+header type="http" host="cdn.example.com" path="/stream"
+fragment packets="1" length="12-24"
+)");
+        auto server_profile = transform(R"(
+header type="raw" prefix-hex="deadbeef" strip-bytes=4
+header type="http" role="response"
+)");
+        if (!client_profile || !server_profile) co_return false;
 
         constexpr std::string_view kReq = "finalmask-tcp-request-payload-0123456789";
         constexpr std::string_view kResp = "finalmask-tcp-response-payload-9876543210";
@@ -112,7 +120,9 @@ namespace {
         auto server_coro = [&]() -> capy::task<capy::results<>> {
             auto [aec] = co_await acceptor.accept(srv);
             if (aec) co_return capy::results<>{};
-            fm::TcpMaskStream<corosio::tcp_socket> masked(srv, srv_chain);
+            net::UnifiedStreamSocket socket;
+            socket.bind(srv);
+            net::StreamTransform masked(socket, *server_profile);
             auto got = co_await read_exact_mask(masked, kReq.size());
             if (!got || !std::ranges::equal(*got, std::as_bytes(std::span(kReq)) | std::views::transform([](std::byte b) { return std::to_integer<std::uint8_t>(b); })))
                 co_return capy::results<>{};
@@ -125,7 +135,9 @@ namespace {
             if (cli.open()) co_return capy::results<>{};
             auto [cec] = co_await cli.connect(ep);
             if (cec) co_return capy::results<>{};
-            fm::TcpMaskStream<corosio::tcp_socket> masked(cli, cli_chain);
+            net::UnifiedStreamSocket socket;
+            socket.bind(cli);
+            net::StreamTransform masked(socket, *client_profile);
             auto req_bytes = std::span(reinterpret_cast<std::uint8_t const*>(kReq.data()), kReq.size());
             if (!co_await masked.send(req_bytes)) co_return capy::results<>{};
             auto got = co_await read_exact_mask(masked, kResp.size());
@@ -289,7 +301,7 @@ routing { final "vless-fm" }
         auto parsed = config::parse_kdl(kdl);
         if (!parsed || parsed->tcp_proxy_outbounds.size() != 1 || !parsed->tcp_proxy_outbounds[0].config.finalmask) return 24;
         auto const& f = *parsed->tcp_proxy_outbounds[0].config.finalmask;
-        if (f.tcp.size() != 2 || f.udp.nodes().size() != 4 || !f.tcp[1].fragment.tls_hello_only || f.tcp[1].fragment.max_split != 8) return 25;
+        if (f.tcp.options.nodes().size() != 2 || f.udp.options.nodes().size() != 4) return 25;
     }
 
     // 4. Real loopback TCP tests (tlshello record split + stacked header/fragment chain).

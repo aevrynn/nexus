@@ -11,7 +11,7 @@ namespace config {
     auto parse_stream_transport(Node const&, bool)
         -> std::expected<std::variant<HttpUpgradeTransport, HttpTunnelTransport, HttpChannelProfile>, std::string>;
     auto parse_inbound_multiplex(Node const&) -> std::expected<InboundMultiplexConfig,std::string>;
-    auto parse_finalmask(Node const&) -> std::expected<config::FinalMask,std::string>;
+    auto parse_finalmask(Node const&) -> std::expected<config::CarrierTransforms,std::string>;
 
     [[gnu::cold]] auto parse_reality_client(Node const& field) -> std::expected<RealityClient, std::string> {
         if (field.tag || !field.arguments.empty() || !field.properties.empty()) return error("invalid TLS REALITY");

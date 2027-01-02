@@ -4,7 +4,6 @@ import std;
 import platform.ip_address;
 import quic.receive_windows;
 import xhttp.config;
-export import net.finalmask_config;
 import config.extra_types;
 import config.kdl_common;
 import config.tun_types;
@@ -50,12 +49,16 @@ export namespace config {
         std::string username;
         std::string password_file;
     };
-    struct FinalMask {
-        std::vector<net::finalmask::TcpMaskEntry> tcp;
-        kdl::OptionBlock udp;
-        auto has_tcp() const noexcept -> bool { return !tcp.empty(); }
-        auto has_udp() const noexcept -> bool { return bool(udp); }
-        auto operator==(FinalMask const&) const noexcept -> bool = default;
+    struct TransformOptions {
+        std::string library;
+        kdl::OptionBlock options;
+        auto operator==(TransformOptions const&) const noexcept -> bool = default;
+    };
+    struct CarrierTransforms {
+        TransformOptions tcp, udp;
+        auto has_tcp() const noexcept -> bool { return bool(tcp.options); }
+        auto has_udp() const noexcept -> bool { return bool(udp.options); }
+        auto operator==(CarrierTransforms const&) const noexcept -> bool = default;
     };
     struct HttpUpgradeTransport {
         struct Header { std::string name, value; };
@@ -97,7 +100,7 @@ export namespace config {
         bool cert_hot_reload = false;
         std::optional<RealityServer> reality;
         std::optional<HttpChannelProfile> http_channel;
-        std::optional<config::FinalMask> finalmask;
+        std::optional<config::CarrierTransforms> finalmask;
         std::optional<FallbackTarget> fallback;
         std::vector<std::pair<std::string, FallbackTarget>> fallback_for_alpn;
     };
@@ -127,7 +130,7 @@ export namespace config {
         std::string certificate_provider, ech_key_file;
         bool cert_hot_reload = false;
         ListenOptions listen{};
-        std::optional<config::FinalMask> finalmask;
+        std::optional<config::CarrierTransforms> finalmask;
         PluginSpec plugin;
         std::vector<std::string> principals;
     };

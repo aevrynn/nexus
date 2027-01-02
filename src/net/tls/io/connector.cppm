@@ -10,7 +10,7 @@ import net.tcp_connect;
 import net.connect_stage;
 import net.tcp_fast_open_stream;
 import net.unified_stream;
-import net.finalmask_tcp;
+import net.stream_transform;
 import platform.wall_clock;
 import quic.ech_config;
 import capy;
@@ -197,8 +197,7 @@ export namespace tls::detail {
             guard.done=true;co_return ConnectResult::connected;
         }
     };
-    // Dial owns candidate selection and retries. Sharing its stream type
-    // keeps TLS record I/O independent of the resolver and dialing strategy.
+    // The shared stream type keeps TLS independent of dialing and retry policy.
     template<class Dial,class Profile>
     class LayerConnector {
     public:
@@ -255,7 +254,7 @@ export namespace tls::detail {
         void* source;
         void (*cancel)(void*) noexcept;
         Handshake (*handshake)(void*, HandshakeTime const&, corosio::endpoint const*, quic::EchConfig const*);
-        std::span<net::finalmask::TcpMaskEntry const> mask{};
+        net::StreamTransformProfile const* transform{};
         net::ConnectStage* progress{};
         corosio::endpoint const* (*fixed)(void*){};
         capy::task<Addresses> (*resolve)(void*, Time){};
@@ -276,26 +275,29 @@ export namespace tls::detail {
         std::optional<corosio::tcp_socket> tcp_;
         std::unique_ptr<net::FastOpenStream> fast_;
         net::UnifiedStreamSocket inner_socket_, socket_;
-        std::unique_ptr<net::finalmask::TcpMaskStream<net::UnifiedStreamSocket>> tcp_mask_;
+        std::unique_ptr<net::StreamTransform> transform_;
         std::unique_ptr<ClientConnection<net::UnifiedStreamSocket>> owner_;
         bool starting_=false,canceled_=false;
 
         auto reset_physical() noexcept -> void {
             owner_.reset();
             socket_.reset();
-            tcp_mask_.reset();
+            transform_.reset();
             inner_socket_.reset();
             fast_.reset();
             tcp_.reset();
         }
-        auto bind_transport(Dial const& dial) -> void {
-            auto& target = dial.mask.empty() ? socket_ : inner_socket_;
+        auto bind_transport(Dial const& dial) -> bool {
+            bool const transformed = dial.transform && bool(*dial.transform);
+            auto& target = transformed ? inner_socket_ : socket_;
             if (tcp_) target.bind(*tcp_);
             else if (fast_) target.bind(*fast_);
             else dial.bind(dial.source, target);
-            if (dial.mask.empty()) return;
-            tcp_mask_ = std::make_unique<net::finalmask::TcpMaskStream<net::UnifiedStreamSocket>>(target, dial.mask);
-            socket_.bind(*tcp_mask_);
+            if (!transformed) return true;
+            transform_ = std::make_unique<net::StreamTransform>(target, *dial.transform);
+            if (!*transform_) return false;
+            socket_.bind(*transform_);
+            return true;
         }
     public:
         using Socket = net::UnifiedStreamSocket;
@@ -306,7 +308,6 @@ export namespace tls::detail {
             if (resolver) resolver->cancel();
             if (owner_) owner_->cancel();
             socket_.cancel();
-            if (tcp_mask_) tcp_mask_->cancel();
             if (tcp_) tcp_->cancel();
             if (fast_) fast_->cancel();
         }
@@ -336,11 +337,11 @@ export namespace tls::detail {
                 retry_ech.emplace(std::move(*parsed));
                 return &*retry_ech;
             };
-            // The mutually exclusive paths share one owned address list.
             net::DialCandidates addresses;
             std::span<corosio::endpoint const> candidates;
-            if (mode_ == TransportMode::layered) bind_transport(dial);
-            else if (auto* ep = dial.fixed ? dial.fixed(dial.source) : nullptr) candidates = {ep, 1};
+            if (mode_ == TransportMode::layered) {
+                if (!bind_transport(dial)) co_return ConnectResult::failed;
+            } else if (auto* ep = dial.fixed ? dial.fixed(dial.source) : nullptr) candidates = {ep, 1};
             else {
                 dial.stage(net::ConnectStage::bootstrap);
                 auto resolved = co_await dial.resolve(dial.source, deadline);
@@ -402,9 +403,8 @@ export namespace tls::detail {
                     }
                     dial.stage(net::ConnectStage::tls);
                     platform::tune_tcp_low_latency(tcp_->native_handle());
-                    bind_transport(dial);
+                    if (!bind_transport(dial)) co_return ConnectResult::failed;
                 } else if (mode_ == TransportMode::fast_open) {
-                    // Only ECH retry can need this list after the first write.
                     if (candidates.size() == 1)
                         fast_ = std::make_unique<net::FastOpenStream>(context_, candidates.front(), deadline, options_);
                     else if (active_ech && !ech_retried)
@@ -413,7 +413,7 @@ export namespace tls::detail {
                         candidates = {};
                         fast_ = std::make_unique<net::FastOpenStream>(context_, std::move(addresses.endpoints), deadline, options_);
                     }
-                    bind_transport(dial);
+                    if (!bind_transport(dial)) co_return ConnectResult::failed;
                 }
                 owner_ = std::make_unique<ClientConnection<Socket>>(socket_, std::move(*hs));
                 auto ready = co_await owner_->start();
@@ -475,7 +475,7 @@ export namespace tls::detail {
                 [](void* p, HandshakeTime const& time, corosio::endpoint const* ep, quic::EchConfig const* config) {
                     return time.begin(self(p).profile_, ep, config);
                 }};
-            if constexpr (requires { profile_.finalmask_tcp(); }) dial.mask = profile_.finalmask_tcp();
+            if constexpr (requires { profile_.stream_transform(); }) dial.transform = &profile_.stream_transform();
             if (auto* lower = std::get_if<Lower>(&source_)) {
                 if constexpr (requires { lower->connect_stage(); }) dial.progress = &lower->connect_stage();
                 dial.bind = [](void* p, Socket& socket) { socket.bind(std::get<Lower>(self(p).source_)); };

@@ -8,13 +8,13 @@ version = "0.1.0"
 nexus = { path = "../..", features = ["vless", "snell", "masque-core", "trojan", "anytls", "wireguard"] }
 net-core = { path = "../../src/net/core", features = ["http3-datagram-wire", "datagram-driver"] }
 protocols = { path = "../../src/protocols", features = ["plugin-keys"] }
-relay-runtime = { path = "../../src/relay" }
+relay-runtime = { path = "../../src/relay", features = ["stream-transform"] }
 
 [features]
 ss-relay = ["nexus/ss2022"]
 
 [build]
-sources = ["finalmask_udp_fixture.cppm"]
+sources = ["finalmask_fixture_config.cppm", "finalmask_udp_fixture.cppm"]
 
 [test]
 discover = [

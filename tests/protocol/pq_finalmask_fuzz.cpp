@@ -8,7 +8,10 @@ import crypto.mldsa;
 import crypto.mlkem;
 import encoding.base64;
 import net.finalmask_config;
-import net.finalmask_tcp;
+import net.stream_transform;
+import net.unified_stream;
+import config.kdl_common;
+import relay.stream_transform;
 import net.finalmask_udp;
 import net.socket_stream;
 import sniff.tls;
@@ -22,6 +25,12 @@ import relay.plugin;
 
 namespace {
     namespace fm = net::finalmask;
+
+    auto transform(std::string_view text) -> std::expected<net::StreamTransformProfile, std::string> {
+        auto options = config::kdl::OptionBlock::parse(text);
+        if (!options) return std::unexpected(std::move(options.error()));
+        return relay::stream_transform::load({"module:finalmask", std::move(*options)});
+    }
     namespace enc = nexus::vless::encryption;
 
     struct Rng {
@@ -84,6 +93,8 @@ namespace {
     auto fuzz_finalmask_tcp_malformed(corosio::io_context& io, Rng& rng) -> capy::task<bool> {
         // Send truncated / delimiter-missing / oversized garbage into HTTP TCP FinalMask reader;
         // must fail cleanly without hanging or OOM.
+        auto profile = transform(R"(header type="http" role="response")");
+        if (!profile) co_return false;
         auto run_case = [&](std::vector<std::uint8_t> garbage) -> capy::task<bool> {
             corosio::tcp_acceptor acc(io);
             if (acc.open() || acc.bind({corosio::ipv4_address::loopback(), 0}) || acc.listen()) co_return false;
@@ -93,8 +104,9 @@ namespace {
             auto server_coro = [&]() -> capy::task<capy::results<>> {
                 auto [aec] = co_await acc.accept(srv);
                 if (aec) co_return capy::results<>{};
-                fm::TcpMaskEntry e{fm::TcpMaskKind::header, {}, fm::TcpHeaderConfig::http_response()};
-                fm::TcpMaskStream<corosio::tcp_socket> masked(srv, std::span(&e, 1));
+                net::UnifiedStreamSocket socket;
+                socket.bind(srv);
+                net::StreamTransform masked(socket, *profile);
                 std::array<std::uint8_t, 64> tmp{};
                 auto r = co_await masked.read(tmp);
                 reader_rejected = (!r || *r == 0);

@@ -57,7 +57,7 @@ export namespace relay::quic_app {
             return load(outbound.plugin, false, outbound.finalmask ? &*outbound.finalmask : nullptr);
         }
         [[nodiscard]] static auto load(config::PluginSpec const& spec, bool server,
-                                       config::FinalMask const* mask)
+                                       config::CarrierTransforms const* mask)
             -> std::expected<std::unique_ptr<Binding>, std::string> {
             auto const role = server ? NX_INBOUND : NX_OUTBOUND;
             auto prepared = RoleBinding::prepare(spec, role);
@@ -104,7 +104,7 @@ export namespace relay::quic_app {
             if (s.max_sessions) t.max_sessions = s.max_sessions;
             binding->overhead = s.prefix;
             if (mask && mask->has_udp()) {
-                auto transform = datagram_transform::Profile::load("module:finalmask", mask->udp);
+                auto transform = datagram_transform::Profile::load(mask->udp.library, mask->udp.options);
                 if (!transform) return std::unexpected(std::move(transform.error()));
                 binding->overhead += transform->overhead();
                 binding->mask = std::move(*transform);

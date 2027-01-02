@@ -15,6 +15,8 @@ import :multiplex_client;
 import std;
 import config;
 import relay.plugin;
+import relay.stream_transform;
+import net.stream_transform;
 import httpupgrade;
 import tls.profiles;
 import tls.fingerprint;
@@ -38,13 +40,19 @@ namespace relay::tcp_proxy_detail {
             if (!compiled) return std::unexpected(std::move(compiled.error()));
             transport = std::make_unique<httpupgrade::Profile>(std::move(*compiled));
         }
-        auto const* mask = cfg.finalmask ? &*cfg.finalmask : nullptr;
+        net::StreamTransformProfile transform;
+        if (cfg.finalmask) {
+            if (!cfg.finalmask->has_tcp()) return std::unexpected("missing stream transform options");
+            auto loaded = stream_transform::load(cfg.finalmask->tcp);
+            if (!loaded) return std::unexpected(std::move(loaded.error()));
+            transform = std::move(*loaded);
+        }
         if (source.reality) {
-            auto authenticated = tls_dial::AuthenticatedProfile::load(source, alpn, mask);
+            auto authenticated = tls_dial::AuthenticatedProfile::load(source, alpn, std::move(transform));
             if (!authenticated) return std::unexpected(std::move(authenticated.error()));
             p->tls_profile.emplace(std::move(*authenticated), std::move(*ech), std::move(transport));
         } else {
-            auto shaped = plugin::load_tls(plugin::TlsSettings{source}, alpn, source.record_size_limit, mask);
+            auto shaped = plugin::load_tls(plugin::TlsSettings{source}, alpn, source.record_size_limit, std::move(transform));
             if (!shaped) return std::unexpected(std::move(shaped.error()));
             p->tls_profile.emplace(std::move(*shaped), std::move(*ech), std::move(transport));
         }

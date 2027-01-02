@@ -1,6 +1,7 @@
 module relay:reality_client;
 import std;
 import config;
+import net.stream_transform;
 import crypto;
 import reality.client;
 import tls.client_handshake_io;
@@ -33,7 +34,7 @@ namespace relay::tls_dial {
 
     public:
         [[nodiscard]] static auto load(config::TcpProxyTls const& source, std::string_view default_alpn,
-                                       config::FinalMask const* mask = nullptr)
+                                       net::StreamTransformProfile transform = {})
             -> std::expected<AuthenticatedProfile, std::string> {
             if (!source.reality || source.server_name.empty() || !source.ca_file.empty() ||
                 source.ech.dns || !source.ech.config_file.empty() || !source.certificate_sha256.empty() ||
@@ -57,7 +58,7 @@ namespace relay::tls_dial {
             profile.hybrid_only = source.key_exchange == config::TlsKeyExchange::x25519_mlkem768_only;
             profile.alpn = source.alpn;
             if (profile.alpn.empty() && !default_alpn.empty()) profile.alpn.emplace_back(default_alpn);
-            if (mask && mask->has_tcp()) profile.finalmask_tcp = mask->tcp;
+            profile.transform = std::move(transform);
             auto const& frag = source.tls_fragment;
             profile.tls_fragment = {.enabled = frag.enabled, .record_fragment = frag.record_fragment,
                 .min_bytes = frag.min_bytes, .max_bytes = frag.max_bytes, .fallback_delay_ms = frag.fallback_delay_ms};
@@ -143,9 +144,8 @@ namespace relay::tls_dial {
         explicit Attempt(Profile const& profile) noexcept : ordinary(profile.regular()), custom(profile.authenticated()) {}
         explicit Attempt(tls::ShapedClientProfile const& profile) noexcept : ordinary(&profile), custom(nullptr) {}
 
-        [[nodiscard]] auto finalmask_tcp(this Attempt const& self) noexcept -> std::span<net::finalmask::TcpMaskEntry const> {
-            return self.ordinary ? self.ordinary->finalmask_tcp() :
-                                   std::span<net::finalmask::TcpMaskEntry const>(self.custom->profile().finalmask_tcp);
+        [[nodiscard]] auto stream_transform(this Attempt const& self) noexcept -> net::StreamTransformProfile const& {
+            return self.ordinary ? self.ordinary->stream_transform() : self.custom->profile().transform;
         }
         [[nodiscard]] auto handshake(this Attempt const& self, std::uint64_t now, std::uint64_t until, std::int64_t time,
                                      std::span<std::uint8_t const> target = {}, quic::EchConfig const* ech = nullptr)

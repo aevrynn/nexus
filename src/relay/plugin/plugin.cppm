@@ -18,6 +18,7 @@ import quic.transport_options;
 #endif
 #if defined(NEXUS_PLUGIN_TLS) || defined(NEXUS_PLUGIN_QUIC) || defined(MCPP_FEATURE_TLS_DIAL)
 import tls.profiles;
+import net.stream_transform;
 import tls.server_credential;
 #endif
 import net.datagram_frame;
@@ -61,7 +62,7 @@ export namespace relay::plugin {
               tls_fragment(cfg.tls_fragment), alpn(cfg.alpn) {}
     };
     auto load_tls(TlsSettings const&, std::string_view default_alpn = {},
-                  std::optional<std::uint16_t> limit = {}, config::FinalMask const* mask = nullptr)
+                  std::optional<std::uint16_t> limit = {}, net::StreamTransformProfile transform = {})
         -> std::expected<tls::ShapedClientProfile, std::string>;
 #endif
 #ifdef NEXUS_PLUGIN_QUIC

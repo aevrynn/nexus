@@ -19,7 +19,7 @@ import :tcp_proxy_handshake;
 #ifdef NEXUS_PLUGIN_TLS
 import httpupgrade;
 import httpupgrade.stream;
-import net.finalmask_tcp;
+import net.stream_transform;
 #endif
 
 namespace relay::tcp_proxy_detail {
@@ -38,16 +38,16 @@ namespace relay::tcp_proxy_detail {
         StreamDial dial_;
         std::variant<std::monostate, Native, net::FastOpenStream*, Layered> carrier_;
 #ifdef NEXUS_PLUGIN_TLS
-        struct Masked {
+        struct Transformed {
             net::UnifiedStreamSocket source;
-            net::finalmask::TcpMaskStream<net::UnifiedStreamSocket> mask;
+            net::StreamTransform transform;
             net::UnifiedStreamSocket wrapped;
             net::SocketByteStream<net::UnifiedStreamSocket> stream{wrapped};
-            explicit Masked(PlainTransport const& options) : mask(source, options.mask) {
-                wrapped.bind(mask);
+            explicit Transformed(net::StreamTransformProfile const& profile) : transform(source, profile) {
+                wrapped.bind(transform);
             }
         };
-        std::unique_ptr<Masked> masked_;
+        std::unique_ptr<Transformed> transformed_;
         std::vector<std::uint8_t> prefix_;
         std::size_t offset_ = 0;
 
@@ -64,7 +64,7 @@ namespace relay::tcp_proxy_detail {
         template<class F>
         auto dispatch(F call) {
 #ifdef NEXUS_PLUGIN_TLS
-            if (masked_) return call(masked_->stream);
+            if (transformed_) return call(transformed_->stream);
 #endif
             if (auto* tcp = std::get_if<Native>(&carrier_)) return call(*tcp);
             if (auto* tfo = fast()) return call(*tfo);
@@ -81,7 +81,7 @@ namespace relay::tcp_proxy_detail {
         }
         auto cancel() noexcept -> void {
 #ifdef NEXUS_PLUGIN_TLS
-            if (masked_) masked_->mask.cancel();
+            if (transformed_) transformed_->transform.cancel();
 #endif
             dial_.cancel();
         }
@@ -105,19 +105,20 @@ namespace relay::tcp_proxy_detail {
             using Result = TunnelConnectResult;
             auto mode = detour ? net::StreamCarrier::layered :
                 options.tcp_fast_open.value_or(false) ? net::StreamCarrier::fast_open : net::StreamCarrier::physical;
-            net::UnifiedStreamSocket* masked_source = nullptr;
+            net::UnifiedStreamSocket* transformed_source = nullptr;
 #ifdef NEXUS_PLUGIN_TLS
-            if (profile.plain && !profile.plain->mask.empty()) {
-                masked_ = std::make_unique<Masked>(*profile.plain);
-                masked_source = &masked_->source;
+            if (profile.plain && profile.plain->transform) {
+                transformed_ = std::make_unique<Transformed>(profile.plain->transform);
+                if (!transformed_->transform) co_return Result::failed;
+                transformed_source = &transformed_->source;
             }
 #endif
             auto ready = co_await dial_.connect(session, ctx, mode, profile, options, detour, deadline,
-                                                 masked_source, control);
+                                                 transformed_source, control);
             if (ready != Result::connected) co_return ready;
             if (mode != net::StreamCarrier::fast_open) session.connect_stage = net::ConnectStage::protocol;
             if (mode == net::StreamCarrier::fast_open) carrier_.emplace<net::FastOpenStream*>(&dial_.fast());
-            else if (!masked_source) {
+            else if (!transformed_source) {
                 if (detour) carrier_.emplace<Layered>(dial_);
                 else carrier_.emplace<Native>(dial_.tcp());
             }

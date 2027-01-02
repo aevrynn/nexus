@@ -11,7 +11,7 @@ import tls.fingerprint;
 import tls.server_handshake_io;
 import platform.ip_address;
 import platform.os_fs;
-export import net.finalmask_config;
+import net.stream_transform;
 export import quic.ech_config;
 
 export namespace tls {
@@ -38,7 +38,7 @@ export namespace tls {
         std::vector<std::array<std::uint8_t,32>> certificate_pins;
         OutboundFragmentOptions tls_fragment{};
         SharedClientCredential client_credential{};
-        std::vector<net::finalmask::TcpMaskEntry> finalmask_tcp;
+        net::StreamTransformProfile transform;
 
         [[nodiscard]] auto anchor_views() const noexcept -> std::span<std::span<std::uint8_t const> const> {
             return trust_anchor_views(anchors);
@@ -76,7 +76,7 @@ export namespace tls {
         auto set_client_credential(SharedClientCredential credential) noexcept -> void { profile_.client_credential=std::move(credential); }
         [[nodiscard]] auto client_credential() const noexcept -> SharedClientCredential const& { return profile_.client_credential; }
         [[nodiscard]] auto profile() const noexcept -> ClientProfile const& { return profile_; }
-        [[nodiscard]] auto finalmask_tcp() const noexcept -> std::span<net::finalmask::TcpMaskEntry const> { return profile_.finalmask_tcp; }
+        [[nodiscard]] auto stream_transform() const noexcept -> net::StreamTransformProfile const& { return profile_.transform; }
         [[nodiscard]] auto fingerprint() const noexcept -> Fingerprint { return selected_; }
         auto handshake(std::uint64_t now,std::uint64_t deadline,std::int64_t verification_time,
             std::span<std::uint8_t const> target={},quic::EchConfig const* ech=nullptr) const -> std::expected<ClientHandshakeIo,std::string>;

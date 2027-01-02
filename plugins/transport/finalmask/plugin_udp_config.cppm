@@ -3,16 +3,9 @@ module;
 export module plugin.finalmask.udp_config;
 import std;
 import plugin.sdk.bytes;
+import plugin.finalmask.options;
 
 export namespace nexus::finalmask {
-    struct Range {
-        std::uint32_t from = 0;
-        std::uint32_t to = 0;
-        [[nodiscard]] constexpr auto empty() const noexcept -> bool { return from == 0 && to == 0; }
-        [[nodiscard]] constexpr auto valid() const noexcept -> bool { return from <= to; }
-        auto operator==(Range const&) const -> bool = default;
-    };
-
     enum class UdpMaskKind : std::uint8_t { salamander, header, noise };
     enum class UdpHeaderKind : std::uint8_t { dtls, srtp, utp, wechat_video, wireguard, dns };
 
@@ -69,31 +62,6 @@ module :private;
 
 namespace nexus::finalmask {
     namespace {
-        auto view(nx_option_text value) noexcept -> std::string_view {
-            return value.data ? std::string_view(value.data, value.size) : std::string_view{};
-        }
-
-        auto string(nx_option_value const& value) noexcept -> std::optional<std::string_view> {
-            if (value.kind != NX_OPTION_STRING || !value.text.data || value.tag.data) return {};
-            return view(value.text);
-        }
-
-        auto range(std::string_view value, std::uint32_t maximum) noexcept -> std::optional<Range> {
-            auto parse = [maximum](std::string_view input) -> std::optional<std::uint32_t> {
-                if (input.empty()) return {};
-                std::uint32_t number = 0;
-                auto [end, error] = std::from_chars(input.data(), input.data() + input.size(), number);
-                if (error != std::errc{} || end != input.data() + input.size() || number > maximum) return {};
-                return number;
-            };
-            auto dash = value.find('-');
-            auto low = parse(value.substr(0, dash));
-            if (!low) return {};
-            auto high = dash == value.npos ? low : parse(value.substr(dash + 1));
-            if (!high || *high < *low) return {};
-            return Range{*low, *high};
-        }
-
         auto valid_name(std::string_view host) noexcept -> bool {
             if (host.empty() || host.size() > 253) return false;
             for (auto label_range : host | std::views::split('.')) {

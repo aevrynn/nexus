@@ -9,7 +9,7 @@ namespace config {
     auto dns_ipv6(std::string_view) -> std::optional<std::array<std::uint8_t,16>>;
     auto dns_hostname(std::string_view) -> bool;
     auto parse_tcp_dial_option(glaze::KdlNode const&,TcpSocketOptions&) -> std::expected<bool,std::string>;
-    auto parse_finalmask(glaze::KdlNode const&) -> std::expected<config::FinalMask,std::string>;
+    auto parse_finalmask(glaze::KdlNode const&) -> std::expected<config::CarrierTransforms,std::string>;
 
     auto parse_quic_ech_field(kdl::Node const& field, QuicEchOptions& options) -> bool {
         if (field.name == "ech-query-server-name") {

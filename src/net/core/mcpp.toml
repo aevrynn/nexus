@@ -74,7 +74,7 @@ state = { implies = ["state-core"], sources = [
 memory-budget = { sources = ["../../base/memory/budget.cppm", "../../base/memory/watchdog.cppm", "../../base/memory/watchdog.cpp", "../../base/memory/watchdog_linux.cpp", "../../base/memory/watchdog_darwin.cpp", "../../base/memory/watchdog_other.cpp", "../../base/memory/watchdog_windows.cpp"] }
 
 unified-stream = { sources = ["../socket/unified_stream.cppm"] }
-finalmask = { sources = ["../transport/finalmask/tcp_mask.cppm"] }
+stream-transform = { implies = ["unified-stream"], sources = ["../socket/stream_transform.cppm"] }
 stream-framing = { sources = ["../socket/framed_stream.cppm"] }
 datagram-driver = { sources = ["../socket/udp_rebind.cppm", "../socket/datagram_driver_io.cppm", "../socket/datagram_driver.cppm", "../socket/datagram_driver_posix.cpp", "../socket/datagram_driver_windows.cpp", "../socket/datagram_driver_gro_linux.cpp", "../socket/datagram_driver_gro_other.cpp"] }
 udp-direct = { sources = ["../socket/udp_direct.cpp", "../socket/udp_direct.cppm"] }
@@ -84,7 +84,7 @@ stream-datagram-base = { implies = ["udp-direct"], sources = [
     "../socket/packet_ports.cppm", "../socket/packet_server.cppm",
    "../socket/stream_datagram_quic.cppm", "../socket/stream_datagram_wait_linux.cppm", "../socket/stream_datagram_wait_linux.cpp", "../socket/stream_datagram_wait_other.cppm", "../socket/stream_datagram_reply.cppm"] }
 
-tls = { implies = ["memory-budget", "unified-stream", "finalmask"], sources = [
+tls = { implies = ["memory-budget", "unified-stream", "stream-transform"], sources = [
     "../tls/profiles.cppm",
     "../tls/certificate/*.cpp", "../tls/certificate/*.cppm",
     "../tls/client/*.cpp", "../tls/client/*.cppm",
@@ -179,9 +179,6 @@ crypto = { path = "../../base/crypto" }
 [feature-deps.blake3]
 blake3 = { version = "=1.8.10", embed = true }
 
-[feature-deps.finalmask]
-crypto = { path = "../../base/crypto" }
-
 [build]
 c_standard = "gnu23"
 defines = ["BOOST_CAPY_NO_LIB", "BOOST_CAPY_STATIC_LINK",
@@ -192,7 +189,6 @@ sources = [
     "../../../include/nexus/http_fields.cppm", "../http/header.cppm", "../http/connect.cppm", "../http/connect.cpp", "../http/forward.cpp", "../http/request.cpp", "../http/chunk.cpp", "../http/response.cpp", "../http/sniff.cppm",
     "../quic/receive_windows.cppm", "../quic/diagnostics.cppm", "../socket/connect_stage.cppm",
     "../transport/xhttp/config.cppm", "../transport/xhttp/wire.cppm",
-    "../transport/finalmask/config.cppm",
     "../transport/httpupgrade/httpupgrade.cppm", "../transport/httpupgrade/stream.cppm",
     "../transport/mux/stream.cppm", "../transport/mux/smux_wire.cppm", "../transport/mux/sing_wire.cppm", "../transport/mux/smux_streams.cppm", "../transport/mux/smux_session.cppm",
     "../socket/udp_socket.cppm", "../socket/udp_domain_cache.cppm", "../socket/udp_dial.cppm", "../socket/udp_dial.cpp", "../socket/udp_connect.cppm", "../socket/udp_route.cppm", "../socket/udp_route.cpp", "../socket/packet_channel.cppm", "../socket/datagram_frame.cppm", "../socket/datagram_frame.cpp", "../socket/ordered_datagram.cppm",
