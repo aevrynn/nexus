@@ -1,4 +1,4 @@
-// SOCKS5 UDP associate driver, QUIC sniffing, resolution, and ordered routing.
+// Associated UDP driver, QUIC sniffing, resolution, and ordered routing.
 module relay;
 import :session_internal;
 import :session_udp_alias_tunnel;
@@ -7,7 +7,6 @@ import capy;
 import corosio;
 import dns.message;
 import dns.reverse;
-import net.datagram_frame;
 import net.lazy_readers;
 import net.udp_domain_cache;
 import platform.ip_address;

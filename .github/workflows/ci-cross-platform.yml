@@ -327,6 +327,25 @@ jobs:
       - name: Install pinned mcpp on macOS arm64
         if: steps.mac-core.outputs.cache-hit != 'true' || needs.audit.outputs.apple_desktop == 'true'
         uses: ./.github/actions/setup-mcpp
+      - name: Select an installed iPhoneOS SDK for the arm64 core
+        id: iphoneos
+        working-directory: mcpp/ios-arm64
+        run: |
+          active_developer="$(xcode-select -p)"
+          for developer in "$active_developer" /Applications/Xcode*.app/Contents/Developer; do
+            [[ -d "$developer" ]] || continue
+            sdk="$(DEVELOPER_DIR="$developer" xcrun --sdk iphoneos --show-sdk-path)" || continue
+            echo "Checking $sdk"
+            if SDKROOT="$sdk" DEVELOPER_DIR="$developer" mcpp --offline why --target aarch64-ios target; then
+              echo "developer=$developer" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if [[ -r "$sdk/usr/lib/libSystem.tbd" ]]; then
+              awk '/^targets:/ { print; exit }' "$sdk/usr/lib/libSystem.tbd"
+            fi
+          done
+          echo "No installed iPhoneOS SDK passed the mcpp arm64 target check" >&2
+          exit 1
       - name: Cache macOS mcpp toolchain & upstream sources
         if: steps.mac-core.outputs.cache-hit != 'true' || needs.audit.outputs.apple_desktop == 'true'
         uses: actions/cache@v6
@@ -386,9 +405,13 @@ jobs:
           python3 tests/workspace_library.py "$out/Nexus.app/Contents/Frameworks/libnexus_workspace.dylib"
 
       - name: Build and verify the native Apple forwarding frameworks
+        env:
+          DEVELOPER_DIR: ${{ steps.iphoneos.outputs.developer }}
         run: bash scripts/build-apple-xcframework.sh --online
       - name: Link the unsigned iOS app and Packet Tunnel with the native core
         working-directory: apple/iOS
+        env:
+          DEVELOPER_DIR: ${{ steps.iphoneos.outputs.developer }}
         run: |
           command -v xcodegen || HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
           xcodegen generate
