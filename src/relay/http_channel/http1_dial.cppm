@@ -144,7 +144,7 @@ namespace relay::http_channel {
             return std::unexpected("HTTP channel ALPN does not match its version");
         if (settings->authentication) {
             if (peer.endpoint.version == http::channel::HttpVersion::http3)
-                return std::unexpected("HTTP/3 cannot use REALITY");
+                return std::unexpected("HTTP/3 cannot use this TLS authentication interface");
             auto authenticated = tls_dial::AuthenticatedProfile::load(*settings, protocol);
             if (!authenticated) return std::unexpected(std::move(authenticated.error()));
             peer.tls.emplace(std::move(*authenticated));

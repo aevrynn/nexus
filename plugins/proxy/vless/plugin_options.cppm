@@ -198,7 +198,7 @@ export namespace nexus::vless {
                     return false;
                 }
                 self.requirements = NX_REQUIRE_TLS | NX_REQUIRE_TLS13 | NX_REQUIRE_DETACHABLE |
-                                    NX_REQUIRE_NO_FINALMASK | NX_REQUIRE_NO_MUX;
+                                    NX_REQUIRE_NO_CARRIER_TRANSFORM | NX_REQUIRE_NO_MUX;
             }
             return true;
         }

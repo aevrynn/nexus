@@ -122,7 +122,7 @@ namespace relay::plugin {
                     profile.direct = limits->direct;
                 constexpr auto known = NX_REQUIRE_TLS | NX_REQUIRE_TLS13 | NX_REQUIRE_DETACHABLE |
                     NX_REQUIRE_NO_HTTP_TUNNEL | NX_REQUIRE_NO_HTTP_CHANNEL | NX_REQUIRE_NO_MUX |
-                    NX_REQUIRE_NO_FINALMASK | NX_REQUIRE_NO_WEBSOCKET | NX_REQUIRE_TLS_OR_HTTP_CHANNEL;
+                    NX_REQUIRE_NO_CARRIER_TRANSFORM | NX_REQUIRE_NO_WEBSOCKET | NX_REQUIRE_TLS_OR_HTTP_CHANNEL;
                 if (profile.requirements & ~known) return std::unexpected("unsupported stream carrier requirements");
             }
             return {};

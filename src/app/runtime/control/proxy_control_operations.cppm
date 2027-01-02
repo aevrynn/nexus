@@ -67,7 +67,7 @@ export namespace cli::run_detail {
         if (error_hint.contains("response-phase DNS rules")) add("dns-response-rules");
         if (error_hint.contains("outbound bootstrap resolver")) add("outbound-bootstrap");
         if (error_hint.contains("outbound credentials") || error_hint.contains("system endpoint credential")) add("outbound-credentials");
-        if (error_hint.contains("system endpoint change")) add("masque-endpoints");
+        if (error_hint.contains("system endpoint change")) add("system-endpoints");
         if (error_hint.contains("mesh identity change") || cli::mesh_identity_changed(running, candidate))
             add("mesh-identity");
         if (error_hint.contains("listener change requires restart") || error_hint.contains("shared credential policy mismatch, restart required")) add("listeners");
@@ -127,7 +127,7 @@ export namespace cli::run_detail {
         if (!same_ntp(running.ntp, candidate.ntp)) add("ntp");
         if (running.services != candidate.services ||
             !std::ranges::is_permutation(running.certificate_providers, candidate.certificate_providers)) add("services");
-        if (!system_endpoints_reload_compatible(running, candidate)) add("masque-endpoints");
+        if (!system_endpoints_reload_compatible(running, candidate)) add("system-endpoints");
         if (running.direct_network != candidate.direct_network) add("direct-network");
         if (running.shutdown_grace_ms != candidate.shutdown_grace_ms ||
             running.sessions_per_listener != candidate.sessions_per_listener ||

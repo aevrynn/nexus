@@ -45,7 +45,7 @@ namespace relay {
 #ifdef MCPP_FEATURE_STREAM_ADMISSION
         auto resolver = cfg.authentication ? cfg.authentication->fallback_resolver_index : std::nullopt;
         if (resolver && (!dns_routing || *resolver >= dns_routing->resolver_count()))
-            return std::unexpected("invalid Reality fallback resolver");
+            return std::unexpected("invalid TLS authentication fallback resolver");
         auto policy = plugin::load_admission(spec, cfg, shared);
         if (!policy) return std::unexpected(std::move(policy.error()));
 #ifdef MCPP_FEATURE_HTTP_CHANNEL

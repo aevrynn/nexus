@@ -1,4 +1,5 @@
 #include "../include/nexus/protocol_quic_tunnel.h"
+#include "../include/nexus/protocol_http_datagram.h"
 import std;
 import platform.ip_address;
 import plugin.masque.address;
@@ -6,6 +7,7 @@ import plugin.masque.capsule;
 import plugin.masque.packet;
 import plugin.masque.headers;
 import plugin.masque.control;
+import plugin.masque.http_datagram;
 import plugin.masque.config;
 import plugin.masque.connection;
 import quic.h3_datagram;
@@ -19,14 +21,17 @@ namespace q=quic;
 
 auto test_datagrams() -> int {
     std::array<std::uint8_t,20> bytes{};
+    auto decode = [](std::span<std::uint8_t const> wire, std::size_t& offset) {
+        return m::http_datagrams.decode(wire.data(), wire.size(), &offset);
+    };
+    std::size_t offset = 0;
     for(auto stream:std::array<std::uint64_t,7>{0,4,252,256,65532,65536,q::max_varint-3}) {
         auto length=q::write_http3_datagram_prefix(bytes,stream);
         if(!length)return 1;
         bytes[*length]=0;bytes[*length+1]=0xaa;
         auto parsed=q::parse_http3_datagram(std::span(bytes).first(*length+2));
         if(!parsed || parsed->stream_id!=stream || parsed->payload.size()!=2)return 2;
-        auto proxy=q::parse_proxy_datagram(parsed->payload,true);
-        if(!proxy || proxy->context_id || proxy->payload.size()!=1 || proxy->payload[0]!=0xaa)return 3;
+        if(decode(parsed->payload,offset) || offset!=1 || parsed->payload[offset]!=0xaa)return 3;
         for(std::size_t n=0;n<*length;++n)if(q::parse_http3_datagram(std::span(bytes).first(n)))return 4;
     }
     if(q::write_http3_datagram_prefix(bytes,1) || q::write_http3_datagram_prefix(bytes,q::max_varint) ||
@@ -38,31 +43,27 @@ auto test_datagrams() -> int {
     std::array<std::uint8_t,4> wider{0x40,0x01,0,0xfe};
     auto parsed=q::parse_http3_datagram(wider);
     if(!parsed || parsed->stream_id!=4 || parsed->payload.size()!=2)return 7;
-    if(q::parse_proxy_datagram({},true))return 8;
+    if(decode({},offset)!=-1)return 8;
     std::array<std::uint8_t,1> context{3};
-    auto unknown=q::parse_proxy_datagram(context,true);
-    if(!unknown || unknown->context_id!=3 || !unknown->payload.empty())return 9;
-    std::vector<std::uint8_t> jumbo(q::max_udp_payload+2,0);
-    auto over=q::parse_proxy_datagram(jumbo,true);
-    if(over || over.error()!=q::DatagramError::payload_too_large || !q::parse_proxy_datagram(jumbo,false))return 10;
-    auto prefix=q::write_proxy_datagram_prefix(bytes,0,q::max_udp_payload,true);
-    if(!prefix || q::write_proxy_datagram_prefix(bytes,0,q::max_udp_payload+1,true) ||
-       !q::write_proxy_datagram_prefix(bytes,1,q::max_udp_payload+1,true))return 11;
-    bytes[0]=0;auto empty=q::parse_proxy_datagram(std::span(bytes).first(1),true);
-    if(!empty || !empty->payload.empty())return 12;
+    if(decode(context,offset)!=1)return 9;
+    std::vector<std::uint8_t> jumbo(m::max_udp_payload+2,0);
+    if(decode(jumbo,offset)!=-1 || decode(std::span(jumbo).first(jumbo.size()-1),offset) || offset!=1)return 10;
+    auto prefix=m::http_datagrams.prefix(bytes.data(),m::max_udp_payload);
+    if(prefix!=1 || bytes.front()!=0 || m::http_datagrams.prefix(bytes.data(),m::max_udp_payload+1))return 11;
+    if(decode(std::span(bytes).first(1),offset) || offset!=1)return 12;
     // The same CONNECT-UDP payload has a stream prefix only on QUIC
     // DATAGRAM; its DATAGRAM capsule begins directly with Context ID.
     std::array<std::uint8_t,5> h3{1,0,'a','b','c'};
     std::array<std::uint8_t,6> capsule{0,4,0,'a','b','c'};
     auto h3_view=q::parse_http3_datagram(h3);
-    auto h3_udp=h3_view ? q::parse_proxy_datagram(h3_view->payload,true) : std::expected<q::ProxyDatagramView,q::DatagramError>{std::unexpected(q::DatagramError::malformed)};
-    if (!h3_view || h3_view->stream_id != 4 || !h3_udp) return 13;
+    if (!h3_view || h3_view->stream_id != 4 || decode(h3_view->payload, offset)) return 13;
+    auto h3_udp = h3_view->payload.subspan(offset);
     m::Reader decoder;
     unsigned count = 0;
     if (!decoder.feed(capsule, false, m::max_udp_payload, [&](m::Capsule kind, m::Bytes data) {
         ++count;
         return kind == m::Capsule::datagram && data.data() == capsule.data() + 3 &&
-            std::ranges::equal(data, h3_udp->payload);
+            std::ranges::equal(data, h3_udp);
     }) || count != 1 || !decoder.complete()) return 14;
     return 0;
 }
