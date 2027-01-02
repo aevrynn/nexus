@@ -1,9 +1,8 @@
 module;
 #include "../../../include/nexus/protocol_http_record.h"
-module relay:grpc_pool;
+module relay:http_tunnel_pool;
 import std;
-import grpc.headers;
-import grpc.limits;
+import :http_tunnel_profile;
 import http2.client_channel;
 import tls.connector;
 import quic.ech_config;
@@ -17,14 +16,12 @@ import :internal_decls;
 import :quic_ech;
 import :tls_dial;
 import :reality_client;
-import :grpc_client;
-import :transport_helpers;
+import :http_tunnel_client;
 import :http_record_io;
 import :http_h2_connection;
 import :http_connection_pool;
 
-namespace relay::grpc_pool {
-    namespace g = grpc;
+namespace relay::http_tunnel_pool {
     using Mode = tls::detail::TransportMode;
 
     struct EndpointSpec {
@@ -32,10 +29,7 @@ namespace relay::grpc_pool {
         std::uint16_t port;
         std::optional<std::size_t> bootstrap;
         tls_dial::Profile const* tls;
-        g::RequestProfile const& request;
-        g::ResponsePolicy response;
-        g::Limits limits;
-        std::size_t max_sessions;
+        http_tunnel::Profile const& carrier;
         quic_ech::Profile const* ech = nullptr;
         std::optional<corosio::endpoint> fixed = bootstrap ? std::nullopt : parse_static_endpoint(host, port);
     };
@@ -92,7 +86,7 @@ namespace relay::grpc_pool {
     };
 
     using Connection = http_stream::OwnedH2Connection<Node, false>;
-    using Rpc = grpc_transport::ClientStream<Connection::Channel>;
+    using Rpc = http_tunnel::ClientStream<Connection::Channel>;
 
     struct PoolWorker : http_outbound::HttpConnectionPool<Connection> {
         using Base = http_outbound::HttpConnectionPool<Connection>;
@@ -107,12 +101,11 @@ namespace relay::grpc_pool {
         TcpSocketOptions options;
         Mode mode;
         http2::ClientLimits h2;
-        http_record::Limits records;
 
         PoolWorker(OutboundContext const& env, EndpointSpec value, TunnelFactory const* lower,
             TcpSocketOptions selected, Mode m)
-            : Base(env, value.max_sessions), spec(value), detour(lower), options(std::move(selected)), mode(m),
-              h2(transport_detail::grpc_h2_limits(value.limits)), records(transport_detail::grpc_record_limits(value.limits)) {}
+            : Base(env, value.carrier.plan.max_sessions), spec(value), detour(lower), options(std::move(selected)), mode(m),
+              h2(value.carrier.limits()) {}
 
         auto reap(bool network) noexcept -> void {
             if (network) pool.reset_network();
@@ -122,8 +115,7 @@ namespace relay::grpc_pool {
 
         auto open(Connection& connection) {
             std::array<http2::FieldView, NX_HTTP_TUNNEL_FIELDS> scratch;
-            auto fields = http_record::fields(*spec.request.tunnel(), spec.request.context(),
-                NX_HTTP_TUNNEL_REQUEST, scratch);
+            auto fields = spec.carrier.fields(NX_HTTP_TUNNEL_REQUEST, scratch);
             return connection.channel()->submit(fields, {{}, false});
         }
 

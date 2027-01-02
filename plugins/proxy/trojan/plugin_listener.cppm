@@ -115,7 +115,7 @@ export namespace trojan {
                 return backend.host_size && backend.host_size <= 253 && backend.port;
             };
             if (settings.fallback && !valid(*settings.fallback)) return std::unexpected(ConfigError::backend);
-            if (settings.carrier > NX_CARRIER_GRPC || (settings.alpn_count && !settings.alpn) ||
+            if (settings.carrier > NX_CARRIER_HTTP_TUNNEL || (settings.alpn_count && !settings.alpn) ||
                 (settings.override_count && !settings.overrides) || settings.override_count >= UINT32_MAX ||
                 settings.alpn_count >= UINT32_MAX || settings.alpn_count > self.preferences_.max_size() ||
                 settings.override_count > self.preferences_.max_size() - settings.alpn_count)
@@ -172,7 +172,7 @@ export namespace trojan {
                 }
             } else if (explicit_names.empty()) {
                 self.required_ = true;
-                self.preferences_.push_back(settings.carrier == NX_CARRIER_GRPC
+                self.preferences_.push_back(settings.carrier == NX_CARRIER_HTTP_TUNNEL
                     ? nx_text_view{"h2", 2} : nx_text_view{"http/1.1", 8});
             }
             return {};

@@ -9,7 +9,7 @@ namespace relay {
         bool tls13 = false;
         bool upgrade = false;
         bool websocket = false;
-        bool grpc = false;
+        bool http_tunnel = false;
         bool channel = false;
         bool multiplex = false;
         bool masked = false;
@@ -20,7 +20,7 @@ namespace relay {
     [[nodiscard]] inline auto check_stream_constraints(std::uint32_t requirements, StreamCapabilities carrier)
         -> std::expected<void, std::string> {
         constexpr std::uint32_t known = NX_REQUIRE_TLS | NX_REQUIRE_TLS13 | NX_REQUIRE_DETACHABLE |
-            NX_REQUIRE_NO_GRPC | NX_REQUIRE_NO_HTTP_CHANNEL | NX_REQUIRE_NO_MUX | NX_REQUIRE_NO_FINALMASK |
+            NX_REQUIRE_NO_HTTP_TUNNEL | NX_REQUIRE_NO_HTTP_CHANNEL | NX_REQUIRE_NO_MUX | NX_REQUIRE_NO_FINALMASK |
             NX_REQUIRE_NO_WEBSOCKET | NX_REQUIRE_TLS_OR_HTTP_CHANNEL;
         if (requirements & ~known) return std::unexpected("unknown plugin stream requirements");
         if ((requirements & NX_REQUIRE_TLS) && !carrier.tls)
@@ -30,10 +30,10 @@ namespace relay {
         if ((requirements & NX_REQUIRE_TLS_OR_HTTP_CHANNEL) && !carrier.tls && !carrier.channel)
             return std::unexpected("plugin requires TLS or a split HTTP channel");
         if ((requirements & NX_REQUIRE_DETACHABLE) &&
-            (!carrier.tls || carrier.upgrade || carrier.grpc || carrier.channel || carrier.multiplex))
+            (!carrier.tls || carrier.upgrade || carrier.http_tunnel || carrier.channel || carrier.multiplex))
             return std::unexpected("plugin requires a detachable TLS stream");
-        if ((requirements & NX_REQUIRE_NO_GRPC) && carrier.grpc)
-            return std::unexpected("plugin is incompatible with gRPC");
+        if ((requirements & NX_REQUIRE_NO_HTTP_TUNNEL) && carrier.http_tunnel)
+            return std::unexpected("plugin is incompatible with HTTP tunnels");
         if ((requirements & NX_REQUIRE_NO_HTTP_CHANNEL) && carrier.channel)
             return std::unexpected("plugin is incompatible with a split HTTP channel");
         if ((requirements & NX_REQUIRE_NO_MUX) && carrier.multiplex)
@@ -42,10 +42,10 @@ namespace relay {
             return std::unexpected("plugin is incompatible with FinalMask");
         if ((requirements & NX_REQUIRE_NO_WEBSOCKET) && carrier.websocket)
             return std::unexpected("plugin is incompatible with WebSocket");
-        if ((carrier.grpc && (carrier.upgrade || carrier.channel)) || (carrier.upgrade && carrier.channel))
+        if ((carrier.http_tunnel && (carrier.upgrade || carrier.channel)) || (carrier.upgrade && carrier.channel))
             return std::unexpected("choose one stream transport");
-        if ((carrier.grpc || carrier.websocket) && !carrier.tls)
-            return std::unexpected("gRPC and WebSocket require TLS");
+        if ((carrier.http_tunnel || carrier.websocket) && !carrier.tls)
+            return std::unexpected("HTTP tunnels and WebSocket require TLS");
         return {};
     }
 }

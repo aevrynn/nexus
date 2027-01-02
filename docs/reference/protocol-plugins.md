@@ -344,7 +344,7 @@ outbounds {
 routing { final "upstream"; }
 ```
 
-所选角色支持时，可使用普通 TLS、WebSocket、HTTPUpgrade 或 gRPC 承载。选择 gRPC 时使用 `transport "grpc" { service-name "rpc"; authority "proxy.example"; }`，并协商 `h2`。握手和准入回调只处理其承载已经交付的字节。
+所选角色支持时，可使用普通 TLS、WebSocket、HTTPUpgrade 或 gRPC 承载。选择 gRPC 时使用 `transport "grpc" { service-name "rpc"; authority "proxy.example"; }`，并协商 `h2`。握手和准入回调只处理其承载已经交付的字节。自带双向 HTTP 隧道的库使用 `transport "http-tunnel" library="/absolute/path/module.so"`。宿主把子树通过 `nx_options_v1` 交给插件，采用其返回的有界 HTTP 会话计划，在共享 H2 上提交首部、转发记录与结束元数据。插件可同时提供记录和隧道角色，通过公开 SDK 独立编译。[HTTP 隧道与记录契约](../../include/nexus/protocol_http_record.h)
 
 ### 密钥过滤、用户目录与数据报
 

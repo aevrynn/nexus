@@ -66,7 +66,7 @@
 #elif defined(MCPP_FEATURE_VLESS_CLIENT)
         {"vless", "vless", NX_OUTBOUND},
 #endif
-#if defined(MCPP_FEATURE_ANYTLS) || defined(MCPP_FEATURE_GRPC) || defined(MCPP_FEATURE_GRPC_VLESS) || defined(MCPP_FEATURE_TROJAN) || defined(MCPP_FEATURE_TROJAN_CLIENT) || defined(MCPP_FEATURE_VLESS) || defined(MCPP_FEATURE_VLESS_CLIENT) || defined(MCPP_FEATURE_XHTTP_VLESS) || defined(MCPP_FEATURE_XHTTP_VLESS_CLIENT)
+#if defined(MCPP_FEATURE_GRPC) || defined(MCPP_FEATURE_GRPC_VLESS) || defined(MCPP_FEATURE_GRPC_VLESS_CLIENT)
         {"grpc", "grpc", NX_TRANSPORT},
 #endif
 #if defined(MCPP_FEATURE_XHTTP_VLESS) || defined(MCPP_FEATURE_XHTTP_VLESS_CLIENT)

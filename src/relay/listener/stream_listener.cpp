@@ -20,6 +20,7 @@ import corosio;
 import config;
 import rules;
 import :transport_helpers;
+import :http_tunnel_profile;
 import :stream_constraints;
 import :stream_admission;
 import :reality_tcp_server;
@@ -74,13 +75,13 @@ namespace relay {
                 socket, std::move(established->records), std::move(established->unread));
             if (!established->release_unread_reservation()) co_return;
 #ifdef NEXUS_ENABLE_KTLS
-            if (!profile.grpc && !profile.transport && profile.mask.empty() &&
+            if (!profile.http_tunnel && !profile.transport && profile.mask.empty() &&
                 (!profile.policy.filter || !(profile.policy.filter->requirements & NX_REQUIRE_DETACHABLE)))
                 (void)connection.try_enable_ktls(tls::ApplicationRole::server);
 #endif
-            if (profile.grpc) {
+            if (profile.http_tunnel) {
                 if (!negotiated.empty() && negotiated != "h2") co_return;
-                co_await admission::serve_grpc(session, context, policy, profile, connection);
+                co_await admission::serve_http_tunnel(session, context, policy, profile, connection);
                 co_return;
             }
             websocket::TlsByteStream stream(connection);
@@ -115,7 +116,7 @@ namespace relay {
         if (auto result = check_stream_constraints(requirements, {
                 .tls = secure, .tls13 = secure,
                 .upgrade = bool(cfg.transport), .websocket = cfg.transport && cfg.transport->websocket,
-                .grpc = bool(cfg.grpc), .channel = bool(cfg.http_channel),
+                .http_tunnel = bool(cfg.http_tunnel), .channel = bool(cfg.http_channel),
                 .multiplex = cfg.multiplex && cfg.multiplex->enabled,
                 .masked = cfg.finalmask && cfg.finalmask->has_tcp()
             }); !result) return result;
@@ -176,10 +177,10 @@ namespace relay {
             if (!compiled) return std::unexpected(std::move(compiled.error()));
             profile->transport = std::move(*compiled);
         }
-        if (cfg.grpc) {
-            auto compiled = transport_detail::compile_grpc(*cfg.grpc, false, {});
+        if (cfg.http_tunnel) {
+            auto compiled = http_tunnel::compile(*cfg.http_tunnel, false, {});
             if (!compiled) return std::unexpected(std::move(compiled.error()));
-            profile->grpc = std::move(*compiled);
+            profile->http_tunnel = std::move(*compiled);
         }
         profile->names.reserve(cfg.users.size());
         for (auto const& user : cfg.users) profile->names.push_back(user.name);

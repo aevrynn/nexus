@@ -71,7 +71,7 @@ masque-cli = ["nexus/masque-cli", "masque-host"]
 masque-host = ["nexus/masque-host", "masque-server", "quic-shared-port", "quic-tls", "quic-retry"]
 # Wire-level reference fixtures retained for partial frames and stream races.
 grpc = { implies = ["nexus/grpc"], sources = [
-    "grpc/session.cppm", "grpc/stream_operations.cppm", "grpc/stream.cppm",
+    "grpc/headers.cppm", "grpc/limits.cppm", "grpc/session.cppm", "grpc/stream_operations.cppm", "grpc/stream.cppm",
     "grpc/multiplex.cppm", "grpc/multiplex.cpp", "grpc/multiplex_channel.cppm"
 ] }
 grpc-vless = ["nexus/grpc-vless", "grpc", "vless"]

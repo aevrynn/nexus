@@ -18,7 +18,7 @@ export import relay.l3_port_pool;
 export namespace relay {
     using TcpSocketOptions = platform::TcpSocketOptions;
     using HttpUpgradeTransport = config::HttpUpgradeTransport;
-    using GrpcTransport = config::GrpcTransport;
+    using HttpTunnelTransport = config::HttpTunnelTransport;
     using TlsFingerprint = config::TlsFingerprint;
     using QuicEchOptions = config::QuicEchOptions;
 

@@ -9,7 +9,7 @@ namespace config {
     using namespace config::kdl;
     auto parse_plugin_spec(Node&, std::optional<PluginSpec>&) -> std::expected<void, std::string>;
     auto parse_stream_transport(Node const&, bool)
-        -> std::expected<std::variant<HttpUpgradeTransport, GrpcTransport, HttpChannelProfile>, std::string>;
+        -> std::expected<std::variant<HttpUpgradeTransport, HttpTunnelTransport, HttpChannelProfile>, std::string>;
     auto parse_inbound_multiplex(Node const&) -> std::expected<InboundMultiplexConfig,std::string>;
     auto parse_finalmask(Node const&) -> std::expected<net::finalmask::Config,std::string>;
 
@@ -151,10 +151,10 @@ namespace config {
                 result.listen_address = ip->bytes;
                 port = static_cast<std::uint16_t>(*n);
             } else if (child.name == "transport") {
-                if (profile.transport || profile.grpc || profile.http_channel) return error("duplicate stream listener transport");
+                if (profile.transport || profile.http_tunnel || profile.http_channel) return error("duplicate stream listener transport");
                 auto transport = parse_stream_transport(child, false);
                 if (!transport) return std::unexpected(std::move(transport.error()));
-                if (auto* grpc = std::get_if<GrpcTransport>(&*transport)) profile.grpc = std::move(*grpc);
+                if (auto* tunnel = std::get_if<HttpTunnelTransport>(&*transport)) profile.http_tunnel = std::move(*tunnel);
                 else if (auto* channel = std::get_if<HttpChannelProfile>(&*transport)) profile.http_channel = std::move(*channel);
                 else profile.transport = std::move(std::get<HttpUpgradeTransport>(*transport));
             } else if (child.name == "multiplex") {
@@ -188,7 +188,7 @@ namespace config {
             result.plugin->structured_options = std::move(options);
         }
         if (!port) return error("stream requires a listener");
-        if (!tls && (profile.grpc || (profile.transport && profile.transport->websocket)))
+        if (!tls && (profile.http_tunnel || (profile.transport && profile.transport->websocket)))
             return error("gRPC and WebSocket listeners require authenticated TLS");
         if (profile.http_channel && profile.multiplex && profile.multiplex->enabled)
             return error("HTTP channel listener cannot use nested multiplexing");

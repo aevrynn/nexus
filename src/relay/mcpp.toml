@@ -74,10 +74,10 @@ http3-datagram-port = { implies = ["quic-role-binding", "net-core/http3-datagram
 http3-datagram-listener = { implies = ["quic-worker", "http3-datagram-port", "net-core/quic-retry", "net-core/quic-tls-server"], sources = ["http3_datagrams/listener.cppm", "http3_datagrams/forward.cppm"] }
 masque-outbound = { implies = ["protocols/masque-client", "http3-datagram-port", "quic-ech", "l3-tunnel", "net-core/http3-client-profile", "net-core/quic-tls-client", "lower-packet-stream"], defines = ["NEXUS_ENABLE_MASQUE_OUTBOUND"], sources = ["http3_datagrams/profile.cppm", "http3_datagrams/profile.cpp", "http3_datagrams/client.cppm", "http3_datagrams/pool.cppm", "http3_datagrams/ip_tunnel.cppm", "http3_datagrams/outbound.cpp"] }
 quic-ech = { implies = ["net-core/tls"], sources = ["quic/quic_ech.cppm", "quic/quic_ech.cpp"] }
-transport-helpers = { implies = ["net-core/websocket", "http-record-io"], sources = ["transport/transport_helpers.cppm"] }
+transport-helpers = { implies = ["net-core/websocket"], sources = ["transport/transport_helpers.cppm"] }
 tls-dial = { implies = ["net-core/reality-client"], sources = ["transport/tls_dial.cppm", "transport/reality_client.cppm"] }
 transport-workers = { implies = ["net-core/unified-stream"], sources = ["transport/transport_workers.cppm"] }
-grpc-pool = { implies = ["protocols/grpc", "tls-dial", "quic-ech", "http-h2-connection", "transport-helpers", "transport-workers"], sources = ["transport/grpc_client.cppm", "transport/grpc_pool.cppm"] }
+http-tunnel-pool = { implies = ["tls-dial", "quic-ech", "http-h2-connection", "http-record-io", "transport-workers"], sources = ["http/http_tunnel_profile.cppm", "http/http_tunnel_client.cppm", "http/http_tunnel_pool.cppm"] }
 l3-mux = { sources = ["l3/l3_mux.cppm", "l3/l3_mux.cpp"] }
 l3-tunnel = { implies = ["l3-mux"], sources = ["l3/l3_tunnel.cppm"] }
 vpn-protection = { sources = ["endpoints/vpn_protection.cppm"] }
@@ -123,11 +123,11 @@ fakeip = { implies = ["dns/fakeip"], defines = ["NEXUS_ENABLE_FAKEIP"], sources 
 h2mux = { implies = ["net-core/h2mux"], defines = ["NEXUS_ENABLE_H2MUX"], sources = ["mux/mux_h2_outbound.cpp"] }
 stream-datagrams = { implies = ["protocols/stream-datagrams"], sources = ["udp/stream_datagrams.cppm"] }
 mux-inbound = { implies = ["stream-datagrams", "h2mux"], sources = ["mux/mux_inbound.cppm"] }
-vless-outbound = ["setup-grpc", "protocols/vless-client", "protocols/stream-datagrams"]
+vless-outbound = ["setup-http-tunnel", "protocols/vless-client", "protocols/stream-datagrams"]
 vless = ["vless-outbound", "stream-admission", "protocols/vless"]
-grpc-vless-outbound = ["vless-outbound"]
+grpc-vless-outbound = ["vless-outbound", "protocols/grpc"]
 grpc-vless = ["grpc-vless-outbound", "vless"]
-http-channel-outbound = { implies = ["http-h3-stream-io", "setup-grpc", "net-core/xhttp-client", "net-core/http2-client", "net-core/http3-client-profile", "net-core/http3-datagram", "net-core/http3-stream-table", "net-core/quic-shared-port", "net-core/quic-native-memory"], sources = ["xhttp/xhttp_http1.cppm", "xhttp/xhttp_http3_streams.cppm", "xhttp/xhttp_http3_channel.cppm", "xhttp/xhttp_http1_dial.cppm", "xhttp/xhttp_http1_client.cppm", "xhttp/xhttp_http2_client.cppm", "xhttp/xhttp_http3_client.cppm", "xhttp/xhttp_carrier.cppm", "xhttp/xhttp_http2_pool.cppm", "xhttp/xhttp_stream_client.cppm", "xhttp/http_channel_client.cpp"] }
+http-channel-outbound = { implies = ["http-h3-stream-io", "setup-http-tunnel", "net-core/xhttp-client", "net-core/http2-client", "net-core/http3-client-profile", "net-core/http3-datagram", "net-core/http3-stream-table", "net-core/quic-shared-port", "net-core/quic-native-memory"], sources = ["xhttp/xhttp_http1.cppm", "xhttp/xhttp_http3_streams.cppm", "xhttp/xhttp_http3_channel.cppm", "xhttp/xhttp_http1_dial.cppm", "xhttp/xhttp_http1_client.cppm", "xhttp/xhttp_http2_client.cppm", "xhttp/xhttp_http3_client.cppm", "xhttp/xhttp_carrier.cppm", "xhttp/xhttp_http2_pool.cppm", "xhttp/xhttp_stream_client.cppm", "xhttp/http_channel_client.cpp"] }
 http-channel = { implies = ["http-channel-outbound", "stream-admission", "net-core/xhttp", "quic-retry-inbound", "http-h2-stream-io", "net-core/quic-tls-server", "net-core/quic-retry"], sources = ["xhttp/xhttp_inbound_types.cppm", "xhttp/xhttp_http1_ingress.cppm", "xhttp/xhttp_http2_server.cppm", "xhttp/xhttp_http3_server.cppm", "xhttp/xhttp_http3_listener.cppm", "xhttp/http_channel_listener.cpp"] }
 xhttp-vless-outbound = ["http-channel-outbound", "vless-outbound", "protocols/xhttp"]
 xhttp-vless = ["http-channel", "vless", "protocols/xhttp"]
@@ -137,14 +137,14 @@ packet-routing = { implies = ["stream-datagrams", "net-core/stream-datagram-base
 keyed-listener = { implies = ["mux-inbound", "packet-routing"], sources = ["plugin/keyed_listener.cppm", "plugin/keyed_listener.cpp"] }
 multiplex-session = { sources = ["mux/multiplex_session.cppm", "mux/multiplex_session.cpp"] }
 multiplex-client = { implies = ["multiplex-session", "transport-workers"], sources = ["mux/multiplex_client.cppm", "mux/multiplex_pool.cppm", "mux/multiplex_client.cpp"] }
-setup-grpc = { implies = ["http-connect-tls", "grpc-pool", "multiplex-client"], sources = ["transport/setup_grpc.cppm", "mux/multiplex_tls.cppm"] }
-stream-admission = { implies = ["setup-grpc", "http-h2-stream-io", "mux-inbound", "packet-routing", "net-core/reality"], sources = [
-    "listener/stream_admission.cppm", "listener/stream_admission.cpp", "listener/stream_admission_grpc.cpp", "listener/stream_listener.cpp",
+setup-http-tunnel = { implies = ["http-connect-tls", "http-tunnel-pool", "multiplex-client"], sources = ["transport/setup_http_tunnel.cppm", "mux/multiplex_tls.cppm"] }
+stream-admission = { implies = ["setup-http-tunnel", "http-h2-stream-io", "mux-inbound", "packet-routing", "net-core/reality"], sources = [
+    "listener/stream_admission.cppm", "listener/stream_admission.cpp", "listener/stream_admission_http_tunnel.cpp", "listener/stream_listener.cpp",
     "mux/multiplex_inbound.cpp", "transport/reality_tcp_server.cppm"
 ] }
-trojan-outbound = ["protocols/trojan", "setup-grpc"]
+trojan-outbound = ["protocols/trojan", "setup-http-tunnel"]
 trojan = ["trojan-outbound", "stream-admission"]
-anytls-outbound = ["protocols/anytls", "setup-grpc"]
+anytls-outbound = ["protocols/anytls", "setup-http-tunnel"]
 anytls = ["anytls-outbound", "stream-admission"]
 ss2022-outbound = ["protocols/ss2022-client", "packet-filter"]
 ss2022 = ["ss2022-outbound", "protocols/ss2022", "keyed-listener"]

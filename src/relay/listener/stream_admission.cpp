@@ -59,7 +59,7 @@ namespace relay::admission {
                 continue;
             }
             if (rc == plugin::replay_prefix) {
-                if (!end_ || profile_.grpc || profile_.transport || result.consumed || result.count ||
+                if (!end_ || profile_.http_tunnel || profile_.transport || result.consumed || result.count ||
                     (result.fallback >= profile_.overrides.size() &&
                      (result.fallback != plugin::default_backend || !profile_.fallback))) co_return std::nullopt;
                 committed = true;

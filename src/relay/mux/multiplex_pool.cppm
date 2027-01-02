@@ -18,8 +18,8 @@ import :internal_decls;
 import :relay_pool;
 import :stream_dial;
 import :multiplex_session;
-#ifdef MCPP_FEATURE_SETUP_GRPC
-import :grpc_pool;
+#ifdef MCPP_FEATURE_SETUP_HTTP_TUNNEL
+import :http_tunnel_pool;
 import :multiplex_tls;
 #endif
 
@@ -35,7 +35,7 @@ namespace relay::multiplex {
         TcpSocketOptions options;
         bool fast_open;
         bool udp;
-#ifdef MCPP_FEATURE_SETUP_GRPC
+#ifdef MCPP_FEATURE_SETUP_HTTP_TUNNEL
         std::optional<SecureOptions> secure;
 #endif
         WorkerEpoch workers_epoch{};
@@ -94,7 +94,7 @@ namespace relay::multiplex {
         std::size_t max_streams_, leases_ = 0;
         unsigned active_calls_ = 0;
         bool running_ = false, stopped_ = false, starting_ = false;
-#ifdef MCPP_FEATURE_SETUP_GRPC
+#ifdef MCPP_FEATURE_SETUP_HTTP_TUNNEL
         std::unique_ptr<SecureCarrier> secure_;
         std::unique_ptr<RpcCarrier> rpc_;
 #endif
@@ -128,7 +128,7 @@ namespace relay::multiplex {
         auto clear(this Parent& self) noexcept -> void {
             self.protocol_.reset();
             self.raw_.reset();
-#ifdef MCPP_FEATURE_SETUP_GRPC
+#ifdef MCPP_FEATURE_SETUP_HTTP_TUNNEL
             self.secure_.reset();
             self.rpc_.reset();
 #endif
@@ -167,7 +167,7 @@ namespace relay::multiplex {
             Guard guard(self);
             if (self.protocol_) self.protocol_->cancel();
             if (self.raw_) self.raw_->cancel();
-#ifdef MCPP_FEATURE_SETUP_GRPC
+#ifdef MCPP_FEATURE_SETUP_HTTP_TUNNEL
             if (self.secure_) self.secure_->cancel();
             if (self.rpc_) self.rpc_->cancel();
 #endif
@@ -189,8 +189,8 @@ namespace relay::multiplex {
         TcpSocketOptions options;
         TunnelFactory const* detour;
         State state;
-#ifdef MCPP_FEATURE_SETUP_GRPC
-        std::optional<grpc_pool::PoolWorker> grpc;
+#ifdef MCPP_FEATURE_SETUP_HTTP_TUNNEL
+        std::optional<http_tunnel_pool::PoolWorker> http_tunnel;
 #endif
         DirectBufferPool buffers;
         capy::async_event changed;
@@ -208,8 +208,8 @@ namespace relay::multiplex {
                     .idle_timeout = std::chrono::milliseconds(p.handle->limits.idle_timeout_ms),
                     .check_interval = std::chrono::milliseconds(p.handle->limits.check_interval_ms),
                     .max_leases = std::size_t{0}}) {
-#ifdef MCPP_FEATURE_SETUP_GRPC
-            if (p.secure && p.secure->rpc) grpc.emplace(env, p.secure->endpoint(p.target), lower, opts, m);
+#ifdef MCPP_FEATURE_SETUP_HTTP_TUNNEL
+            if (p.secure && p.secure->rpc) http_tunnel.emplace(env, p.secure->endpoint(p.target), lower, opts, m);
 #endif
         }
         ~Worker() {
@@ -223,8 +223,8 @@ namespace relay::multiplex {
             if (!self.stop_source.request_stop()) return;
             self.pool.stop();
             self.generation.request_stop();
-#ifdef MCPP_FEATURE_SETUP_GRPC
-            if (self.grpc) self.grpc->stop();
+#ifdef MCPP_FEATURE_SETUP_HTTP_TUNNEL
+            if (self.http_tunnel) self.http_tunnel->stop();
 #endif
             self.changed.set();
         }
@@ -235,14 +235,14 @@ namespace relay::multiplex {
                 auto previous = std::exchange(self.generation, std::stop_source{});
                 previous.request_stop();
             } else self.pool.trim_idle();
-#ifdef MCPP_FEATURE_SETUP_GRPC
-            if (self.grpc) self.grpc->reap(reset);
+#ifdef MCPP_FEATURE_SETUP_HTTP_TUNNEL
+            if (self.http_tunnel) self.http_tunnel->reap(reset);
 #endif
             self.changed.set();
         }
         auto drained(this Worker const& self) noexcept -> bool {
-#ifdef MCPP_FEATURE_SETUP_GRPC
-            if (self.grpc && !self.grpc->drained()) return false;
+#ifdef MCPP_FEATURE_SETUP_HTTP_TUNNEL
+            if (self.http_tunnel && !self.http_tunnel->drained()) return false;
 #endif
             return !self.monitoring && !self.starting && self.pool.drained();
         }

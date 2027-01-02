@@ -20,7 +20,7 @@ namespace relay::plugin {
         result.preferences.reserve(result.owned_alpn.size());
         for (auto const& id : result.owned_alpn) result.preferences.push_back(id);
         if (result.preferences.empty()) {
-            if (settings.grpc) result.required = "h2";
+            if (settings.http_tunnel) result.required = "h2";
             else if (settings.transport) result.required = "http/1.1";
         }
         return result;
@@ -32,7 +32,7 @@ namespace relay::plugin {
 #ifndef MCPP_FEATURE_STREAM_ADMISSION
         return std::unexpected("TLS stream admission is unavailable in this build");
 #else
-        if (settings.transport && settings.grpc) return std::unexpected("choose one listener carrier");
+        if (settings.transport && settings.http_tunnel) return std::unexpected("choose one listener carrier");
         if (spec.host)
             return std::unexpected("TLS stream admission does not use worker host options");
         auto loaded = plugin_descriptor(spec.library, spec.protocol, NX_INBOUND);
@@ -86,7 +86,7 @@ namespace relay::plugin {
             overrides.emplace_back(text(protocol), target.host.size(), target.port);
         nx_admission_config cfg{
             NX_ADMISSION_ABI, sizeof(cfg),
-            settings.grpc ? NX_CARRIER_GRPC : settings.transport ? NX_CARRIER_HTTP : NX_CARRIER_TLS,
+            settings.http_tunnel ? NX_CARRIER_HTTP_TUNNEL : settings.transport ? NX_CARRIER_HTTP : NX_CARRIER_TLS,
             options.get(), names.data(), alpn.data(), alpn.size(),
             settings.fallback ? &fallback : nullptr, overrides.data(), overrides.size(),
             [](std::uint8_t const* a, std::uint8_t const* b, std::size_t n) noexcept -> int {

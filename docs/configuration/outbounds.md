@@ -146,6 +146,8 @@ transport "websocket" {
 
 ### 3.2 `grpc`（`vless` / `trojan` / `anytls` 入出站）
 
+宿主通过 HTTP/2 隧道角色加载 gRPC 模块。该块直接传递给插件校验；自带同一角色的模块可用 `transport "http-tunnel" library="module:名称"` 或填写绝对库路径，块内选项由该模块定义。
+
 | KDL 键 | 方向 | 类型 / 范围 | 默认值 | 约束 |
 | --- | --- | --- | --- | --- |
 | `service-name` | 双向 | `<= 255` 字节 `[A-Za-z0-9_.-]` | `""` | gRPC 服务名（Gun）。 |
@@ -158,7 +160,7 @@ transport "websocket" {
 | `input-window` | 双向 | `>= message-bytes + 5` 且 `<= INT32_MAX` | `2097152`（2 MiB） | 接收窗口。 |
 | `message-bytes` | 双向 | `>= hunk-bytes + 4` 且 `<= 4194304` | `1048640`（1 MiB + 64） | 单条 gRPC 消息上限。 |
 | `hunk-bytes` | 双向 | `1..1048576` | `1048576`（1 MiB） | 单块载荷上限。 |
-| `output-bytes` / `output-messages` | 双向 | `5..67108864` / `1..64` | `2097152` / `64` | 发送队列预算。 |
+| `output-bytes` | 双向 | `8..67108864` | `2097152` | 一次发送的最大记录预算，包含帧前缀。 |
 | `library-bytes` | 双向 | `1..67108864` | `4194304`（4 MiB） | `nghttp2` 内部缓冲上限。 |
 
 ### 3.3 `xhttp`（仅 `vless` 入出站）

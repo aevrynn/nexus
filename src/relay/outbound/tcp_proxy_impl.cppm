@@ -312,7 +312,7 @@ namespace relay::tcp_proxy_detail {
         }
         if (config.protocol != Protocol::http_connect && config.http_version != config::HttpProxyVersion::h1)
             return std::unexpected("HTTP version requires an HTTP proxy");
-        if ((config.transport || config.grpc || config.http_channel || config.finalmask) && config.protocol != Protocol::plugin)
+        if ((config.transport || config.http_tunnel || config.http_channel || config.finalmask) && config.protocol != Protocol::plugin)
             return std::unexpected("custom transports require a plugin outbound");
         if (config.protocol == Protocol::http_connect && config.http_version != config::HttpProxyVersion::h1) {
 #ifdef NEXUS_HTTP_STREAM
@@ -345,12 +345,12 @@ namespace relay::tcp_proxy_detail {
             auto check = check_stream_constraints(handle->requirements, {
                 .tls = tls.has_value(), .tls13 = tls && tls->fingerprint != config::TlsFingerprint::tls12,
                 .upgrade = bool(config.transport), .websocket = config.transport && config.transport->websocket,
-                .grpc = bool(config.grpc), .channel = bool(config.http_channel),
+                .http_tunnel = bool(config.http_tunnel), .channel = bool(config.http_channel),
                 .multiplex = config.multiplex && config.multiplex->enabled,
                 .masked = config.finalmask && config.finalmask->has_tcp()
             });
             if (!check) return std::unexpected(std::move(check.error()));
-            if (handle->exchange && (config.transport || config.grpc || config.http_channel || config.finalmask ||
+            if (handle->exchange && (config.transport || config.http_tunnel || config.http_channel || config.finalmask ||
                                      (config.multiplex && config.multiplex->enabled)))
                 return std::unexpected("stream exchange owns the TLS handshake and requires a direct byte stream");
             if (handle->filter && (config.transport || config.http_channel || config.finalmask))
@@ -376,8 +376,8 @@ namespace relay::tcp_proxy_detail {
                 return std::unexpected("multiplexing unavailable in this build");
 #endif
             }
-            if (config.grpc && handle->cache.idle_limit)
-                return std::unexpected("gRPC cannot reuse sequential stream leases");
+            if (config.http_tunnel && handle->cache.idle_limit)
+                return std::unexpected("HTTP tunnel cannot reuse sequential stream leases");
         }
         auto profile = std::unique_ptr<TcpProxyProfile>(new TcpProxyProfile{
             {config.host, config.port, config.bootstrap_index}, config.username, {}, config.protocol,
@@ -406,7 +406,7 @@ namespace relay::tcp_proxy_detail {
                 }
             }
 #else
-            if (config.tls || config.transport || config.grpc || config.finalmask)
+            if (config.tls || config.transport || config.http_tunnel || config.finalmask)
                 return std::unexpected("TCP stream transport unavailable in this build");
 #endif
             return build_tcp_factory(std::move(profile));

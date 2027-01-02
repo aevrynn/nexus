@@ -365,9 +365,10 @@ namespace {
         auto const& hu_t = cfg_vless[2]->transport;
         require(hu_t && !hu_t->websocket && hu_t->max_early_data == 0 && hu_t->early_data_header_name.empty(),
                 "httpupgrade must not emit WS early data");
-        auto const& gr_t = cfg_vless[3]->grpc;
-        require(gr_t && gr_t->idle_timeout_ms == 30000 && gr_t->ping_timeout_ms == 10000 &&
-                gr_t->permit_without_stream, "gRPC keepalive fields parsed");
+        auto const& gr_t = cfg_vless[3]->http_tunnel;
+        require(gr_t && gr_t->library == "module:grpc" &&
+                res.kdl.contains("idle-timeout-ms 30000") && res.kdl.contains("ping-timeout-ms 10000") &&
+                res.kdl.contains("permit-without-stream #true"), "gRPC keepalive fields projected");
     }
 
     void test_minimal_v2_defaults_and_share_roundtrip() {

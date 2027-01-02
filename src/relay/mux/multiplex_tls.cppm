@@ -22,18 +22,17 @@ import :tls_dial;
 import :reality_client;
 import :transport_helpers;
 import :secure_proxy;
-import :grpc_pool;
+import :http_tunnel_pool;
+import :http_tunnel_profile;
 import :quic_ech;
 
 namespace relay::multiplex {
     struct SecureOptions {
         tcp_proxy_detail::SecureProfile tls;
-        std::optional<transport_detail::GrpcSettings> rpc;
+        std::optional<http_tunnel::Profile> rpc;
 
-        auto endpoint(this SecureOptions const& self, DialTarget const& target) noexcept -> grpc_pool::EndpointSpec {
-            auto const& settings = *self.rpc;
-            return {target.host, target.port, target.bootstrap, &self.tls.tls, settings.request,
-                    settings.response, settings.limits, settings.max_sessions, &self.tls.ech};
+        auto endpoint(this SecureOptions const& self, DialTarget const& target) noexcept -> http_tunnel_pool::EndpointSpec {
+            return {target.host, target.port, target.bootstrap, &self.tls.tls, *self.rpc, &self.tls.ech};
         }
     };
 
@@ -103,16 +102,16 @@ namespace relay::multiplex {
     };
 
     class RpcCarrier {
-        using Rpc = grpc_pool::Rpc;
-        using Lease = grpc_pool::PoolWorker::Pool::Lease;
-        grpc_pool::PoolWorker& worker_;
+        using Rpc = http_tunnel_pool::Rpc;
+        using Lease = http_tunnel_pool::PoolWorker::Pool::Lease;
+        http_tunnel_pool::PoolWorker& worker_;
         std::stop_source stop_;
         std::optional<Lease> lease_;
         std::optional<Rpc> rpc_;
-        std::optional<transport_detail::GrpcByteStream<Rpc>> stream_;
+        std::optional<transport_detail::HttpTunnelByteStream<Rpc>> stream_;
         bool reused_ = false;
     public:
-        explicit RpcCarrier(grpc_pool::PoolWorker& worker) : worker_(worker) {}
+        explicit RpcCarrier(http_tunnel_pool::PoolWorker& worker) : worker_(worker) {}
         ~RpcCarrier() { cancel(); }
         auto connect(this RpcCarrier& self, Clock::time_point deadline, std::uint64_t skip)
             -> capy::task<TunnelConnectResult> {
@@ -124,7 +123,7 @@ namespace relay::multiplex {
             auto id = self.worker_.open(owner);
             if (!id) co_return TunnelConnectResult::failed;
             auto const& spec = self.worker_.spec;
-            self.stream_.emplace(self.rpc_.emplace(*owner.channel(), *id, spec.request, self.worker_.records, spec.response),
+            self.stream_.emplace(self.rpc_.emplace(*owner.channel(), *id, spec.carrier),
                                  nullptr);
             co_return TunnelConnectResult::connected;
         }

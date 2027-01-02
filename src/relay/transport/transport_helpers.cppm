@@ -1,16 +1,9 @@
 // Relay transports share TLS setup, HTTP upgrades and gRPC stream adaptation.
-module;
-#include "../../../include/nexus/protocol_http_record.h"
 module relay:transport_helpers;
 import std;
 import httpupgrade;
 import httpupgrade.stream;
-import grpc.headers;
 import relay.module_loader;
-import grpc.limits;
-import http2.client_types;
-import :http_record_io;
-import platform.ip_address;
 #ifdef NEXUS_PLUGIN_TLS
 import platform.wall_clock;
 import net.unified_stream;
@@ -57,63 +50,6 @@ namespace relay::transport_detail {
         return std::move(*built);
     }
 
-    inline auto grpc_h2_limits(grpc::Limits const& config) noexcept -> http2::ClientLimits {
-        http2::ClientLimits limits;
-        limits.stream_window = config.input_window;
-        limits.library_bytes = config.library_bytes;
-        limits.max_body_chunk = config.output_bytes;
-        limits.max_concurrent_streams = config.max_concurrent_streams;
-        limits.idle_timeout_ms = config.idle_timeout_ms;
-        limits.ping_timeout_ms = config.ping_timeout_ms;
-        limits.permit_without_stream = config.permit_without_stream;
-        auto slots = config.max_concurrent_streams ? config.max_concurrent_streams : std::uint32_t{0x7fffffff};
-        auto per_stream = std::max<std::size_t>(65535, config.input_window) + limits.header_bytes * 4;
-        auto ceiling = std::numeric_limits<std::size_t>::max();
-        auto overhead = std::min(ceiling - limits.library_bytes, limits.max_body_chunk) + limits.library_bytes;
-        limits.shared_bytes = overhead + std::min<std::size_t>(slots, (ceiling - overhead) / per_stream) * per_stream;
-        return limits;
-    }
-
-    inline auto grpc_record_limits(grpc::Limits const& config) noexcept -> http_record::Limits {
-        return {config.message_bytes, config.hunk_bytes, grpc::detail::max_payload_for(grpc::detail::MessageLimits(config))};
-    }
-
-    struct GrpcSettings {
-        grpc::RequestProfile request;
-        grpc::ResponsePolicy response = grpc::ResponsePolicy::standard;
-        grpc::Limits limits{};
-        std::size_t max_sessions = 0;
-    };
-
-    inline auto compile_grpc(GrpcTransport const& cfg, bool client, std::string_view fallback_host)
-        -> std::expected<GrpcSettings, std::string> {
-        if (!client && (cfg.response_policy != GrpcTransport::ResponsePolicy::standard || cfg.authority.empty()))
-            return std::unexpected("invalid gRPC inbound policy/authority");
-        std::string_view authority = cfg.authority;
-        std::string bracketed;
-        if (client && authority.empty()) {
-            authority = fallback_host;
-            if (auto ip = platform::parse_ip_address(authority); ip && ip->size == 16) {
-                bracketed.reserve(authority.size() + 2);
-                bracketed.append("[").append(authority).append("]");
-                authority = bracketed;
-            }
-        }
-        auto loaded = relay::plugin_descriptor("module:grpc", {}, NX_TRANSPORT);
-        if (!loaded) return std::unexpected(std::move(loaded.error()));
-        auto* codec = nx_protocol_http_record(*loaded);
-        auto req = grpc::RequestProfile::create(cfg.service_name, authority, true, codec, nx_protocol_http_tunnel(*loaded));
-        auto resp = cfg.response_policy == GrpcTransport::ResponsePolicy::standard
-            ? grpc::ResponsePolicy::standard : grpc::ResponsePolicy::sing_box_lite;
-        grpc::Limits lim{cfg.input_window, cfg.message_bytes, cfg.hunk_bytes,
-                         cfg.output_bytes, cfg.output_messages, cfg.library_bytes,
-                         cfg.idle_timeout_ms, cfg.ping_timeout_ms, cfg.permit_without_stream,
-                         cfg.effective_max_concurrent_streams(client)};
-        if (!req || !grpc::detail::valid_limits(lim))
-            return std::unexpected("invalid gRPC request/limits");
-        return GrpcSettings{std::move(*req), resp, lim, cfg.max_sessions};
-    }
-
     template<class Stream>
     auto handshake_ws_or_hu(Stream& stream, httpupgrade::Profile const& profile, Clock::time_point deadline)
         -> capy::task<bool> {
@@ -129,7 +65,7 @@ namespace relay::transport_detail {
     }
 
     template<class Rpc>
-    struct GrpcByteStream {
+    struct HttpTunnelByteStream {
         Rpc& rpc;
         Session* touch = nullptr;
 

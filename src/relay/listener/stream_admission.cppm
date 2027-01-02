@@ -24,6 +24,7 @@ import :types;
 import :session_interface;
 import :traffic_interface;
 import :transport_helpers;
+import :http_tunnel_profile;
 import :reality_tcp_server;
 
 namespace relay::admission {
@@ -34,7 +35,7 @@ namespace relay::admission {
         plugin::Admission policy;
         std::vector<std::string> names;
         std::optional<httpupgrade::Profile> transport;
-        std::optional<transport_detail::GrpcSettings> grpc;
+        std::optional<http_tunnel::Profile> http_tunnel;
         std::optional<config::InboundMultiplexConfig> multiplex;
         std::optional<config::FallbackTarget> fallback;
         std::vector<config::FallbackTarget> overrides;
@@ -157,7 +158,7 @@ namespace relay::admission {
         EndsOnDownload ends_on_download = {}) -> capy::task<>;
     auto serve_multiplex(Session& session, corosio::io_context& context, rules::RouteProgram const& policy,
         Profile const& profile, plugin::StreamIo carrier, Clock::time_point deadline) -> capy::task<>;
-    auto serve_grpc(Session& session, corosio::io_context& context, rules::RouteProgram const& policy,
+    auto serve_http_tunnel(Session& session, corosio::io_context& context, rules::RouteProgram const& policy,
         Profile const& profile, tls::detail::ApplicationConnection<net::UnifiedStreamSocket>& connection)
         -> capy::task<>;
 }

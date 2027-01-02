@@ -1,5 +1,5 @@
 module;
-#include "../../../../include/nexus/protocol_http_record.h"
+#include "../../../include/nexus/protocol_http_record.h"
 export module grpc.headers;
 import std;
 
@@ -21,7 +21,17 @@ export namespace grpc {
             -> std::expected<RequestProfile, HeaderStatus> {
             if (!nx_http_record_valid(record) || !nx_http_tunnel_valid(tunnel))
                 return std::unexpected(HeaderStatus::malformed);
-            auto* profile = tunnel->prepare(text(service), text(authority), secure);
+            nx_option_value service_value{.kind = NX_OPTION_STRING, .text = {service.empty() ? "" : service.data(), service.size()}};
+            nx_option_value authority_value{.kind = NX_OPTION_STRING, .text = {authority.data(), authority.size()}};
+            nx_option_node fields[]{
+                {.name = {"service-name", 12}, .arguments = &service_value, .argument_count = 1},
+                {.name = {"authority", 9}, .arguments = &authority_value, .argument_count = 1},
+            };
+            nx_options_v1 options{.version = NX_OPTIONS_ABI, .size = sizeof(nx_options_v1),
+                                  .nodes = fields, .count = std::size(fields)};
+            nx_http_tunnel_bind bind{.client = 1, .secure = static_cast<std::uint8_t>(secure)};
+            nx_http_tunnel_plan plan{};
+            auto* profile = tunnel->configure(&options, &bind, &plan);
             if (!profile) return std::unexpected(HeaderStatus::malformed);
             RequestProfile result;
             result.profile_ = std::shared_ptr<void>(profile, tunnel->release);

@@ -15,12 +15,13 @@ import :multiplex_client;
 import :multiplex_pool;
 import :multiplex_session;
 import :transport_workers;
-#ifdef MCPP_FEATURE_SETUP_GRPC
+#ifdef MCPP_FEATURE_SETUP_HTTP_TUNNEL
 import :multiplex_tls;
 import :secure_proxy;
 import :tcp_proxy_handshake;
 import :transport_helpers;
-import :grpc_pool;
+import :http_tunnel_pool;
+import :http_tunnel_profile;
 import tls.profiles;
 #endif
 
@@ -41,11 +42,11 @@ namespace relay::multiplex {
             Parent& parent;
             ~Starting() { parent.starting_ = false; }
         } done{self};
-#ifdef MCPP_FEATURE_SETUP_GRPC
-        if (worker.grpc) {
+#ifdef MCPP_FEATURE_SETUP_HTTP_TUNNEL
+        if (worker.http_tunnel) {
             Index skip = 0;
             for (unsigned i = 0; i < 2; ++i) {
-                self.rpc_ = std::make_unique<RpcCarrier>(*worker.grpc);
+                self.rpc_ = std::make_unique<RpcCarrier>(*worker.http_tunnel);
                 auto connected = co_await self.rpc_->connect(deadline, skip);
                 if (connected == Result::connected && !self.stopped_) {
                     auto& protocol = self.protocol_.emplace(*profile.handle, worker.state.get(), self.rpc_->io(), &worker.buffers);
@@ -164,8 +165,8 @@ namespace relay::multiplex {
     }
 
     auto Worker::start(this Worker& self) -> void {
-#ifdef MCPP_FEATURE_SETUP_GRPC
-        if (self.grpc) self.grpc->start_reaper();
+#ifdef MCPP_FEATURE_SETUP_HTTP_TUNNEL
+        if (self.http_tunnel) self.http_tunnel->start_reaper();
 #endif
         capy::run_async(self.env.context.get_executor(), self.stop_source.get_token(), [] {},
             [&self](std::exception_ptr) noexcept { self.stop(); })(monitor(Monitor(self)));
@@ -326,16 +327,16 @@ namespace relay {
         return multiplex::factory(std::move(profile));
     }
 
-#ifdef MCPP_FEATURE_SETUP_GRPC
+#ifdef MCPP_FEATURE_SETUP_HTTP_TUNNEL
     auto make_multiplex_tls(
         std::unique_ptr<tcp_proxy_detail::BasicTcpProxyProfile<tcp_proxy_detail::SecureProfile>> p,
-        GrpcTransport const* grpc) -> std::expected<TunnelFactory, std::string> {
+        HttpTunnelTransport const* tunnel) -> std::expected<TunnelFactory, std::string> {
         auto profile = std::make_unique<multiplex::Profile>(std::move(p->plugin_profile),
             DialTarget{std::move(p->host), p->port, p->bootstrap}, p->timeout_ms, p->options,
             p->options.tcp_fast_open.value_or(false), p->udp);
         auto& secure = profile->secure.emplace(std::move(*p->tls_profile), std::nullopt);
-        if (grpc) {
-            auto compiled = transport_detail::compile_grpc(*grpc, true, secure.tls.tls.profile().server_name);
+        if (tunnel) {
+            auto compiled = http_tunnel::compile(*tunnel, true, secure.tls.tls.profile().server_name);
             if (!compiled) return std::unexpected(std::move(compiled.error()));
             secure.rpc.emplace(std::move(*compiled));
         }

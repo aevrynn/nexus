@@ -49,7 +49,7 @@ export namespace grpc {
         bool close_requested_=false,deferred_=false,trailer_submitted_=false;
         KeepaliveState keepalive_;
         GrpcPolicy(Role role,RequestProfile const& profile,ResponsePolicy policy,Limits limits)
-            : role_(role),profile_(profile),limits_(limits),response_flags_(policy == ResponsePolicy::sing_box_lite ? NX_HTTP_TUNNEL_LITE : 0),keepalive_(limits) {}
+            : role_(role),profile_(profile),limits_(limits),response_flags_(policy == ResponsePolicy::sing_box_lite ? 1u : 0),keepalive_(limits) {}
         auto fail(Error error,int code=0) noexcept -> int {
             if (!failure_) failure_=Failure{error,code}; return h2::NGHTTP2_ERR_CALLBACK_FAILURE;
         }

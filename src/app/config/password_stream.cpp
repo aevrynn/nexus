@@ -8,7 +8,7 @@ namespace config {
     auto parse_tcp_proxy_outbound(kdl::Node&, TcpProxyProtocol, TcpProxyOutbound&)
         -> std::expected<void, std::string>;
     auto parse_stream_transport(glaze::KdlNode const&,bool)
-        -> std::expected<std::variant<HttpUpgradeTransport,GrpcTransport,HttpChannelProfile>,std::string>;
+        -> std::expected<std::variant<HttpUpgradeTransport,HttpTunnelTransport,HttpChannelProfile>,std::string>;
     auto parse_inbound_multiplex(glaze::KdlNode const&) -> std::expected<InboundMultiplexConfig,std::string>;
     namespace {
         using kdl::Node;
@@ -108,12 +108,12 @@ namespace config {
                     if (auto ok=parse_alpn_fallback_entry(child,*alpn,1,config.fallback_for_alpn); !ok) return std::unexpected(std::move(ok.error()));
                 }
             } else if (child.name=="transport") {
-                if (config.transport || config.grpc) return error("duplicate ", label, " transport");
+                if (config.transport || config.http_tunnel) return error("duplicate ", label, " transport");
                 auto parsed=parse_stream_transport(child,false);
                 if (!parsed) return std::unexpected(std::move(parsed.error()));
-                if (auto* gr=std::get_if<GrpcTransport>(&*parsed)) config.grpc=std::move(*gr);
+                if (auto* gr=std::get_if<HttpTunnelTransport>(&*parsed)) config.http_tunnel=std::move(*gr);
                 else if (auto* hu=std::get_if<HttpUpgradeTransport>(&*parsed)) config.transport=std::move(*hu);
-                else return error(label, " transport supports websocket, httpupgrade or grpc");
+                else return error(label, " transport needs an HTTP upgrade or an HTTP tunnel");
             } else if (child.name=="multiplex" && admission) {
                 if (config.multiplex) return error("duplicate ", label, " multiplex");
                 auto parsed=parse_inbound_multiplex(child);
@@ -158,7 +158,7 @@ namespace config {
         auto parsed = parse_tcp_proxy_outbound(carrier, TcpProxyProtocol::plugin, result);
         if (!parsed) return error(kind, " outbound: ", parsed.error());
         if (!result.tls || result.tls->reality) return error(kind, " requires authenticated TLS");
-        if (result.http_channel) return error(kind, " transport supports websocket, httpupgrade or grpc");
+        if (result.http_channel) return error(kind, " transport needs an HTTP upgrade or an HTTP tunnel");
         if (result.detour && result.tcp_options.tcp_fast_open)
             return error("tcp-fast-open belongs to the physical outbound");
         return {};

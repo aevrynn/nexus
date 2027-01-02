@@ -343,7 +343,7 @@ services { acme directory-url="https://acme.example/dir" email="a@b.c" state-dir
     auto grpc_tls = replace(vless_config, "authentication { uuid-file", "transport \"grpc\"; authentication { uuid-file");
     for (auto name : {"native", "tls13-grease", "tls13-randomized", "chrome", "firefox", "safari", "ios", "android", "edge", "random"}) {
         auto parsed = config::parse_kdl(replace(grpc_tls, "verify #true", std::string("fingerprint \"") + name + "\"; verify #true"));
-        if (!parsed || parsed->tcp_proxy_outbounds.empty() || !parsed->tcp_proxy_outbounds[0].config.grpc) return failed();
+        if (!parsed || parsed->tcp_proxy_outbounds.empty() || !parsed->tcp_proxy_outbounds[0].config.http_tunnel) return failed();
     }
     for (auto limit : {64, 1024, 16385}) {
         auto limited = config::parse_kdl(replace(vless_config, "verify #true", std::string("record-size-limit ") + std::to_string(limit) + "; verify #true"));

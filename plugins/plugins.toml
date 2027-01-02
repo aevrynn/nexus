@@ -117,7 +117,7 @@ type.vless = { inbound = "vless", outbound = ["vless", "vless-client"] }
 family = "transport"
 feature = "grpc"
 platforms = ["linux", "android", "windows"]
-type.grpc = { transport = ["grpc", "grpc-vless", "vless", "vless-client", "trojan", "trojan-client", "anytls", "xhttp-vless", "xhttp-vless-client"] }
+type.grpc = { transport = ["grpc", "grpc-vless", "grpc-vless-client"] }
 
 [module.xhttp]
 family = "transport"

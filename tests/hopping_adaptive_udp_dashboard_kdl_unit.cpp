@@ -145,7 +145,7 @@ namespace {
         expect(ok.has_value(), ok ? "149C: kdl ok" : "149C: kdl failed: " + ok.error());
         if (ok) {
             expect(ok->inbounds[0].admission && ok->inbounds[0].admission->transport && ok->inbounds[0].admission->transport->websocket, "149C: trojan ws inbound");
-            expect(ok->inbounds[1].admission && ok->inbounds[1].admission->grpc && ok->inbounds[1].admission->grpc->service_name == "tun", "149C: anytls grpc inbound");
+            expect(ok->inbounds[1].admission && ok->inbounds[1].admission->http_tunnel && ok->inbounds[1].admission->http_tunnel->library == "module:grpc", "149C: anytls grpc inbound");
             expect(ok->tcp_proxy_outbounds[0].config.transport && !ok->tcp_proxy_outbounds[0].config.transport->websocket, "149C: trojan hu outbound");
             expect(ok->tcp_proxy_outbounds[1].config.transport && ok->tcp_proxy_outbounds[1].config.transport->websocket, "149C: anytls ws outbound");
             auto const& snell = ok->tcp_proxy_outbounds.at(2).config.plugin;

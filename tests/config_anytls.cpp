@@ -79,7 +79,7 @@ tls { server-name "localhost"; ca-file "/tmp/ca"; verify #true; }
         config::kdl::integer(fields[3]) != 1000) return 10;
 
     auto grpc = document(R"(transport "grpc" { service-name "svc"; authority "remote.test"; };)");
-    if (!grpc || !grpc->tcp_proxy_outbounds.front().config.grpc) return 11;
+    if (!grpc || !grpc->tcp_proxy_outbounds.front().config.http_tunnel) return 11;
     auto tls = [](std::string_view extra) {
         return std::format(R"(server host="remote.test" port=443;
 authentication {{ password-file "/tmp/password"; }}

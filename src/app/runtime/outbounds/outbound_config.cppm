@@ -41,14 +41,6 @@ export namespace cli {
                     return x.name == y.name && x.value == y.value;
                 });
         }
-        inline auto same_grpc(config::GrpcTransport const& a, config::GrpcTransport const& b) noexcept -> bool {
-            return a.service_name == b.service_name && a.authority == b.authority && a.response_policy == b.response_policy &&
-                a.input_window == b.input_window && a.message_bytes == b.message_bytes && a.hunk_bytes == b.hunk_bytes &&
-                a.output_bytes == b.output_bytes && a.output_messages == b.output_messages && a.library_bytes == b.library_bytes &&
-                a.max_sessions == b.max_sessions && a.max_concurrent_streams == b.max_concurrent_streams &&
-                a.idle_timeout_ms == b.idle_timeout_ms &&
-                a.ping_timeout_ms == b.ping_timeout_ms && a.permit_without_stream == b.permit_without_stream;
-        }
         inline auto same_outbound(config::QuicAppOutbound const& a, config::QuicAppOutbound const& b)
             noexcept -> bool { return a == b; }
         inline auto same_outbound(config::Http3TunnelPlan const& a, config::Http3TunnelPlan const& b)
@@ -58,7 +50,7 @@ export namespace cli {
             return a.plugin == b.plugin && a.protocol == b.protocol && a.udp == b.udp &&
                 a.http_version == b.http_version && a.multiplex == b.multiplex &&
                 a.finalmask == b.finalmask && a.http_channel == b.http_channel &&
-                same_opt(a.transport, b.transport, same_http_upgrade) && same_opt(a.grpc, b.grpc, same_grpc) &&
+                same_opt(a.transport, b.transport, same_http_upgrade) && same_opt(a.http_tunnel, b.http_tunnel, std::equal_to<>{}) &&
                 a.connection_rotation_ms == b.connection_rotation_ms && a.max_sessions == b.max_sessions &&
                 a.handshake_timeout_ms == b.handshake_timeout_ms && a.idle_timeout_ms == b.idle_timeout_ms &&
                 a.native_bytes == b.native_bytes && a.tls == b.tls && a.host == b.host &&

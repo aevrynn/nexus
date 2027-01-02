@@ -207,7 +207,7 @@ namespace relay {
         auto const& options = cfg.tcp_options;
         if (!cfg.connect_timeout_ms || cfg.connect_timeout_ms > 3600000 || !options.valid())
             return std::unexpected("invalid HTTP channel limits");
-        if (cfg.finalmask || cfg.grpc || cfg.transport || cfg.detour)
+        if (cfg.finalmask || cfg.http_tunnel || cfg.transport || cfg.detour)
             return std::unexpected("HTTP channel requires a direct HTTP carrier");
         if (transport.endpoint.version == xhttp::HttpVersion::http3 &&
             (!cfg.tls || options.tcp_configured() || cfg.tls->record_size_limit))

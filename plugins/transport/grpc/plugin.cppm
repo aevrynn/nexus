@@ -4,6 +4,7 @@ export module plugin.grpc;
 import std;
 import plugin.grpc.message;
 import plugin.grpc.headers;
+import plugin.grpc.options;
 
 namespace {
     auto prefix(std::size_t bytes, std::size_t limit, std::uint8_t* out, std::size_t* written) noexcept -> int {
@@ -55,13 +56,6 @@ namespace {
         return {value.data, value.size};
     }
     auto text(std::string_view value) noexcept -> nx_http_text { return {value.data(), value.size()}; }
-    auto prepare(nx_http_text service, nx_http_text authority, int secure) noexcept -> void* {
-        if ((!service.data && service.size) || (!authority.data && authority.size)) return nullptr;
-        try {
-            auto result = RequestProfile::create(view(service), view(authority), secure != 0);
-            return result ? new RequestProfile(std::move(*result)) : nullptr;
-        } catch (...) { return nullptr; }
-    }
     auto release(void* profile) noexcept -> void {
         delete static_cast<RequestProfile*>(profile);
     }
@@ -76,8 +70,8 @@ namespace {
         };
         if (kind == NX_HTTP_TUNNEL_REQUEST) return write(static_cast<RequestProfile const*>(profile)->request_fields());
         if (kind == NX_HTTP_TUNNEL_RESPONSE) return write(response_fields());
-        if (kind != NX_HTTP_TUNNEL_TRAILERS || !status.data || !status.size) return 0;
-        result[0] = {text("grpc-status"), status};
+        if (kind != NX_HTTP_TUNNEL_TRAILERS) return 0;
+        result[0] = {text("grpc-status"), status.data && status.size ? status : text("0")};
         return 1;
     }
     auto incoming(nx_http_field const* fields, std::size_t count, std::span<FieldView> scratch) noexcept
@@ -101,7 +95,7 @@ namespace {
     auto response(nx_http_tunnel_response* state, unsigned flags, nx_http_field const* fields,
         std::size_t count, int end) noexcept -> int {
         if (!state || !count || count > 100) return int(HeaderStatus::malformed);
-        auto policy = flags & NX_HTTP_TUNNEL_LITE ? ResponsePolicy::sing_box_lite : ResponsePolicy::standard;
+        auto policy = flags & lite_response ? ResponsePolicy::sing_box_lite : ResponsePolicy::standard;
         ResponseHeaders parser(policy, *state);
         std::array<FieldView, 100> scratch;
         auto result = parser.receive(incoming(fields, count, scratch), end != 0);
@@ -110,7 +104,7 @@ namespace {
     }
     auto end_response(nx_http_tunnel_response* state, unsigned flags) noexcept -> int {
         if (!state) return int(HeaderStatus::malformed);
-        auto policy = flags & NX_HTTP_TUNNEL_LITE ? ResponsePolicy::sing_box_lite : ResponsePolicy::standard;
+        auto policy = flags & lite_response ? ResponsePolicy::sing_box_lite : ResponsePolicy::standard;
         ResponseHeaders parser(policy, *state);
         auto result = parser.data_end();
         *state = parser.state();
@@ -119,7 +113,7 @@ namespace {
 
     constexpr nx_http_record_v1 codec{NX_HTTP_RECORD_ABI, sizeof(nx_http_record_v1), prefix, inspect};
     constexpr nx_http_tunnel_v1 tunnel{NX_HTTP_TUNNEL_ABI, sizeof(nx_http_tunnel_v1),
-        prepare, release, headers, request, response, end_response};
+        configure, release, headers, request, response, end_response};
     constexpr nx_extension extensions[]{
         {NX_HTTP_RECORD_EXTENSION, &codec}, {NX_HTTP_TUNNEL_EXTENSION, &tunnel},
     };

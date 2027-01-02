@@ -9,7 +9,7 @@ import corosio;
 import rules;
 import http2.client_types;
 import http2.server_streams;
-import grpc.headers;
+import :http_tunnel_profile;
 import :http_record_io;
 import tls.byte_stream;
 import tls.corosio_application;
@@ -20,13 +20,13 @@ import :stream_admission;
 
 namespace relay::admission {
     namespace {
-        using GrpcLower = tls::detail::ByteStream<net::UnifiedStreamSocket>;
-        using Driver = http_stream::H2ServerDriver<GrpcLower>;
+        using TunnelLower = tls::detail::ByteStream<net::UnifiedStreamSocket>;
+        using Driver = http_stream::H2ServerDriver<TunnelLower>;
         using Deadline = http_stream::H2Deadline;
 
         class Rpc {
-            http_stream::H2ServerStreamIo<GrpcLower> wire_;
-            transport_detail::GrpcSettings const& config_;
+            http_stream::H2ServerStreamIo<TunnelLower> wire_;
+            http_tunnel::Profile const& config_;
             Deadline peer_deadline_;
             http_record::Stream<Rpc> records_;
 
@@ -35,13 +35,13 @@ namespace relay::admission {
             }
 
             auto fields(unsigned kind, std::span<http2::FieldView, NX_HTTP_TUNNEL_FIELDS> output) const noexcept {
-                return http_record::fields(*config_.request.tunnel(), config_.request.context(), kind, output, grpc::text("0"));
+                return config_.fields(kind, output);
             }
 
         public:
-            Rpc(Driver& driver, http2::StreamTicket ticket, transport_detail::GrpcSettings const& config) noexcept
+            Rpc(Driver& driver, http2::StreamTicket ticket, http_tunnel::Profile const& config) noexcept
                 : wire_(driver, ticket), config_(config),
-                  records_(*this, *config.request.record(), transport_detail::grpc_record_limits(config.limits)) {}
+                  records_(*this, *config.codec, config.records()) {}
 
             auto start() -> bool {
                 auto state = wire_.inspect();
@@ -49,9 +49,7 @@ namespace relay::admission {
                 std::array<nx_http_field, 100> incoming;
                 auto fields_in = http_record::wire_fields(state->headers, incoming);
                 std::int64_t timeout = -1;
-                auto const& request = config_.request;
-                if (request.tunnel()->request(request.context(), fields_in.data(), fields_in.size(), &timeout))
-                    return false;
+                if (!config_.request(fields_in, timeout)) return false;
                 if (timeout >= 0) {
                     auto now = Clock::now();
                     peer_deadline_ = now + std::min(Clock::time_point::max() - now,
@@ -92,21 +90,21 @@ namespace relay::admission {
             auto cancel() noexcept -> void { wire_.cancel(); }
         };
 
-        struct GrpcSlots { bool primary = true; };
+        struct TunnelSlots { bool primary = true; };
 
         auto serve_rpc(Session& session, corosio::io_context& context, rules::RouteProgram const& policy,
-            Profile const& profile, Driver& driver, http2::StreamTicket ticket, GrpcSlots& slots)
+            Profile const& profile, Driver& driver, http2::StreamTicket ticket, TunnelSlots& slots)
             -> capy::task<> {
-            Rpc rpc(driver, ticket, *profile.grpc);
+            Rpc rpc(driver, ticket, *profile.http_tunnel);
             if (!rpc.start()) co_return;
             try {
-                struct Primary { GrpcSlots& s; bool borrowed = false; ~Primary() { if (borrowed) s.primary = true; } } primary{slots};
+                struct Primary { TunnelSlots& s; bool borrowed = false; ~Primary() { if (borrowed) s.primary = true; } } primary{slots};
                 std::optional<SessionQuota::Lease> lease;
                 if (session.quota) {
                     if (slots.primary && !profile.policy.multiplex) { slots.primary = false; primary.borrowed = true; }
                     else { lease = session.quota->try_acquire(); if (!lease) { rpc.cancel(); co_return; } }
                 }
-                transport_detail::GrpcByteStream<Rpc> adapted{rpc, &session};
+                transport_detail::HttpTunnelByteStream<Rpc> adapted{rpc, &session};
                 Session child(context);
                 child.quota = std::move(lease);
                 init_multiplexed_child(child, session, Clock::now() + std::chrono::seconds(10));
@@ -133,18 +131,18 @@ namespace relay::admission {
         }
     }
 
-    auto serve_grpc(Session& session, corosio::io_context& context, rules::RouteProgram const& policy,
+    auto serve_http_tunnel(Session& session, corosio::io_context& context, rules::RouteProgram const& policy,
         Profile const& profile, tls::detail::ApplicationConnection<net::UnifiedStreamSocket>& connection)
         -> capy::task<> {
-        GrpcLower lower(connection);
-        auto proto = http2::ServerStreams::create(transport_detail::grpc_h2_limits(profile.grpc->limits));
+        TunnelLower lower(connection);
+        auto proto = http2::ServerStreams::create(profile.http_tunnel->limits());
         if (!proto) co_return;
         Driver driver(lower, std::move(*proto));
         std::stop_callback stop_parent(session.stop.get_token(), [&]() noexcept { driver.cancel(); });
         if (session.closed) co_return;
         session.relaying = true;
         session.touched = Clock::now();
-        GrpcSlots slots;
+        TunnelSlots slots;
         StreamTasks tasks;
         auto run = [&]() -> capy::task<capy::results<>> {
             struct Close { Session& parent; ~Close() { parent.close(); } } close{session};

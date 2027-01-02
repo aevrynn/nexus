@@ -102,7 +102,7 @@ export namespace config {
         utility::IndirectOptional<net::finalmask::Config> finalmask;
         utility::IndirectOptional<HttpChannelProfile> http_channel;
         std::optional<MultiplexConfig> multiplex;
-        utility::IndirectOptional<GrpcTransport> grpc;
+        utility::IndirectOptional<HttpTunnelTransport> http_tunnel;
         utility::IndirectOptional<HttpUpgradeTransport> transport;
         std::string host,username,password_file;
         std::uint16_t port=0;

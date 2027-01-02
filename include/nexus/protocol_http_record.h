@@ -1,6 +1,7 @@
 #ifndef NEXUS_PROTOCOL_HTTP_RECORD_H
 #define NEXUS_PROTOCOL_HTTP_RECORD_H
 #include "protocol_http.h"
+#include "protocol_options.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -46,7 +47,6 @@ NX_SDK_INLINE int nx_http_record_valid(const nx_http_record_v1 *api) {
 #define NX_HTTP_TUNNEL_EXTENSION "nexus.http.tunnel"
 #define NX_HTTP_TUNNEL_ABI 1u
 #define NX_HTTP_TUNNEL_FIELDS 8u
-#define NX_HTTP_TUNNEL_LITE 1u
 #define NX_HTTP_TUNNEL_REQUEST 0u
 #define NX_HTTP_TUNNEL_RESPONSE 1u
 #define NX_HTTP_TUNNEL_TRAILERS 2u
@@ -56,9 +56,27 @@ typedef struct nx_http_tunnel_response {
     uint8_t initial, ended, has_status;
 } nx_http_tunnel_response;
 
+typedef struct nx_http_tunnel_bind {
+    nx_http_text default_authority;
+    uint8_t client, secure;
+} nx_http_tunnel_bind;
+
+/* Limits describe the HTTP session and one DATA record. A zero stream or
+   session limit permits the host to admit any count within its budgets.
+   response_flags is opaque to the host. */
+typedef struct nx_http_tunnel_plan {
+    size_t input_window, output_bytes, library_bytes, max_sessions;
+    size_t record_bytes, payload_bytes, output_payload;
+    uint32_t max_concurrent_streams, idle_timeout_ms, ping_timeout_ms;
+    uint32_t response_flags;
+    uint8_t permit_without_stream;
+} nx_http_tunnel_plan;
+
 typedef struct nx_http_tunnel_v1 {
     uint32_t version, size;
-    void *(*prepare)(nx_http_text service, nx_http_text authority, int secure);
+    /* Options and bind views are borrowed through configure. Publish plan
+       only on success. Each profile pins its own copied option values. */
+    void *(*configure)(const nx_options_v1 *options, const nx_http_tunnel_bind *bind, nx_http_tunnel_plan *plan);
     void (*release)(void *profile);
     /* TRAILERS borrows status_text through submission. Other kinds ignore it. */
     size_t (*headers)(const void *profile, unsigned kind, nx_http_text status_text, nx_http_field *out);
@@ -73,7 +91,7 @@ NX_SDK_INLINE const nx_http_tunnel_v1 *nx_protocol_http_tunnel(const nx_protocol
 }
 NX_SDK_INLINE int nx_http_tunnel_valid(const nx_http_tunnel_v1 *api) {
     return api && api->version == NX_HTTP_TUNNEL_ABI && api->size >= sizeof(*api) &&
-        api->prepare && api->release && api->headers && api->request && api->response && api->end;
+        api->configure && api->release && api->headers && api->request && api->response && api->end;
 }
 
 #ifdef __cplusplus

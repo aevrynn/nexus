@@ -113,13 +113,13 @@ auto main() -> int {
             result.fallback != index || result.principal != NX_NO_INDEX || result.consumed) return 30;
     }
     settings.alpn_count = 0;
-    for (auto carrier : {NX_CARRIER_HTTP, NX_CARRIER_GRPC}) {
+    for (auto carrier : {NX_CARRIER_HTTP, NX_CARRIER_HTTP_TUNNEL}) {
         settings.carrier = carrier;
         auto filtered = Listener::create(host, settings);
         if (!filtered) return 31;
         auto ids = filtered->admission->preferences(filtered->state.get(), &count, &required);
         if (!ids || count != 1 || !required ||
-            std::string_view{ids[0].data, ids[0].size} != (carrier == NX_CARRIER_GRPC ? "h2" : "http/1.1")) return 32;
+            std::string_view{ids[0].data, ids[0].size} != (carrier == NX_CARRIER_HTTP_TUNNEL ? "h2" : "http/1.1")) return 32;
         nx_admission_result result{};
         std::uint64_t scratch{};
         if (filtered->step(scratch, header, 10, result, true, "h2") != NX_ADMISSION_REJECT) return 33;

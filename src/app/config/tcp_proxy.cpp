@@ -7,7 +7,7 @@ namespace config {
     auto parse_reality_client(kdl::Node const&) -> std::expected<RealityClient, std::string>;
     auto parse_finalmask(kdl::Node const&) -> std::expected<net::finalmask::Config, std::string>;
     auto parse_stream_transport(glaze::KdlNode const&, bool)
-        -> std::expected<std::variant<HttpUpgradeTransport, GrpcTransport, HttpChannelProfile>, std::string>;
+        -> std::expected<std::variant<HttpUpgradeTransport, HttpTunnelTransport, HttpChannelProfile>, std::string>;
     auto parse_outbound_multiplex(kdl::Node const&) -> std::expected<MultiplexConfig, std::string>;
     auto parse_tcp_dial_option(kdl::Node const&,TcpSocketOptions&) -> std::expected<bool,std::string>;
     auto parse_quic_ech_field(kdl::Node const&,QuicEchOptions&) -> bool;
@@ -276,10 +276,10 @@ namespace config {
                 if (dependency || !name || !valid_name(*name)) return error("invalid TCP proxy outbound dependency");
                 dependency=*name;
             } else if (protocol == TcpProxyProtocol::plugin && child.name=="transport") {
-                if (result.transport || result.grpc || result.http_channel) return error("duplicate plugin transport");
+                if (result.transport || result.http_tunnel || result.http_channel) return error("duplicate plugin transport");
                 auto transport = parse_stream_transport(child, true);
                 if (!transport) return std::unexpected(std::move(transport.error()));
-                if (auto* grpc = std::get_if<GrpcTransport>(&*transport)) result.grpc = std::move(*grpc);
+                if (auto* tunnel = std::get_if<HttpTunnelTransport>(&*transport)) result.http_tunnel = std::move(*tunnel);
                 else if (auto* http = std::get_if<HttpUpgradeTransport>(&*transport)) result.transport = std::move(*http);
                 else result.http_channel.emplace(std::move(std::get<HttpChannelProfile>(*transport)));
             } else if (protocol == TcpProxyProtocol::plugin && child.name == "finalmask") {
@@ -333,12 +333,12 @@ namespace config {
                 (!result.tls || result.tls->reality || result.tls->tls_fragment.enabled ||
                  result.tls->tls_fragment.record_fragment)) return error("HTTP/3 channel requires ordinary TLS");
         }
-        if (!result.tls && (result.grpc || (result.transport && result.transport->websocket)))
+        if (!result.tls && (result.http_tunnel || (result.transport && result.transport->websocket)))
             return error("gRPC and WebSocket require authenticated TLS");
-        if (result.tls && (result.transport || result.grpc)) {
+        if (result.tls && (result.transport || result.http_tunnel)) {
             auto const& protocols = result.tls->alpn;
-            if (!protocols.empty() && !std::ranges::contains(protocols, result.grpc ? "h2" : "http/1.1"))
-                return error(result.grpc ? "plugin gRPC requires HTTP/2 ALPN" : "plugin transport requires HTTP/1.1 ALPN");
+            if (!protocols.empty() && !std::ranges::contains(protocols, result.http_tunnel ? "h2" : "http/1.1"))
+                return error(result.http_tunnel ? "HTTP tunnel requires HTTP/2 ALPN" : "plugin transport requires HTTP/1.1 ALPN");
         }
         if (protocol == TcpProxyProtocol::http_connect && result.plugin &&
             (result.udp || (result.http_version != HttpProxyVersion::h2 && result.http_version != HttpProxyVersion::h3)))

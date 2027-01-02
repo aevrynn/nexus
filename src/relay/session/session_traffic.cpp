@@ -68,7 +68,7 @@ namespace relay {
         case TrafficProtocol::http_forward: return "http-forward"; case TrafficProtocol::socks_udp: return "socks5-udp";
         case TrafficProtocol::plugin: return "plugin"; case TrafficProtocol::plugin_udp: return "plugin-udp";
         case TrafficProtocol::trojan: return "trojan"; case TrafficProtocol::shadowsocks: return "ss2022";
-        case TrafficProtocol::vless: return "vless"; case TrafficProtocol::grpc_vless: return "grpc-vless";
+        case TrafficProtocol::vless: return "vless";
         case TrafficProtocol::anytls: return "anytls"; case TrafficProtocol::snell: return "snell";
         case TrafficProtocol::hysteria2: return "hysteria2";
         case TrafficProtocol::tuic: return "tuic"; case TrafficProtocol::trojan_udp: return "trojan-udp";

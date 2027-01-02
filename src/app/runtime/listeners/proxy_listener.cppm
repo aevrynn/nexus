@@ -292,7 +292,7 @@ export namespace cli::run_detail {
             using Traffic = relay::TrafficProtocol;
             auto labels = library == "module:anytls" ? std::pair{Traffic::anytls, Traffic::anytls_uot}
                         : library == "module:trojan" ? std::pair{Traffic::trojan, Traffic::trojan_udp}
-                        : library == "module:vless" ? std::pair{cfg.grpc ? Traffic::grpc_vless : Traffic::vless, Traffic::xudp}
+                        : library == "module:vless" ? std::pair{Traffic::vless, Traffic::xudp}
                                                 : std::pair{Traffic::plugin, Traffic::plugin_udp};
             auto prepared = server.prepare_admission(*entry.plugin, cfg,
                                                       labels.first, labels.second, listener_resources.get());

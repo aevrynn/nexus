@@ -190,8 +190,8 @@ export namespace nexus::vless {
                 return false;
             }
             if (!self.encryption) self.requirements = NX_REQUIRE_TLS_OR_HTTP_CHANNEL;
-            else self.requirements = NX_REQUIRE_NO_GRPC | NX_REQUIRE_NO_HTTP_CHANNEL;
-            if (self.packet_mode != NX_ASSOC_SHARED) self.requirements |= NX_REQUIRE_NO_GRPC | NX_REQUIRE_NO_HTTP_CHANNEL;
+            else self.requirements = NX_REQUIRE_NO_HTTP_TUNNEL | NX_REQUIRE_NO_HTTP_CHANNEL;
+            if (self.packet_mode != NX_ASSOC_SHARED) self.requirements |= NX_REQUIRE_NO_HTTP_TUNNEL | NX_REQUIRE_NO_HTTP_CHANNEL;
             if (self.users.accepts_vision()) {
                 if (self.encryption || self.packet_mode != NX_ASSOC_SHARED) {
                     nx_options_error(&options, "flow");

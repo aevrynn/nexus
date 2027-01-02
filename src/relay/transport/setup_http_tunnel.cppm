@@ -1,10 +1,9 @@
 // Pooled gRPC carrier for handshake-only and filtered stream protocols.
-module relay:setup_grpc;
+module relay:setup_http_tunnel;
 import std;
 import proxy.v5;
 import relay.plugin;
-import grpc.headers;
-import grpc.limits;
+import :http_tunnel_profile;
 import tls.profiles;
 import tls.connector;
 import net.connection_pool;
@@ -17,14 +16,14 @@ import :tunnel_facade;
 import :session_interface;
 import :internal_decls;
 import :transport_helpers;
-import :grpc_pool;
+import :http_tunnel_pool;
 import :transport_workers;
 import :quic_ech;
 import :tcp_proxy_handshake;
 import :reality_client;
 
-namespace relay::setup_grpc {
-    using Mode = grpc_pool::Mode;
+namespace relay::setup_http_tunnel {
+    using Mode = http_tunnel_pool::Mode;
     struct Worker;
 
     struct Profile {
@@ -33,10 +32,7 @@ namespace relay::setup_grpc {
         plugin::Handle setup;
         bool udp;
         tls_dial::Profile tls;
-        grpc::RequestProfile request;
-        grpc::ResponsePolicy response;
-        grpc::Limits limits;
-        std::size_t max_sessions;
+        http_tunnel::Profile carrier;
         std::optional<std::size_t> bootstrap;
         std::uint32_t timeout_ms;
         TcpSocketOptions options;
@@ -50,20 +46,20 @@ namespace relay::setup_grpc {
         ~Profile();
     };
 
-    inline auto endpoint_spec(Profile const& p) noexcept -> grpc_pool::EndpointSpec {
-        return {p.host, p.port, p.bootstrap, &p.tls, p.request, p.response, p.limits, p.max_sessions, &p.ech};
+    inline auto endpoint_spec(Profile const& p) noexcept -> http_tunnel_pool::EndpointSpec {
+        return {p.host, p.port, p.bootstrap, &p.tls, p.carrier, &p.ech};
     }
 
     struct Worker {
-        using Pool = grpc_pool::PoolWorker::Pool;
-        grpc_pool::PoolWorker grpc;
+        using Pool = http_tunnel_pool::PoolWorker::Pool;
+        http_tunnel_pool::PoolWorker http_tunnel;
         Profile const& profile;
         Worker(OutboundContext const& env, Profile const& p, TunnelFactory const* detour, TcpSocketOptions opts, Mode mode)
-            : grpc(env, endpoint_spec(p), detour, std::move(opts), mode), profile(p) {}
-        auto environment() const noexcept -> OutboundContext const& { return grpc.environment(); }
-        auto stop() noexcept -> void { grpc.stop(); }
-        auto reap(bool reset) noexcept -> void { grpc.reap(reset); }
-        auto drained() const noexcept -> bool { return grpc.drained(); }
+            : http_tunnel(env, endpoint_spec(p), detour, std::move(opts), mode), profile(p) {}
+        auto environment() const noexcept -> OutboundContext const& { return http_tunnel.environment(); }
+        auto stop() noexcept -> void { http_tunnel.stop(); }
+        auto reap(bool reset) noexcept -> void { http_tunnel.reap(reset); }
+        auto drained() const noexcept -> bool { return http_tunnel.drained(); }
     };
     inline Profile::~Profile() = default;
 
@@ -71,15 +67,15 @@ namespace relay::setup_grpc {
                            TunnelFactory const* detour, bool direct) -> bool {
         return transport_workers::install_worker(profile, mode, environment, direct, [&](TcpSocketOptions const& opts) {
             auto w = std::make_unique<Worker>(environment, profile, detour, opts, mode);
-            w->grpc.start_reaper();
+            w->http_tunnel.start_reaper();
             return w;
         });
     }
 
     class Tunnel : protected tcp_proxy_detail::StreamLayer {
         using Pool = Worker::Pool;
-        using Rpc = grpc_pool::Rpc;
-        using Adapted = transport_detail::GrpcByteStream<Rpc>;
+        using Rpc = http_tunnel_pool::Rpc;
+        using Adapted = transport_detail::HttpTunnelByteStream<Rpc>;
         Session& session_;
         Worker& worker_;
         bool relay_local_, ready_ = false;
@@ -90,22 +86,22 @@ namespace relay::setup_grpc {
 
         auto start(corosio::endpoint endpoint, bool packets, Clock::time_point deadline,
                    std::string_view domain = {}, net::ProxyAddress const* first = nullptr) -> capy::task<TunnelConnectResult> {
-            if (ready_ || lease_ || stop_.stop_requested() || session_.closed || worker_.grpc.stopped)
+            if (ready_ || lease_ || stop_.stop_requested() || session_.closed || worker_.http_tunnel.stopped)
                 co_return TunnelConnectResult::failed;
             struct Guard { Tunnel& owner; bool done = false; ~Guard() { if (!done) owner.cancel(); } } guard{*this};
             if (packets && !worker_.profile.udp) co_return TunnelConnectResult::failed;
             std::uint64_t skip_seq = 0;
             for (int attempt = 0; attempt < 2; ++attempt) {
-                auto acquired = co_await worker_.grpc.acquire(stop_, deadline, skip_seq);
+                auto acquired = co_await worker_.http_tunnel.acquire(stop_, deadline, skip_seq);
                 if (!acquired.lease || session_.closed || stop_.stop_requested())
                     co_return !acquired.lease ? acquired.error
                         : (Clock::now() >= deadline ? TunnelConnectResult::timeout : TunnelConnectResult::failed);
                 lease_.emplace(std::move(*acquired.lease));
                 auto& connection = lease_->connection();
-                auto opened = worker_.grpc.open(connection);
+                auto opened = worker_.http_tunnel.open(connection);
                 if (opened) {
-                    auto const& spec = worker_.grpc.spec;
-                    rpc_.emplace(*connection.channel(), *opened, spec.request, worker_.grpc.records, spec.response);
+                    auto const& spec = worker_.http_tunnel.spec;
+                    rpc_.emplace(*connection.channel(), *opened, spec.carrier);
                     adapted_.emplace(*rpc_, &session_);
                     Exchange handshake(*this, *worker_.profile.setup, *adapted_);
                     auto sent = co_await codec_->connect(endpoint, domain, packets, deadline, stop_.get_token(),

@@ -58,16 +58,10 @@ export namespace config {
         std::uint32_t max_early_data = 0;
         std::string early_data_header_name;
     };
-    struct GrpcTransport {
-        enum class ResponsePolicy { standard, sing_box_lite };
-        std::string service_name, authority;
-        ResponsePolicy response_policy = ResponsePolicy::standard;
-        std::size_t input_window = 2 * 1024 * 1024, message_bytes = 1024 * 1024 + 64, hunk_bytes = 1024 * 1024;
-        std::size_t output_bytes = 2 * 1024 * 1024, output_messages = 64, library_bytes = 4 * 1024 * 1024, max_sessions = 0;
-        std::optional<std::uint32_t> max_concurrent_streams{}; // unset or 0 => unbounded (aligned with sing-box / gRPC-go)
-        std::uint32_t idle_timeout_ms = 0, ping_timeout_ms = 0;
-        bool permit_without_stream = false;
-        [[nodiscard]] auto effective_max_concurrent_streams(bool client) const noexcept -> std::uint32_t;
+    struct HttpTunnelTransport {
+        std::string library;
+        kdl::OptionBlock options;
+        auto operator==(HttpTunnelTransport const&) const -> bool = default;
     };
     struct RealityServer {
         std::string private_key_file, certificate_file, signing_key_file, mldsa65_seed_file, fallback_host;
@@ -88,7 +82,7 @@ export namespace config {
         std::vector<StreamUser> users;
         std::string certificate_file, private_key_file;
         std::optional<HttpUpgradeTransport> transport;
-        std::optional<GrpcTransport> grpc;
+        std::optional<HttpTunnelTransport> http_tunnel;
         std::optional<InboundMultiplexConfig> multiplex;
         ListenOptions listen{};
         std::string certificate_provider, ech_key_file;
