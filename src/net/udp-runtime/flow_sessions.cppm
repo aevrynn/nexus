@@ -2,6 +2,7 @@ module;
 #include "../../../include/nexus/protocol_listener.h"
 export module net.udp_flow_sessions;
 export import net.udp_flow_cache;
+import net.datagram_frame;
 import std;
 import net.principal_bytes;
 
@@ -27,15 +28,16 @@ export namespace net::udp_flow {
     };
     struct UdpPacket {
         std::array<std::uint8_t, 8> session_id;
-        std::vector<std::uint8_t> address;
+        net::ProxyAddress address;
         std::vector<std::uint8_t> payload;
+        auto size() const noexcept -> std::size_t { return payload.size() + address.length + (address.family == net::ProxyAddressFamily::domain ? 4u : 3u); }
     };
-    // Each pending operation owns its packet. Reuse one pair of buffers
+    // Each pending operation owns its packet. Reuse a payload buffer
     // when the previous operation finished before the next receive.
     class UdpRequestStorage {
-        std::vector<std::uint8_t> address_, payload_;
+        std::vector<std::uint8_t> payload_;
     public:
-        [[nodiscard]] auto take(this UdpRequestStorage& self, nx_packet_request const& request) -> UdpPacket;
+        [[nodiscard]] auto take(this UdpRequestStorage& self, nx_packet_request const& request, net::ProxyAddress const& address) -> UdpPacket;
         auto reclaim(this UdpRequestStorage& self, UdpPacket& packet) noexcept -> void;
     };
     struct UdpReceiveScope {
@@ -77,19 +79,19 @@ export namespace net::udp_flow {
             net::PrincipalBytes const* byte_budget = nullptr;
         };
         using State = std::unique_ptr<void, void (*)(void*)>;
-        nx_packet_listener_v1 const& api_;
+        nx_packet_listener_v2 const& api_;
         State state_;
         std::string method_;
         std::vector<Entry> entries_;
         bool history_ = false;
 
-        UdpServerSessions(nx_packet_listener_v1 const& api, State state, std::string_view method)
+        UdpServerSessions(nx_packet_listener_v2 const& api, State state, std::string_view method)
             : api_(api), state_(std::move(state)), method_(method) {}
 
         [[nodiscard]] auto current_index(this UdpServerSessions const& self, UdpSessionHandle const& session,
             std::optional<std::uint64_t> listener) noexcept -> std::optional<std::uint32_t>;
     public:
-        [[nodiscard]] static auto create(nx_packet_listener_v1 const* api, void const* configuration,
+        [[nodiscard]] static auto create(nx_packet_listener_v2 const* api, void const* configuration,
             std::size_t capacity, std::string_view method) -> std::shared_ptr<UdpServerSessions>;
         [[nodiscard]] auto method(this UdpServerSessions const& self) noexcept -> std::string_view {
             return self.method_;

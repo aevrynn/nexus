@@ -2,6 +2,7 @@ module;
 #include <nexus/protocol_listener.h>
 export module plugin.shadowsocks.server;
 import std;
+import plugin.shadowsocks.channel;
 import plugin.shadowsocks.clock;
 import plugin.shadowsocks.crypto;
 import plugin.shadowsocks.packets;
@@ -56,11 +57,15 @@ export namespace ss2022 {
             }
             auto packet = read_packet(opened.header, opened.body, now.wall, {});
             if (!packet) return std::unexpected(packet.error());
+            nx_destination destination{};
+            auto address = parse_destination(packet->address, false, destination);
+            if (!address) return std::unexpected(address.error());
+            destination.network = NX_UDP;
             auto accepted = self.sessions_.accept(slot, now, scope, *packet, std::move(opened.candidate));
             if (!accepted) return std::unexpected(accepted.error());
             auto const& session = self.sessions_.at(*accepted);
             return nx_packet_request{session.client, session.generation, *accepted, slot == no_slot,
-                                     view(packet->address), view(packet->payload)};
+                                     destination, view(packet->payload)};
         }
 
         [[nodiscard]] auto reply(this Server& self, Stamp now, Id listener, Id flow,

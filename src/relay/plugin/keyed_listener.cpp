@@ -24,7 +24,7 @@ namespace relay::plugin {
         if (!nx_keyed_valid(keyed) || !keyed->max_keys || (listener && !nx_listener_valid(listener)))
             return std::unexpected("invalid credential listener ABI");
         if (spec.native_datagrams && (!(keyed->modes & NX_PACKET_NATIVE) || !listener || !listener->packets ||
-                listener->packets->framing != NX_SOCKS_ADDRESS || !((*descriptor)->capabilities & NX_DATAGRAMS)))
+                !((*descriptor)->capabilities & NX_DATAGRAMS)))
             return std::unexpected("credential listener does not support native UDP");
         return ListenerBinding{*descriptor, listener, std::string(method), keyed->modes, std::move(clock)};
     }

@@ -12,6 +12,7 @@ import dns.message;
 import rules;
 import relay.plugin_keys;
 import net.udp_flow_dispatch;
+import net.datagram_frame;
 import plugin.shadowsocks.wire;
 import plugin.shadowsocks.crypto;
 import plugin.shadowsocks.directory;
@@ -119,16 +120,18 @@ namespace {
         s::UdpPeer v4{4, {192, 0, 2, 1}, 53};
         s::UdpPeer v6{6, {0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2}, 53};
         s::UdpPeer mapped{6, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 192, 0, 2, 1}, 53};
+        using Family = net::ProxyAddressFamily;
         auto literal = [](s::UdpPeer const& peer) {
-            Bytes address{static_cast<std::uint8_t>(peer.family == 4 ? 1 : 4)};
-            auto size = peer.family == 4 ? 4 : 16;
-            address.insert(address.end(), peer.address.begin(), peer.address.begin() + size);
-            address.insert(address.end(), {0, 53});
+            net::ProxyAddress address;
+            address.family = peer.family == 4 ? Family::ipv4 : Family::ipv6;
+            address.length = peer.family == 4 ? 4 : 16;
+            address.port = peer.port;
+            std::copy_n(peer.address.begin(), address.length, address.bytes.begin());
             return address;
         };
-        Bytes domain{3, 7, 'o', 'k', '.', 't', 'e', 's', 't', 0, 53};
-        auto verify = [&](Bytes address, s::UdpPeer candidate, std::string_view host) {
-            packet.packet.address = std::move(address);
+        net::ProxyAddress domain{Family::domain, {'o', 'k', '.', 't', 'e', 's', 't'}, 7, 53};
+        auto verify = [&](net::ProxyAddress const& address, s::UdpPeer candidate, std::string_view host) {
+            packet.packet.address = address;
             auto chosen = server.select_outbound(packet, candidate, nullptr, true);
             require(chosen && *chosen == dist->choose(8, host, true), "host-based UDP distribution");
             auto direct = server.select_outbound(packet, candidate, nullptr);
@@ -154,7 +157,8 @@ namespace {
         server.replace_policy(std::move(*matcher));
         auto denied = server.select_outbound(packet, v4, nullptr);
         require(!denied && denied.error() == s::UdpRouteError::blocked, "mapped literal matches IPv4");
-        for (Bytes const& malformed : {Bytes{}, Bytes{1, 1}, Bytes{3, 0, 0, 53}, Bytes{1, 127, 0, 0, 1, 0, 0}}) {
+        for (auto const& malformed : {net::ProxyAddress{}, net::ProxyAddress{Family::ipv4, {1}, 1, 53},
+                net::ProxyAddress{Family::domain, {}, 0, 53}, net::ProxyAddress{Family::ipv4, {127, 0, 0, 1}, 4, 0}}) {
             packet.packet.address = malformed;
             require(!server.preflight(packet), "reject malformed or missing address");
         }
@@ -303,7 +307,7 @@ namespace {
         auto program = rules::RouteProgram::compile(program_rules, 3);
         if (!program) return 99;
         s::UdpAccepted packet{};
-        packet.packet.address = {1, 192, 0, 2, 1, 1, 187};
+        packet.packet.address = {net::ProxyAddressFamily::ipv4, {192, 0, 2, 1}, 4, 443};
         packet.packet.payload = payload;
         packet.source = {4, {192, 0, 2, 2}, 1234};
         s::detail::OrderedUdpRoute decision(packet, *program, {});
@@ -360,7 +364,8 @@ int main() {
         packet.time=wall; auto wire=*codec.encode(packet); ++packet.number;
         return dispatcher.begin(wire,peer,now,wall,deadline);
     };
-    auto op=begin(t,1000,t+10s); if (!op || dispatcher.pending()!=1 || op->address!=address) return 3;
+    auto op=begin(t,1000,t+10s); if (!op || dispatcher.pending()!=1 ||
+        op->address != net::parse_proxy_address(address, net::AddressWire::socks).address) return 3;
     auto deny_all=::rules::Matcher::compile({{{"ip-cidr","0.0.0.0/0"}}});
     if (!deny_all || dispatcher.replace_policy(std::move(*deny_all))) return 24;
     payload[0]=9;
@@ -369,7 +374,6 @@ int main() {
     auto const* held=dispatcher.pending_packet(op->token);
     require(held && held->packet.payload==Bytes{1,2,3},"canceling another packet preserves pending bytes");
     auto const* payload_storage=held->packet.payload.data();
-    auto const* address_storage=held->packet.address.data();
     std::array<s::UdpPeer,2> candidates{blocked,target};
     if (!dispatcher.complete(op->token,candidates,t+1s) || dispatcher.pending()!=0) return 5;
     deny_all=::rules::Matcher::compile({{{"ip-cidr","0.0.0.0/0"}}});
@@ -379,7 +383,7 @@ int main() {
     std::array<std::uint8_t,16> buf{};
     op=begin(t+1s,1001,t+2s); if (!op) return 8;
     held=dispatcher.pending_packet(op->token);
-    require(held && held->packet.address.data()==address_storage && held->packet.payload.data()==payload_storage &&
+    require(held && held->packet.payload.data()==payload_storage &&
             held->packet.payload==payload,"completed direct request storage is reclaimed");
     payload[0]=8;
     auto concurrent=begin(t+1s,1001,t+2s);

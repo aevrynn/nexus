@@ -167,7 +167,7 @@ namespace net::udp_flow {
         Clock::time_point deadline) -> std::expected<UdpSendState,UdpRelayFailure> {
         auto& entry=sockets_.at(idx);
         auto& flow=entry.protection;
-        auto size=packet.packet.payload.size()+packet.packet.address.size();
+        auto size=packet.packet.size();
         if (!packet.owner || (flow && (flow->session.generation!=packet.generation || flow->session.owner!=packet.owner)))
             return std::unexpected(system_failure(std::make_error_code(std::errc::operation_canceled)));
         auto launch=!flow;
@@ -192,7 +192,7 @@ namespace net::udp_flow {
     }
     auto UdpRelay::settle(Protection& flow,Job& job,bool sent) noexcept -> void {
         --executor_->packets;
-        executor_->bytes-=job.packet.address.size()+job.packet.payload.size();
+        executor_->bytes-=job.packet.size();
         if (sent) {
             job.credit.complete(job.packet.payload.size());
             executor_->delivered(executor_->owner,flow.session,job.packet);

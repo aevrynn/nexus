@@ -12,7 +12,7 @@ extern "C" {
    call. The module owns its directory snapshots and packet associations. */
 #define NX_LISTENER_EXTENSION "nexus.listener"
 #define NX_LISTENER_ABI 1u
-#define NX_PACKET_LISTENER_ABI 1u
+#define NX_PACKET_LISTENER_ABI 2u
 #define NX_PACKET_NO_SLOT UINT32_MAX
 
 typedef struct nx_listener_user {
@@ -53,7 +53,8 @@ typedef struct nx_packet_request {
     uint64_t flow, generation;
     uint32_t slot; /* host lease index, reused after retirement or expiry */
     int fresh;
-    nx_key_view address, payload; /* views into the plaintext output */
+    nx_destination destination;
+    nx_key_view payload; /* view into the plaintext output */
 } nx_packet_request;
 typedef struct nx_packet_reply {
     nx_packet_peer peer;
@@ -80,9 +81,9 @@ typedef struct nx_packet_expired {
 #define NX_PACKET_EXHAUSTED (-3)
 #define NX_PACKET_RANDOM (-4)
 
-typedef struct nx_packet_listener_v1 {
+typedef struct nx_packet_listener_v2 {
     uint32_t version, size;
-    uint32_t framing, overhead; /* address encoding and maximum reply expansion */
+    uint32_t overhead; /* maximum reply expansion */
     /* One serialized state per credential across generations. Open copies
        the credential from a single-key inbound configuration. Only the key
        services remain borrowed through destroy. Zero capacity is unbounded. */
@@ -118,7 +119,7 @@ typedef struct nx_packet_listener_v1 {
        slots at zero. Flow generations and replay clocks must survive. */
     int (*expire)(void *state, nx_packet_time now, const uint64_t *listener,
                   nx_packet_expired *out, size_t capacity, size_t *count);
-} nx_packet_listener_v1;
+} nx_packet_listener_v2;
 
 typedef struct nx_listener_v1 {
     uint32_t version, size;
@@ -132,15 +133,15 @@ typedef struct nx_listener_v1 {
     /* The host provides the token when publishing a user. Zero denotes no
        dynamic account. The normal principal callback supplies the name. */
     uint64_t (*token)(const void *session);
-    const nx_packet_listener_v1 *packets;
+    const nx_packet_listener_v2 *packets;
 } nx_listener_v1;
 
 NX_SDK_INLINE const nx_listener_v1 *nx_protocol_listener(const nx_protocol_v4 *api) {
     return (const nx_listener_v1 *)nx_protocol_extension(api, NX_LISTENER_EXTENSION, NX_LISTENER_ABI);
 }
-NX_SDK_INLINE int nx_packet_listener_valid(const nx_packet_listener_v1 *p) {
+NX_SDK_INLINE int nx_packet_listener_valid(const nx_packet_listener_v2 *p) {
     return p && p->version == NX_PACKET_LISTENER_ABI && p->size >= sizeof(*p) &&
-        !(p->framing & ~NX_SOCKS_ADDRESS) && p->overhead <= 65535 &&
+        p->overhead <= 65535 &&
         p->open && p->destroy && p->select && p->receive && p->reply && p->count &&
         p->active && p->peer && p->current && p->retire && p->retire_next && p->expire;
 }

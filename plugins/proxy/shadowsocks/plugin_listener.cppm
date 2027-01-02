@@ -108,8 +108,8 @@ export namespace ss2022 {
         return status ? NX_READY : packet_error(status.error());
     } catch (...) { return -1; }
 
-    inline constexpr nx_packet_listener_v1 packet_listener{
-        NX_PACKET_LISTENER_ABI, sizeof(nx_packet_listener_v1), NX_SOCKS_ADDRESS,
+    inline constexpr nx_packet_listener_v2 packet_listener{
+        NX_PACKET_LISTENER_ABI, sizeof(nx_packet_listener_v2),
         chacha_overhead + header_size + 8 + 19,
         open_server, destroy_server, packet_route, receive_packet, reply_packet,
         server_size, active, peer, current, retire, retire_next, expire

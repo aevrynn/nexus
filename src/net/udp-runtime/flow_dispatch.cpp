@@ -1,5 +1,6 @@
 module net.udp_flow_dispatch;
 import std;
+import net.datagram_frame;
 import corosio;
 import net.udp_flow_route;
 import net.udp_flow_relay;
@@ -42,7 +43,7 @@ namespace net::udp_flow {
     }
     auto UdpDispatcher::begin_impl(std::span<std::uint8_t const> wire,UdpPeer peer,
         Clock::time_point now,std::uint64_t wall,Clock::time_point deadline,rules::RouteProgram const* policy,bool preflight,
-        UdpListenerAdmission admission,bool allow_tunnel,std::vector<std::uint8_t>* address)
+        UdpListenerAdmission admission,bool allow_tunnel,net::ProxyAddress* address)
         -> std::expected<UdpPendingView,UdpDispatchError> {
         if (!advance(now)) return std::unexpected(UdpDispatchError::time_reversed);
         if (deadline<=now) return std::unexpected(UdpDispatchError::timeout);
@@ -54,7 +55,7 @@ namespace net::udp_flow {
         if (traffic_.admitted)
             traffic_.admitted(traffic_.owner,{packet->packet.session_id,packet->generation,packet->owner},packet->source);
         if (preflight && !server_.preflight(*packet,policy,allow_tunnel)) return std::unexpected(UdpDispatchError::route);
-        auto size=packet->packet.address.size()+packet->packet.payload.size();
+        auto size=packet->packet.size();
         if ((count_limit_ && pending()>=count_limit_) || (byte_limit_ && size>byte_limit_-bytes_-direct_.bytes))
             return std::unexpected(UdpDispatchError::full);
         if (exhausted_) return std::unexpected(UdpDispatchError::exhausted);

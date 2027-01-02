@@ -362,7 +362,7 @@ Shadowsocks 的第一份密钥是用户密钥，后续身份密钥按从外到�
 [`nx_keyed_v3`](../../include/nexus/protocol_keyed.h) 以 `configure(services, role, mode, options, resource, keys, count)` 准备配置。流状态由 `transport.open` 创建。工厂在配置阶段接收 `mode`，零表示只处理 TCP，`NX_PACKET_STREAM` 表示流内数据报，`NX_PACKET_NATIVE` 表示原生数据报。支持何种方式由表的 `modes` 指明。采用 `first_record` 时第一条记录的头部与解码回调单独提供。
 
 - 原生数据报过滤器 `nx_packet_filter_v2` 每个关联有独立的 `open` 和 `destroy`。`encode` 借用目的地址及载荷，并将线格式写入宿主缓冲。宿主按地址字节数、载荷大小与 `overhead` 之和预留空间，上限 65535 字节。`decode` 原位解密，分开返回源地址及缓冲内的载荷窗口。两种回调都只可调整缓冲的偏移与长度。`NX_PACKET_DROP` 丢弃当前报文，负值终止关联。
-- [`nx_listener_v1`](../../include/nexus/protocol_listener.h) 提供静态用户目录和动态覆盖层。静态用户优先，更新失败时旧快照继续生效。包监听器维护身份、重放历史、对端与流编号，宿主保管配额和租约。退役旧代次时不得把过期关联交给新用户。
+- [`nx_listener_v1`](../../include/nexus/protocol_listener.h) 提供静态用户目录和动态覆盖层。静态用户优先，更新失败时旧快照继续生效。`nx_packet_listener_v2` 返回结构化的目的地址与明文窗口内的借用载荷。包监听器维护身份、重放历史、对端与流编号，宿主保管配额和租约。退役旧代次时不得把过期关联交给新用户。
 - [`nx_packet_stream_v1`](../../include/nexus/protocol_packet_stream.h) 在双向字节流上区分共享通道、固定对端和逐包地址。只有 `NX_ASSOC_PAYLOAD` 标记表示交付数据报，长度为零依然是一个有效数据报。仅有 `NX_ASSOC_OPEN` 时只创建关联。非零发送事务须在整次写操作结束后通过 `finish` 完成一次，短写终止该流。
 - 同一头文件的 `nx_stream_constraints_v1` 在绑定时给出 TLS、可移交流或其他承载要求。模块不能假定每种承载都能交出原始字节流。
 

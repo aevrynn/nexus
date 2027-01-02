@@ -1,5 +1,6 @@
 export module net.udp_flow_dispatch;
 import std;
+import net.datagram_frame;
 import corosio;
 import net.udp_flow_relay;
 import containers.flat_id_map;
@@ -14,7 +15,7 @@ export namespace net::udp_flow {
         UdpSessionError* rejected_session=nullptr;
         std::optional<UdpRequestIdentity> identity{};
     };
-    struct UdpPending { std::uint64_t token; std::vector<std::uint8_t> address; };
+    struct UdpPending { std::uint64_t token; net::ProxyAddress address; };
     struct UdpPendingView { std::uint64_t token; UdpAccepted const& packet; };
     struct UdpTunnelTicket { UdpSessionHandle session; UdpPeer target; UdpPeer source; };
     struct UdpTunnelPacket { UdpSessionHandle session; UdpPeer target; std::vector<std::uint8_t> payload; };
@@ -35,7 +36,7 @@ export namespace net::udp_flow {
         UdpTrafficObserver traffic_;
         auto begin_impl(std::span<std::uint8_t const>,UdpPeer,
             Clock::time_point,std::uint64_t,Clock::time_point,rules::RouteProgram const*,bool,UdpListenerAdmission,bool,
-            std::vector<std::uint8_t>* address) -> std::expected<UdpPendingView,UdpDispatchError>;
+            net::ProxyAddress* address) -> std::expected<UdpPendingView,UdpDispatchError>;
         containers::FlatIdMap<std::uint64_t,Entry> pending_;
         std::size_t count_limit_,byte_limit_,bytes_=0;
         Clock::time_point next_expiry_=Clock::time_point::max();

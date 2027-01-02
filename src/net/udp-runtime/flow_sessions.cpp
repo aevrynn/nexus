@@ -2,6 +2,7 @@ module;
 #include "../../../include/nexus/protocol_listener.h"
 module net.udp_flow_sessions;
 import std;
+import net.datagram_frame;
 import crypto;
 import net.principal_bytes;
 
@@ -56,25 +57,22 @@ namespace net::udp_flow {
         };
     }
 
-    auto UdpRequestStorage::take(this UdpRequestStorage& self, nx_packet_request const& request) -> UdpPacket {
-        self.address_.assign(request.address.data, request.address.data + request.address.size);
+    auto UdpRequestStorage::take(this UdpRequestStorage& self, nx_packet_request const& request,
+        net::ProxyAddress const& address) -> UdpPacket {
         self.payload_.assign(request.payload.data, request.payload.data + request.payload.size);
-        return {u64_to_id(request.flow), std::move(self.address_), std::move(self.payload_)};
+        return {u64_to_id(request.flow), address, std::move(self.payload_)};
     }
     auto UdpRequestStorage::reclaim(this UdpRequestStorage& self, UdpPacket& packet) noexcept -> void {
-        auto release = [](auto& spare, auto& bytes) {
-            if (bytes.capacity() > 2048 || bytes.capacity() <= spare.capacity()) return;
-            crypto::cleanse(bytes);
-            bytes.clear();
-            spare = std::move(bytes);
-        };
-        release(self.address_, packet.address);
-        release(self.payload_, packet.payload);
+        auto& bytes = packet.payload;
+        if (bytes.capacity() > 2048 || bytes.capacity() <= self.payload_.capacity()) return;
+        crypto::cleanse(bytes);
+        bytes.clear();
+        self.payload_ = std::move(bytes);
     }
 
-    auto UdpServerSessions::create(nx_packet_listener_v1 const* api, void const* configuration,
+    auto UdpServerSessions::create(nx_packet_listener_v2 const* api, void const* configuration,
         std::size_t capacity, std::string_view method) -> std::shared_ptr<UdpServerSessions> {
-        if (!nx_packet_listener_valid(api) || api->framing != NX_SOCKS_ADDRESS || !configuration) return {};
+        if (!nx_packet_listener_valid(api) || !configuration) return {};
         State state(api->open(configuration, capacity), api->destroy);
         if (!state) return {};
         return std::shared_ptr<UdpServerSessions>(new UdpServerSessions(*api, std::move(state), method));
@@ -117,10 +115,12 @@ namespace net::udp_flow {
             identity ? &identity->route : nullptr, {wire.data(), wire.size()}, &buffer, &request);
         if (status != NX_READY) return std::unexpected(failure(status));
         if (buffer.base != plain.storage.data() || buffer.capacity != plain.storage.size() ||
-            !nx_buffer_valid(&buffer) || !request.generation || !request.address.size)
+            !nx_buffer_valid(&buffer) || !request.generation)
             return std::unexpected(UdpSessionError::invalid_state);
         auto bytes = plain.storage.subspan(buffer.offset, buffer.length);
-        if (!contains(bytes, request.address) || !contains(bytes, request.payload))
+        auto target = net::udp_address_view(request.destination);
+        net::ProxyAddress address;
+        if (!target || !target->store(address) || !contains(bytes, request.payload))
             return std::unexpected(UdpSessionError::invalid_state);
 
         auto index = request.slot;
@@ -134,7 +134,7 @@ namespace net::udp_flow {
         }
         UdpRequestStorage local;
         auto& storage = scope.storage ? *scope.storage : local;
-        return UdpAccepted{storage.take(request), request.fresh != 0, request.generation, &self, peer,
+        return UdpAccepted{storage.take(request, address), request.fresh != 0, request.generation, &self, peer,
             identity ? std::optional(identity->user) : std::nullopt};
     }
 

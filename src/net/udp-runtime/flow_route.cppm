@@ -1,5 +1,6 @@
 export module net.udp_flow_route;
 import std;
+import net.datagram_frame;
 import net.principal_bytes;
 import platform.socket_options;
 import rules;
@@ -7,17 +8,12 @@ export import net.udp_route;
 export import net.udp_flow_server;
 export namespace net::udp_flow {
     using UdpRouteError=net::UdpRouteError;
-    // The view borrows the address field of an authenticated datagram.
-    [[nodiscard]] constexpr auto udp_target(std::span<std::uint8_t const> address) noexcept -> net::UdpTarget {
-        if (address.size()<4) return {};
+    [[nodiscard]] inline auto udp_target(net::ProxyAddress const& address) noexcept -> net::UdpTarget {
+        if (!address.port || !net::valid_proxy_address(address)) return {};
         using enum net::UdpTargetKind;
-        auto kind=address[0]==1 ? ipv4 : address[0]==4 ? ipv6 : address[0]==3 ? domain : invalid;
-        auto length=kind==ipv4 ? 4u : kind==ipv6 ? 16u : kind==domain ? unsigned(address[1]) : 0u;
-        auto offset=kind==domain ? 2u : 1u;
-        if (!length || address.size()!=offset+length+2) return {};
-        auto port=static_cast<std::uint16_t>((unsigned(address[offset+length])<<8)|address.back());
-        if (!port) return {};
-        return {kind,address.subspan(offset,length),port};
+        auto kind = address.family == net::ProxyAddressFamily::ipv4 ? ipv4 :
+                    address.family == net::ProxyAddressFamily::ipv6 ? ipv6 : domain;
+        return {kind, net::address_view(address).bytes, address.port};
     }
     using UdpRoutedFailure=std::variant<UdpRouteError,UdpServerFailure>;
     // Policy snapshot. Ordered routes use outbound 0 for direct and 1 for

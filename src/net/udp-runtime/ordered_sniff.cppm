@@ -1,5 +1,6 @@
 export module net.udp_runtime.ordered_sniff;
 import std;
+import net.datagram_frame;
 import functional;
 import net.udp_flow_dispatch;
 import net.udp_runtime.ordered_route;
@@ -19,10 +20,10 @@ export namespace net::udp_flow::detail {
             std::uint64_t generation=0;
             UdpServerSessions const* owner=nullptr;
             UdpPeer source{}; // Includes the listener index as well as address/port.
-            std::vector<std::uint8_t> target;
+            net::ProxyAddress target;
             auto matches(UdpAccepted const& packet) const noexcept -> bool {
                 return session==packet.packet.session_id && generation==packet.generation && owner==packet.owner &&
-                    source==packet.source && target==packet.packet.address;
+                    source==packet.source && net::address_view(target).matches(packet.packet.address);
             }
         };
         enum class State {ready,active,waiting};
@@ -106,7 +107,7 @@ export namespace net::udp_flow::detail {
             tick(now);
             auto packet=dispatcher_.pending_packet(token);if(!packet)return false;
             if(!dispatcher_.current({packet->packet.session_id,packet->generation,packet->owner}))return false;
-            auto bytes=packet->packet.address.size()+packet->packet.payload.size();
+            auto bytes=packet->packet.size();
             for(auto& flow:flows_) {
                 if(!flow.key.matches(*packet))continue;
                 if(std::ranges::any_of(flow.members,[token](auto const& member){return member.item.token==token;}))return false;
