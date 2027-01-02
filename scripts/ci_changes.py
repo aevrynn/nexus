@@ -33,9 +33,10 @@ LIVE_IMPLEMENTATION = re.compile(
     r"|proxy/(?:anytls|hysteria2|naive|shadowsocks|shadowtls|snell|trojan|tuic|vless)|transport/[^/]+)/"
     r"|src/(?:net/(?:tun|tcp|packet|udp|udp-runtime)/"
     r"|relay/l3/l3_(?:mux|tunnel)\.cppm?$"
-    r"|relay/(?:transport/grpc_pool|xhttp/xhttp_http2_pool|mux/mux_outbound_pool|plugin/plugin_\w+"
-    r"|quic/quic_application\w*|listener/stream_admission\w*)\.cppm?$"
-    r"|(?:app/runtime/dns/dns_proxy_plain|net/socket/connect_stage|net/dns/address_route|net/transport/mux/\w+_session)\.cppm?$"
+    r"|relay/(?:http/http_tunnel_pool|http_channel/\w+|mux/multiplex_\w+|plugin/plugin_\w+"
+    r"|quic/quic_application\w*|http3_datagrams/\w+|listener/stream_admission\w*)\.cppm?$"
+    r"|(?:app/runtime/(?:dns/dns_proxy_plain|listeners/http3_listener_\w+)"
+    r"|net/socket/(?:connect_stage|connection_pool)|net/dns/address_route)\.cppm?$"
     r"|(?:base/platform/(?:dbus_wire|resolved_\w+|netlink_watch)|relay/endpoints/resolved_dns)\.cppm?$"
     r"|(?:[^/]+/)*(?:[^/]+_)?(?:wireguard|tun|ss2022|shadowsocks)(?:[_.]|$))"
 )
@@ -98,6 +99,7 @@ def select(paths):
             "tests/standalone_tools.py", "tests/udp_protect_e2e.py", "tests/vless_pq_finalmask_e2e.py",
             "tests/bench_xudp.py", "tests/xudp_handover.py", "tests/bench_protocols.py", "tests/bench_protocols_test.py", "tests/release_benchmarks.py",
             "tests/protocol_plugin_e2e.py", "tests/linux_protocol_modules.py", "tests/linux_module_loader.py", "tests/linux_leaf_modules.py",
+            "tests/linux_setup_module.py",
             "tests/framed_udp.py", "tests/snell_hopping_dashboard_rule_explain_e2e.py",
             "tests/tun_hot_reload_e2e.py", "tests/tun_mobile_e2e.py", "tests/soak_handover_stability_e2e.py",
             "tests/bench_native.py", "tests/bench_ss2022_udp.py", "tests/bench_fixed_udp.py",

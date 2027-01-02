@@ -167,6 +167,8 @@ transport "websocket" {
 
 ### 3.3 `xhttp`（仅 `vless` 入出站）
 
+`transport "xhttp"` 选择 XHTTP 模块。同一角色可写作 `transport "http-channel" library="module:xhttp"`，也可填写绝对库路径。宿主负责 HTTP 版本、authority 与 TLS 装配，模块校验 `path`、`mode`、填充和 `xmux`。
+
 | KDL 键 | 方向 | 类型 / 范围 | 默认值 | 约束 |
 | --- | --- | --- | --- | --- |
 | `protocol` | 双向 | `"h1"` \| `"h2"` \| `"h3"` | `"h2"` | — |

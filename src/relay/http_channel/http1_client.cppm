@@ -15,7 +15,7 @@ namespace relay::http_channel {
         CarrierDns dns_;
         Connection connection_;
         std::optional<Response> response_;
-        bool stopped_ = false, downlink_ = false;
+        bool stopped_ = false, close_ = false;
     public:
         using Ticket = std::monostate;
         Http1Carrier(Session& session, corosio::io_context& context, Peer const& peer,
@@ -41,7 +41,7 @@ namespace relay::http_channel {
         auto open(http::channel::Request const& request, http2::BodyView body, Clock::time_point until)
             -> capy::task<std::optional<Ticket>> {
             if (stopped_ || response_ || !body.end_stream) co_return std::nullopt;
-            downlink_=request.get();
+            close_=request.closes_connection();
             auto head=request.http1();
             if (!head) co_return std::nullopt;
             auto sent=co_await connection_.stream.send(bytes(*head),until);
@@ -62,7 +62,7 @@ namespace relay::http_channel {
         auto release(Ticket) noexcept -> void {
             // A pending read has exclusive ownership of Response until
             // it wakes. Closing its socket leaves the decoder alive.
-            if (downlink_ || !response_ || !response_->reusable()) cancel();
+            if (close_ || !response_ || !response_->reusable()) cancel();
             else response_.reset();
         }
     };

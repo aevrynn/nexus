@@ -17,9 +17,7 @@ export namespace http::channel {
         Request(Request const&) = delete;
         auto operator=(Request const&) -> Request& = delete;
         [[nodiscard]] auto fields(this Request const& self) noexcept -> std::span<Header const> { return self.fields_; }
-        [[nodiscard]] auto get(this Request const& self) noexcept -> bool {
-            return !self.fields_.empty() && view(self.fields_.front().value) == "GET";
-        }
+        [[nodiscard]] auto closes_connection() const noexcept -> bool { return close_; }
         auto build(this Request& self, Wire const& api, Channel const& profile, Endpoint const& endpoint,
                    RequestKind kind, std::string_view session, std::uint64_t sequence, std::uint64_t entropy,
                    bool secure, std::size_t body_size) -> bool {

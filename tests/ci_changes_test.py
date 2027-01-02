@@ -147,7 +147,7 @@ class JobSelection(unittest.TestCase):
         self.assertEqual(select(["tools/plugin-sdk/editor.js", "tests/plugin_sdk.py", "scripts/package-plugin-sdk.py"]), {"linux"})
         self.assertEqual(select(["tests/bench_ss2022_udp.py"]), {"linux"})
         self.assertEqual(select(["tests/tun_mobile_e2e.py"]), {"linux"})
-        for path in ("tests/config_boundary_cli_e2e.py", "tests/provider_watch_cli.py",
+        for path in ("tests/config_boundary_cli_e2e.py", "tests/linux_setup_module.py",
                      "tests/sdk_mesh.py", "tests/ssh_outbound_e2e.py",
                      "tests/standalone_tools.py", "tests/udp_protect_e2e.py", "tests/vless_pq_finalmask_e2e.py"):
             self.assertEqual(select([path]), {"linux"})
@@ -205,8 +205,6 @@ class JobSelection(unittest.TestCase):
                      "plugins/proxy/anytls/plugin.cppm", "plugins/proxy/trojan/plugin.cppm",
                      "plugins/proxy/snell/plugin_config.cppm", "plugins/proxy/shadowtls/plugin.cppm",
                      "plugins/proxy/naive/plugin.cppm", "plugins/vpn/masque/plugin.cppm",
-                     "src/app/provider/singbox_json.cpp", "src/app/provider/singbox_validate.cpp",
-                     "src/app/provider/kdl_emit.cpp",
                      "src/relay/quic/quic_application.cppm", "src/relay/listener/stream_admission.cpp",
                      "src/app/config/tun.cpp", "src/app/runtime/tun/tun_udp.cppm", "src/net/packet/memory.cpp",
                      "src/app/runtime/tun/tun_resolved.cpp", "src/relay/endpoints/resolved_dns.cppm",
@@ -214,8 +212,8 @@ class JobSelection(unittest.TestCase):
                      "src/base/platform/resolved_codec.cppm", "src/base/platform/dbus_wire.cppm",
                      "src/base/platform/netlink_watch.cpp", "src/base/platform/netlink_watch.cppm",
                      "src/net/udp/bridge.cpp", "src/net/udp-runtime/resolve.cppm",
-                     "src/relay/transport/grpc_pool.cppm", "src/relay/http_channel/pool.cppm",
-                     "src/relay/mux/mux_outbound_pool.cppm", "src/net/transport/mux/smux_session.cppm",
+                     "src/relay/http/http_tunnel_pool.cppm", "src/relay/http_channel/pool.cppm",
+                     "src/relay/mux/multiplex_pool.cppm", "src/net/socket/connection_pool.cppm",
                      "src/app/runtime/dns/dns_proxy_plain.cpp", "src/net/dns/address_route.cppm",
                      "src/net/socket/connect_stage.cppm", "src/relay/l3/l3_mux.cppm",
                      "src/relay/l3/l3_mux.cpp", "src/relay/l3/l3_tunnel.cppm",
@@ -224,7 +222,8 @@ class JobSelection(unittest.TestCase):
             self.assertEqual(select([path]), JOBS | {"peers"}, path)
         for path in ("src/net/sniff/stun.cppm", "src/net/quic/connection.cppm",
                      "plugins/service/tor/plugin.cppm", "plugins/proxy/ssh/plugin.cppm",
-                     "src/app/provider/singbox_dns.cpp"):
+                     "src/app/provider/singbox_dns.cpp", "src/app/provider/singbox_json.cpp",
+                     "src/app/provider/singbox_validate.cpp", "src/app/provider/kdl_emit.cpp"):
             self.assertTrue((ROOT / path).is_file(), path)
             self.assertEqual(select([path]), JOBS, path)
         linux = {"linux", "android", "core", "quality", "network"}
