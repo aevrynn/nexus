@@ -80,6 +80,8 @@ async def verify_leaf_modules(binary, root, reject, running, loaded):
                            'path "/split"; mode "stream-one";')
     await verify_transport(binary, root, reject, running, loaded, "grpc",
                            'service-name "Nexus"; authority "localhost";')
+    await verify_transport(binary, root, reject, running, loaded, "httpupgrade",
+                           'path "/upgrade"; host "localhost";')
 
 
 async def verify_transport(binary, root, reject, running, loaded, kind, options):

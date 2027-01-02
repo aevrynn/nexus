@@ -70,7 +70,7 @@ async def verify_plugin_transport(binary, root, library, config, running, reject
         (f"{tls}; {ws}; {ws}", "duplicate plugin transport"),
         (tls.replace("verify #true", 'verify #true; alpn "h2"') + "; " + ws, "requires HTTP/1.1 ALPN"),
         (tls + '; transport "httpupgrade" { max-early-data 3; }', "invalid or duplicate WebSocket"),
-        (tls + '; transport "websocket" { header "Connection" "close"; }', "invalid HTTPUpgrade/WebSocket"),
+        (tls + '; transport "websocket" { header "Connection" "close"; }', "invalid WebSocket transport profile"),
     ):
         await reject(binary, cfg, base.replace("udp #true", body), error, "check")
 

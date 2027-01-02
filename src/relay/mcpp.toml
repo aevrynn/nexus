@@ -74,7 +74,7 @@ http3-datagram-port = { implies = ["quic-role-binding", "net-core/http3-datagram
 http3-datagram-listener = { implies = ["quic-worker", "http3-datagram-port", "net-core/quic-retry", "net-core/quic-tls-server"], sources = ["http3_datagrams/listener.cppm", "http3_datagrams/forward.cppm"] }
 masque-outbound = { implies = ["protocols/masque-client", "http3-datagram-port", "quic-ech", "l3-tunnel", "net-core/http3-client-profile", "net-core/quic-tls-client", "lower-packet-stream"], defines = ["NEXUS_ENABLE_MASQUE_OUTBOUND"], sources = ["http3_datagrams/profile.cppm", "http3_datagrams/profile.cpp", "http3_datagrams/client.cppm", "http3_datagrams/pool.cppm", "http3_datagrams/ip_tunnel.cppm", "http3_datagrams/outbound.cpp"] }
 quic-ech = { implies = ["net-core/tls"], sources = ["quic/quic_ech.cppm", "quic/quic_ech.cpp"] }
-transport-helpers = { implies = ["net-core/websocket"], sources = ["transport/transport_helpers.cppm"] }
+transport-helpers = { implies = ["protocols/httpupgrade", "net-core/websocket"], sources = ["transport/transport_helpers.cppm"] }
 tls-dial = { implies = ["net-core/reality-client"], sources = ["transport/tls_dial.cppm", "transport/reality_client.cppm"] }
 transport-workers = { implies = ["net-core/unified-stream"], sources = ["transport/transport_workers.cppm"] }
 http-tunnel-pool = { implies = ["tls-dial", "quic-ech", "http-h2-connection", "http-record-io", "transport-workers"], sources = ["http/http_tunnel_profile.cppm", "http/http_tunnel_client.cppm", "http/http_tunnel_pool.cppm"] }

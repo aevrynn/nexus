@@ -1,3 +1,5 @@
+module;
+#include "../../../../include/nexus/protocol_http_upgrade.h"
 export module httpupgrade;
 import std;
 import encoding.hex;
@@ -23,7 +25,12 @@ export namespace httpupgrade {
         bool client_=false,websocket_=false;
         std::string host_,path_,wire_,early_data_header_name_;
         std::uint32_t max_early_data_=0;
+        std::shared_ptr<void> plugin_;
+        nx_http_upgrade_v1 const* table_ = nullptr;
+        std::string_view prepared_header_;
     public:
+        static auto bind(nx_http_upgrade_v1 const*, nx_http_upgrade_options const&) -> std::expected<Profile, Status>;
+        auto inspect(std::string_view header) const noexcept -> Status;
         static auto client(std::string_view host,std::string_view target="/",std::span<Field const> headers={},bool websocket=false,
             std::uint32_t max_early_data=0,std::string_view early_data_header_name={}) -> std::expected<Profile,Status>;
         static auto server(std::string_view host={},std::string_view path="/",std::span<Field const> headers={},bool websocket=false,
@@ -32,7 +39,7 @@ export namespace httpupgrade {
         auto websocket() const noexcept -> bool {return websocket_;}
         auto host() const noexcept -> std::string_view { return host_; }
         auto path() const noexcept -> std::string_view { return path_; }
-        auto wire() const noexcept -> std::string_view { return wire_; }
+        auto wire() const noexcept -> std::string_view { return table_ ? prepared_header_ : std::string_view(wire_); }
         auto max_early_data() const noexcept -> std::uint32_t { return max_early_data_; }
         auto early_data_header_name() const noexcept -> std::string_view { return early_data_header_name_; }
         auto effective_early_data_header() const noexcept -> std::string_view {
@@ -247,6 +254,28 @@ namespace httpupgrade {
         }
     }
 
+    auto Profile::bind(nx_http_upgrade_v1 const* table, nx_http_upgrade_options const& options)
+        -> std::expected<Profile, Status> {
+        if (!nx_http_upgrade_valid(table)) return std::unexpected(Status::upgrade);
+        auto* state = table->prepare(&options);
+        if (!state) return std::unexpected(Status::malformed);
+        Profile profile;
+        profile.plugin_ = std::shared_ptr<void>(state, table->release);
+        profile.table_ = table;
+        profile.client_ = options.client != 0;
+        auto wire = table->outgoing(state);
+        if (!wire.data || !wire.size || wire.size > http::max_header_bytes)
+            return std::unexpected(Status::malformed);
+        profile.prepared_header_ = std::string_view(wire.data, wire.size);
+        return profile;
+    }
+
+    auto Profile::inspect(std::string_view header) const noexcept -> Status {
+        if (table_) return table_->accept(plugin_.get(), {header.data(), header.size()}) == 0
+            ? Status::accepted : Status::upgrade;
+        return is_client() ? parse_response(header).status : parse_request(header, *this).status;
+    }
+
     auto Profile::client(std::string_view host,std::string_view target,std::span<Field const> headers,bool websocket,
         std::uint32_t max_early_data,std::string_view early_data_header_name) -> std::expected<Profile,Status> {
         if (!detail::valid_host(host)) return std::unexpected(Status::host);
@@ -339,7 +368,7 @@ namespace httpupgrade {
             input_[size_++]=static_cast<char>(input[consumed++]);
             if (size_>=4 && std::string_view(input_.data()+size_-4,4)=="\r\n\r\n") {
                 auto header=std::string_view(input_.data(),size_);
-                status_=profile_.is_client() ? parse_response(header).status : parse_request(header,profile_).status;
+                status_=profile_.inspect(header);
                 return {status_,consumed};
             }
             if (size_==input_.size()) { status_=Status::too_large; return {status_,consumed}; }

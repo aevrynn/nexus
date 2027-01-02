@@ -67,12 +67,11 @@ routing {{ final "up"; }}
             writer.close()
             await writer.wait_closed()
 
-    grpc_module = host.with_name("nxd-grpc.so")
-    for transport in (
-        "",
-        'transport "websocket" { path "/ws"; host "localhost"; }',
-        'transport "httpupgrade" { path "/up"; host "localhost"; }',
-        'transport "grpc" { service-name "rpc"; authority "localhost"; }',
+    for transport, module in (
+        ("", None),
+        ('transport "websocket" { path "/ws"; host "localhost"; }', None),
+        ('transport "httpupgrade" { path "/up"; host "localhost"; }', "nxd-httpupgrade.so"),
+        ('transport "grpc" { service-name "rpc"; authority "localhost"; }', "nxd-grpc.so"),
     ):
         server.write_text(base + f'''
 libraries {{ - "incoming" path="{library}"; }}
@@ -86,21 +85,23 @@ outbounds {{ direct; }}
 routing {{ final "direct"; }}
 ''')
         client.write_text(text.replace("udp #true", "udp #true\n        " + transport))
-        if transport.startswith('transport "grpc"'):
-            grpc_module.symlink_to(binary.with_name(grpc_module.name).resolve())
+        link = host.with_name(module) if module else None
+        if link:
+            link.symlink_to(binary.with_name(module).resolve())
         subprocess.run([host, "check", "--config", server], check=True, timeout=5)
         subprocess.run([host, "check", "--config", client], check=True, timeout=5)
         async with (asyncio.timeout(25), await asyncio.start_server(echo, "127.0.0.1", 0) as listener,
                     running(host, server, server_port) as sid, running(host, client, client_port) as pid):
             for process in (sid, pid):
-                expected = {grpc_module.name} if grpc_module.exists() else set()
+                expected = {module} if module else set()
                 assert mapped_modules(process) == expected
                 assert str(library) in Path(f"/proc/{process}/maps").read_text()
             port = listener.sockets[0].getsockname()[1]
             await asyncio.gather(*(exchange(port, i) for i in range(1, 5)))
             await check_udp(client_port)
             await exchange(port, 6)
-    grpc_module.unlink(missing_ok=True)
+        if link:
+            link.unlink()
     print("External admission and setup: TLS, WS, HTTPUpgrade, gRPC, TCP FIN, pooled streams and UDP passed")
 
     # The installed type must run through the exact same public contracts.

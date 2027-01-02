@@ -7,6 +7,7 @@ module;
 #include "../../include/nexus/protocol_endpoint.h"
 #include "../../include/nexus/protocol_http_channel.h"
 #include "../../include/nexus/protocol_http_record.h"
+#include "../../include/nexus/protocol_http_upgrade.h"
 #include "../../include/nexus/protocol_ip_listener.h"
 #include "../../include/nexus/protocol_listener.h"
 #include "../../include/nexus/protocol_mesh.h"
@@ -145,15 +146,17 @@ namespace relay::contract {
         auto* channel = nx_protocol_http_channel(api);
         auto* record = nx_protocol_http_record(api);
         auto* tunnel = nx_protocol_http_tunnel(api);
+        auto* upgrade = nx_protocol_http_upgrade(api);
         if (api->capabilities & NX_TRANSPORT) {
-            if (api->capabilities != NX_TRANSPORT || (!channel && !tunnel) ||
+            if (api->capabilities != NX_TRANSPORT || (!channel && !tunnel && !upgrade) ||
+                (upgrade && !nx_http_upgrade_valid(upgrade)) ||
                 (channel && !nx_http_channel_valid(channel)) || (record && !nx_http_record_valid(record)) || (tunnel && !nx_http_tunnel_valid(tunnel)) ||
                 api->open || api->handshake || api->encode || api->decode || api->close ||
                 api->service || api->stream || api->transport || api->records ||
                 api->release || api->resource || api->lifecycle || api->result || api->principal)
                 return "invalid HTTP transport ABI";
             return {};
-        } else if (channel || record || tunnel) {
+        } else if (channel || record || tunnel || upgrade) {
             return "HTTP transport capability requires a transport descriptor";
         }
         if (auto* factory = nx_protocol_configure(api); factory && !nx_configure_valid(factory))

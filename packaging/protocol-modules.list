@@ -1,6 +1,7 @@
 anytls linux android windows
 derp linux android windows
 grpc linux android windows
+httpupgrade linux android windows
 hysteria2 linux android windows
 masque linux android windows
 naive linux android windows

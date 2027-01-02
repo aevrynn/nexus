@@ -8,6 +8,9 @@ NX_MODULE(derp)
 #ifdef MCPP_FEATURE_GRPC
 NX_MODULE(grpc)
 #endif
+#ifdef MCPP_FEATURE_HTTPUPGRADE
+NX_MODULE(httpupgrade)
+#endif
 #ifdef MCPP_FEATURE_HYSTERIA2_CORE
 NX_MODULE(hysteria2)
 #endif
