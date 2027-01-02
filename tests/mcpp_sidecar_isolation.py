@@ -63,7 +63,7 @@ def check_sidecar_features() -> None:
         ("runtime-only", {"runtime-only"}, {"management"}),
         ("profile-sidecar", REQUIRED_SIDECAR, FORBIDDEN_SIDECAR),
         ("profile-embedded", REQUIRED_EMBEDDED, FORBIDDEN_EMBEDDED),
-        ("profile-distribution", REQUIRED_DISTRIBUTION, PLATFORM_ONLY | {"runtime-only"}),
+        ("profile-distribution", REQUIRED_DISTRIBUTION, PLATFORM_ONLY | {"ntp", "runtime-only"}),
     ):
         root_pkg = resolve_features(profile)["nexus"]
         by_name = {item["name"]: item for item in root_pkg["features"]["list"]}
