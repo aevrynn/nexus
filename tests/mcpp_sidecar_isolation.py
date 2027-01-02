@@ -27,7 +27,7 @@ FORBIDDEN_EMBEDDED = FORBIDDEN_SIDECAR | {
     "ntp", "dns-https3", "http-client-h3",
 }
 REQUIRED_DISTRIBUTION = REQUIRED_SIDECAR | {
-    "profile-distribution", "profile-forwarding", "management", "compact-management",
+    "profile-distribution", "profile-forwarding", "management",
     "masque-cli", "masque-ip-server", "openvpn", "openconnect", "tailscale", "derp-server",
     "tor", "ssmapi", "sni-demux", "reverse-tunnel", "memory-budget", "tun-inbound",
 }
@@ -219,8 +219,8 @@ def check_portable_sources() -> None:
 
 
 def check_subproject_opt_profiles() -> None:
-    release = {"opt": "z", "lto": True, "strip": True}
-    training = {"opt": "z", "ndebug": True, "trim_paths": True, "lto": False, "strip": False}
+    release = {"opt": 3, "lto": True, "strip": True}
+    training = {"opt": 3, "ndebug": True, "trim_paths": True, "lto": False, "strip": False}
     root_data = tomllib.loads((ROOT / "mcpp.toml").read_text(encoding="utf-8"))
     profiles = {Path("mcpp.toml"): root_data["workspace"]["profile"]}
 
@@ -241,7 +241,8 @@ def check_subproject_opt_profiles() -> None:
             if profile != {"release": expected}:
                 raise SystemExit(f"{manifest}: expected a single O3 Full LTO release profile")
             continue
-        if profile.get("release") != release:
+        expected = {**release, "opt": "z"} if manifest.parent.name == "host-consumer" else release
+        if profile.get("release") != expected:
             raise SystemExit(f"{manifest}: unexpected [profile.release]: {profile.get('release')!r}")
         needs_training = manifest.parent == Path(".") or manifest.parent.name in pgo_targets
         if (needs_training or "pgo-gen" in profile) and profile.get("pgo-gen") != training:

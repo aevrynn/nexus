@@ -252,12 +252,12 @@ advertise-routes "10.99.0.0/24"
                     authentication bearer-file="{}"
                     tls {{ certificate-provider "ts-cert"; }}
                     address "10.99.0.1/24"
-                    client-address "10.99.0.0/29"
+                    client-address "{}"
                     advertise-routes "10.99.0.0/24" "198.51.100.0/24"
                     allow-ip "10.99.0.0/24"
                 }}
             }}
-        )kdl", system ? "true" : "false", env.bearer_file);
+        )kdl", system ? "true" : "false", system ? "10.99.0.8/29" : "10.99.0.0/29", env.bearer_file);
         auto parsed = config::parse_kdl(kdl);
         require(parsed.has_value(), parsed ? "" : parsed.error());
         require(parsed->certificate_providers.size() == 1 && parsed->endpoints.size() == 2, "parsed provider & endpoints");
@@ -430,7 +430,8 @@ advertise-routes "10.99.0.0/24"
 
         std::array<std::uint8_t, 4> ip1{}, ip2{};
         run_session(1, ip1);
-        require(ip1 == std::array<std::uint8_t, 4>{10, 99, 0, 2}, "first leased IP should be 10.99.0.2 (skipping .0 and server .1)");
+        auto first = static_cast<std::uint8_t>(system ? 8 : 2);
+        require(ip1 == std::array<std::uint8_t, 4>{10, 99, 0, first}, "first lease uses the configured prefix");
         if (system) {
             auto deadline = Clock::now() + std::chrono::seconds(3);
             while (!server_rt.endpoint_device_name(*idx).empty() && Clock::now() < deadline)
@@ -444,7 +445,8 @@ advertise-routes "10.99.0.0/24"
             require(released, "first session lease released after idle timeout");
         }
         run_session(2, ip2);
-        require(ip2 == std::array<std::uint8_t, 4>{10, 99, 0, 3}, "second leased IP rotates to 10.99.0.3 from /29 pool");
+        auto second = static_cast<std::uint8_t>(system ? 8 : 3);
+        require(ip2 == std::array<std::uint8_t, 4>{10, 99, 0, second}, "second lease can acquire the full fixed or rotating pool");
         if (!system) {
             require(hooks->leases_acquired.load() >= 2 && hooks->leases_released.load() >= 1, "lease pool acquired & rotated across sessions");
             require(hooks->packets_in.load() == 2 && hooks->packets_out.load() == 2,
