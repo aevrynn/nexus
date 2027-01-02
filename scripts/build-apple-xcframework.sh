@@ -7,6 +7,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT_DIR="$ROOT/apple/Frameworks"
+IOS_MIN_VERSION="17.0"
 DRY_RUN=0
 OFFLINE=1
 
@@ -115,6 +116,15 @@ verify_dylib() {
 
 verify_dylib "$MACOS_DYLIB"
 verify_dylib "$IOS_DYLIB"
+if otool -L "$IOS_DYLIB" | awk 'NR > 1 {print $1}' | grep -Eq '^/usr/lib/libc\+\+(abi)?\.'; then
+    echo "error: $IOS_DYLIB links to the system C++ runtime" >&2
+    exit 1
+fi
+if ! xcrun vtool -show-build "$IOS_DYLIB" |
+    awk -v expected="$IOS_MIN_VERSION" '$1 == "minos" && $2 == expected { found = 1 } END { exit !found }'; then
+    echo "error: $IOS_DYLIB does not declare the iOS $IOS_MIN_VERSION deployment target" >&2
+    exit 1
+fi
 
 write_info_plist() {
     local dest="$1" min_os_key="$2" min_os_ver="$3" platform_name="$4"
@@ -180,7 +190,7 @@ chmod 755 "$IOS_FW/NexusCoreC"
 install_name_tool -id "@rpath/NexusCoreC.framework/NexusCoreC" "$IOS_FW/NexusCoreC"
 cp "${SDK_FILES[@]}" "$IOS_FW/Headers/"
 write_modulemap "$IOS_FW/Modules/module.modulemap"
-write_info_plist "$IOS_FW/Info.plist" "MinimumOSVersion" "17.0" "iPhoneOS"
+write_info_plist "$IOS_FW/Info.plist" "MinimumOSVersion" "$IOS_MIN_VERSION" "iPhoneOS"
 
 xcodebuild -create-xcframework \
     -framework "$MACOS_FW" \
