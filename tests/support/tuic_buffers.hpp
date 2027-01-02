@@ -50,10 +50,10 @@ namespace {
             for (unsigned i = 0; i < 1024; ++i)
                 if (push(*first,i + 1,byte)) return false;
             if (push(*first,1,byte) != NX_QUIC_BLOCKED) return false;
+            qa::Client::Packet packet;
             for (unsigned i = 0; i < 1024; ++i) {
-                auto* front = client.packet(*first);
-                if (!front || front->peer.port != i + 1 || !std::ranges::equal(front->bytes,byte)) return false;
-                client.consume(*first);
+                if (!client.take_packet(*first, packet) || packet.peer.port != i + 1 ||
+                    !std::ranges::equal(packet.bytes, byte)) return false;
             }
             auto second = qt::udp(client);
             if (!second) return false;
@@ -61,8 +61,8 @@ namespace {
                 if (push(*first,i + 1,byte)) return false;
             if (push(*first,1,byte) != NX_QUIC_BLOCKED || push(*second,2,byte)) return false;
             client.close_udp(*first);
-            if (client.packet(*first) || !client.packet(*second) || client.packet(*second)->peer.port != 2) return false;
-            client.consume(*second);
+            if (client.take_packet(*first, packet) || !client.take_packet(*second, packet) || packet.peer.port != 2)
+                return false;
             std::vector<std::uint8_t> payload(65535,17);
             for (unsigned i = 0; i < 16; ++i)
                 if (push(*second,3,payload)) return false;
@@ -84,19 +84,14 @@ namespace {
                     if (push(flows[i],tag,byte)) return false;
                     q.push_back(tag);
                 } else {
-                    auto* packet = client.packet(flows[i]);
-                    if (!packet || packet->peer.port != q.front()) return false;
+                    if (!client.take_packet(flows[i], packet) || packet.peer.port != q.front()) return false;
                     q.pop_front();
-                    client.consume(flows[i]);
                 }
             }
             for (std::size_t i = 0; i < flows.size(); ++i) {
-                for (auto tag : model[i]) {
-                    auto* packet = client.packet(flows[i]);
-                    if (!packet || packet->peer.port != tag) return false;
-                    client.consume(flows[i]);
-                }
-                if (client.packet(flows[i])) return false;
+                for (auto tag : model[i])
+                    if (!client.take_packet(flows[i], packet) || packet.peer.port != tag) return false;
+                if (client.take_packet(flows[i], packet)) return false;
                 client.close_udp(flows[i]);
             }
             return true;

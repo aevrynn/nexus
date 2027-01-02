@@ -252,7 +252,7 @@ namespace {
     };
     struct ProxyHost {
         struct Pending {
-            Bytes wire;
+            Bytes bytes;
             std::size_t payload_size = 0;
             std::chrono::steady_clock::time_point deadline{};
             net::UdpEndpoint target{};
@@ -263,6 +263,7 @@ namespace {
             std::unique_ptr<net::PacketChannel<Tunnel>> channel;
             void cancel_packets() noexcept { if (channel) channel->cancel(); else tunnel->cancel(); }
             net::DatagramFraming framing{};
+            net::NativePacketPort native;
             net::ProxyAddress first_target{};
             bool failed = false;
             capy::async_event work;

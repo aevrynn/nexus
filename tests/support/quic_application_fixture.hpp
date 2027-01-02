@@ -106,11 +106,8 @@ namespace quic_test {
         -> capy::task<std::optional<qa::Client::Packet>> {
         auto& event = client.driver().changed();
         while (client.active(flow) && qa::Clock::now() < deadline) {
-            if (auto* packet = client.packet(flow)) {
-                auto copy = *packet;
-                client.consume(flow);
-                co_return copy;
-            }
+            qa::Client::Packet packet;
+            if (client.take_packet(flow, packet)) co_return packet;
             event.clear();
             auto [ec] = co_await corosio::timeout(event.wait(),deadline);
             if (ec) break;
