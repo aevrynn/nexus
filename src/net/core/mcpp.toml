@@ -123,8 +123,6 @@ http2-client = { implies = ["memory-budget"], sources = [
 ] }
 http2-server = { implies = ["http2-client"], sources = ["../http2/server_streams.cppm"] }
 http2 = ["http2-server"]
-grpc = { implies = ["http2-client"], sources = ["../transport/grpc/session.cppm", "../transport/grpc/stream_operations.cppm", "../transport/grpc/stream.cppm", "../transport/grpc/multiplex.cppm", "../transport/grpc/multiplex.cpp", "../transport/grpc/multiplex_channel.cppm"] }
-grpc-tls = { implies = ["grpc", "tls"], sources = ["../transport/grpc/connection.cppm"] }
 h2mux = { implies = ["http2-client"], sources = ["../transport/mux/h2mux_policy.cppm", "../transport/mux/h2mux_session.cppm"] }
 
 quic-core = { sources = ["../quic/varint.cppm"] }

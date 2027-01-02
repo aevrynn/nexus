@@ -225,7 +225,7 @@ masque-ip-server = { implies = ["masque-cli"], sources = [
     "src/app/runtime/listeners/http3_listener_ip.cpp", "!src/app/runtime/listeners/http3_listener_ip_disabled.cpp",
 ] }
 masque-host = ["masque-server", "quic-shared-port", "quic-tls", "relay-runtime/http3-datagram-listener"]
-grpc = ["http2-client", "net-core/grpc", "protocols/grpc"]
+grpc = ["http2-client", "protocols/grpc"]
 grpc-vless-client = ["grpc", "vless-client", "relay-runtime/grpc-vless-outbound"]
 grpc-vless = ["grpc", "vless", "relay-runtime/grpc-vless"]
 xhttp-vless-client = ["vless-client", "relay-runtime/xhttp-vless-outbound"]
