@@ -15,6 +15,7 @@ import relay.module_loader;
 import relay.plugin;
 import relay.plugin_options;
 import relay.quic_application_profile;
+import relay.quic_role_binding;
 import tls.schedule;
 #include "../support/tuic_port.hpp"
 
