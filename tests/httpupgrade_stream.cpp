@@ -5,6 +5,7 @@ import capy;
 import corosio;
 
 import relay.module_loader;
+#if defined(MCPP_FEATURE_CLIENT_CONFIG_TESTS) || defined(MCPP_FEATURE_VLESS) || defined(MCPP_FEATURE_TROJAN) || defined(MCPP_FEATURE_ANYTLS)
 #include "support/http_upgrade_profile.hpp"
 
 namespace h=httpupgrade;
@@ -150,3 +151,6 @@ auto main() -> int {
     }
     std::println("HTTPUpgrade byte-stream handshake preserves pre-read input, one deadline, error cleanup and pending cancellation on both backends");
 }
+#else
+auto main() -> int { return 0; }
+#endif

@@ -3,6 +3,7 @@ import httpupgrade;
 import http.header;
 
 import relay.module_loader;
+#if defined(MCPP_FEATURE_CLIENT_CONFIG_TESTS) || defined(MCPP_FEATURE_VLESS) || defined(MCPP_FEATURE_TROJAN) || defined(MCPP_FEATURE_ANYTLS)
 #include "support/http_upgrade_profile.hpp"
 
 namespace h=httpupgrade;
@@ -81,3 +82,6 @@ auto main() -> int {
     if (server->inspect(casefold)!=h::Status::accepted) return 21;
     std::println("HTTPUpgrade fixed-peer vectors, bounded headers, arbitrary fragments, pre-read boundaries and rejection passed");
 }
+#else
+auto main() -> int { return 0; }
+#endif

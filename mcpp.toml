@@ -52,7 +52,7 @@ default = ["io-uring", "management", "dns-fakeip"]
 # The HTTP features below select the live fetch clients or their stubs.
 # Group the control CLI units together. mcpp removes exact feature globs
 # before applying active features, including matching platform exclusions.
-client-config-tests = []
+client-config-tests = ["protocols/httpupgrade"]
 management = { implies = ["app-policy/rule-explain", "policy/zlib"], sources = [
     "src/app/cli/management.cpp",
     "src/app/runtime/control/{control_cli_posix.cpp,control_probe_batch.cppm}",
