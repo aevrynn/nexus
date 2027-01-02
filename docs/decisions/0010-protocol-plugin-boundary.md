@@ -48,7 +48,7 @@ MASQUE 插件接收 HTTP/3 请求头和数据报，维护 Capsule、CONNECT-UDP 
 
 先将 `nx_quic_profile_v1`、`nx_quic_application_v1`、QUIC 转发表以及 `nx_quic_link_v1` / `nx_quic_ip_v1` 接到共同角色入口。已有 `bind` / `unbind` 和包完成前缀保留。若通用宿主缺少真实用例必需的准备或观测字段，在受影响的能力表追加字段或独立版本扩展。配置准备阶段只绑定一次表，事件在拥有者执行器上串行交付，停机顺序依次为停止准入、撤销租约、结算已接受的前缀和释放连接/设备。先移除专用服务端 `Runtime`、配置分支和 C++ 类型依赖，再复用同一边界评估客户端专用装配。[QUIC 配置表](../../include/nexus/protocol_quic_profile.h) · [应用事件](../../include/nexus/protocol_quic_application.h) · [路由与数据报](../../include/nexus/protocol_quic_forward.h) · [IP 流附着](../../include/nexus/protocol_quic_tunnel.h)
 
-HTTP 监听同时接收普通 CONNECT 和扩展数据报请求时，通过 `nx_http_datagram_v1` 使用相同的 MASQUE 模块生成并解释扩展头字段、路由目标和报文上下文。宿主沿用现有连接池和 HTTP/3 流、认证、路由与缓冲。模块只在该监听或出站启用数据报时绑定，普通 CONNECT 字节流继续使用原有路径。[HTTP 数据报角色](../../include/nexus/protocol_http_datagram.h)
+HTTP/3 监听和出站用 `datagram-library` 选择提供 `nx_http_datagram_v1` 和对应入站或出站数据报能力的模块。MASQUE 模块实现 RFC 9298 扩展头字段、路由目标和报文上下文。宿主沿用现有连接池、HTTP/3 流、认证、路由与缓冲，在装配时绑定表，普通 CONNECT 与数据报请求可共用连接。[HTTP 数据报角色](../../include/nexus/protocol_http_datagram.h)
 
 ### 剩余适配的边界
 
