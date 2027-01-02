@@ -83,7 +83,9 @@ namespace {
     }
 
     auto handshake(std::string_view key) -> WsUpgradeResult {
-        return prepare_ws_upgrade(std::format("Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {}", key), true);
+        std::string headers = "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: ";
+        headers.append(key);
+        return prepare_ws_upgrade(headers, true);
     }
 
     auto make_peer() -> WsPeer {
@@ -119,36 +121,39 @@ namespace {
     void test_upgrade_and_auth_rules() {
         auto tok = to_u8("0123456789abcdef-secret");
         std::vector<std::string> no_cors;
-        constexpr std::string_view kKey = "dGhlIHNhbXBsZSBub25jZQ==";
+        auto request = [](std::string_view path, std::string_view host = "127.0.0.1",
+                          std::string_view extra = {}, std::string_view connection = "Upgrade") {
+            std::string raw = "GET ";
+            raw.append(path).append(" HTTP/1.1\r\nHost: ").append(host).append("\r\n").append(extra);
+            raw.append("Upgrade: websocket\r\nConnection: ").append(connection);
+            raw.append("\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n");
+            return raw;
+        };
 
         // 1. Reject ?token= and ?secret= with 400 Bad Request.
         for (std::string_view q : {"token=abc", "foo=1&secret=xyz", "TOKEN=abc"}) {
-            auto raw = std::format("GET /v1/ws?{} HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\n"
-                "Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {}\r\n\r\n", q, kKey);
+            auto raw = request(std::string("/v1/ws?").append(q));
             auto r = evaluate_ws_upgrade(parse_raw_req(raw), tok, no_cors);
             require(!r.upgraded && r.auth_failed && r.http_response.starts_with("HTTP/1.1 400 "), "reject URL token/secret");
         }
 
         // 2. Reject cross-site Origin with 403 Forbidden.
         {
-            auto raw = std::format("GET /v1/ws HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: https://attacker.test\r\n"
-                "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {}\r\n\r\n", kKey);
+            auto raw = request("/v1/ws", "127.0.0.1", "Origin: https://attacker.test\r\n");
             auto r = evaluate_ws_upgrade(parse_raw_req(raw), tok, no_cors);
             require(!r.upgraded && r.http_response.starts_with("HTTP/1.1 403 "), "CSWSH 403 Forbidden");
         }
 
         // 3. Invalid Bearer header -> 401 Unauthorized before upgrade.
         {
-            auto raw = std::format("GET /v1/ws HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer wrong-token-value\r\n"
-                "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {}\r\n\r\n", kKey);
+            auto raw = request("/v1/ws", "127.0.0.1", "Authorization: Bearer wrong-token-value\r\n");
             auto r = evaluate_ws_upgrade(parse_raw_req(raw), tok, no_cors);
             require(!r.upgraded && r.auth_failed && r.http_response.starts_with("HTTP/1.1 401 "), "bad bearer -> 401");
         }
 
         // 4. Valid Bearer header -> 101 immediately authenticated.
         {
-            auto raw = std::format("GET /v1/ws HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer 0123456789abcdef-secret\r\n"
-                "Upgrade: websocket\r\nConnection: keep-alive, Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {}\r\n\r\n", kKey);
+            auto raw = request("/v1/ws", "127.0.0.1", "Authorization: Bearer 0123456789abcdef-secret\r\n", "keep-alive, Upgrade");
             auto r = evaluate_ws_upgrade(parse_raw_req(raw), tok, no_cors);
             require(r.upgraded && r.authenticated && !r.auth_failed, "header bearer -> 101 authed");
             require(r.http_response.contains("Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n"), "accept header");
@@ -156,8 +161,7 @@ namespace {
 
         // 5. Browser upgrade (no Authorization header) with token configured -> 101 pending_auth.
         {
-            auto raw = std::format("GET /v1/ws HTTP/1.1\r\nHost: 127.0.0.1:9090\r\nOrigin: http://127.0.0.1:9090\r\n"
-                "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {}\r\n\r\n", kKey);
+            auto raw = request("/v1/ws", "127.0.0.1:9090", "Origin: http://127.0.0.1:9090\r\n");
             auto r = evaluate_ws_upgrade(parse_raw_req(raw), tok, no_cors);
             require(r.upgraded && !r.authenticated && !r.auth_failed && r.http_response.starts_with("HTTP/1.1 101 "), "browser -> 101 pending_auth");
         }
@@ -166,8 +170,7 @@ namespace {
         {
             auto r426 = evaluate_ws_upgrade(parse_raw_req("GET /v1/ws HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"), {}, no_cors);
             require(!r426.upgraded && r426.http_response.starts_with("HTTP/1.1 426 "), "missing Upgrade -> 426");
-            auto raw = std::format("GET /v1/ws HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\n"
-                "Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {}\r\n\r\n", kKey);
+            auto raw = request("/v1/ws");
             auto r_open = evaluate_ws_upgrade(parse_raw_req(raw), {}, no_cors);
             require(r_open.upgraded && r_open.authenticated, "open server -> authed");
         }
@@ -378,7 +381,7 @@ namespace {
                 return std::string(args[1]);
             };
             for (std::string_view cursor : {"0", "18446744073709551615", "184467440737095516150"})
-                require(poll_logs(check_args, cursor) == std::format("since={}", cursor), "log cursor preserved");
+                require(poll_logs(check_args, cursor) == ("since=" + cursor), "log cursor preserved");
         }
         auto backlog_cmd = [&](std::span<std::string_view const> args) -> std::expected<std::string, std::string> {
             auto since = parse_kv(args, "since=");
@@ -386,8 +389,10 @@ namespace {
             if (!limit) limit = 64;
             constexpr std::uint64_t kTotal = 100;
             std::string out = std::to_string(kTotal);
-            for (auto seq = since + 1; seq <= kTotal && seq - since <= limit; ++seq)
-                std::format_to(std::back_inserter(out), "\n{{\"seq\":{},\"message\":\"entry-{}\"}}", seq, seq);
+            for (auto seq = since + 1; seq <= kTotal && seq - since <= limit; ++seq) {
+                auto id = std::to_string(seq);
+                out.append("\n{\"seq\":").append(id).append(",\"message\":\"entry-").append(id).append("\"}");
+            }
             return out;
         };
 
