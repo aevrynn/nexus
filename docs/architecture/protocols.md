@@ -16,7 +16,7 @@ HTTP/1.1 及其 HTTPS 组合由 Nexus 自研，HTTP/2 与 HTTP/3 分别基于无
 
 [随包声明](../../plugins/plugins.toml)生成[平台清单](../../packaging/protocol-modules.list)和[类型目录](../../src/app/runtime/protocol_catalog.inc)。前者列出各发行包的库，后者记录根包特性、KDL 类型、角色和选择器。插件通过公共 C ABI 提供编解码和协议状态管理，宿主负责通用传输和运行时适配。配置继续使用原协议名。查询 [`GET /v1/capabilities`](../reference/control-api.md#get-v1capabilities) 可以区分内置能力、已安装文件和实际加载状态。
 
-全部现代代理协议（SOCKS5/Mixed、HTTP CONNECT H1/H2/H3、Shadowsocks 2022、VLESS + REALITY(`ML-DSA-65`)/VLESS Encryption(`mlkem768x25519plus`)/Vision/XHTTP/gRPC/WS/HTTPUpgrade、Trojan、AnyTLS、Hysteria 2、TUIC v5、正交 `FinalMask`、NaiveProxy、Snell、ShadowTLS v3、SSH）与 7 类顶层 L3 端点（WireGuard、Tailscale、OpenVPN、OpenConnect、MASQUE）均已接入双后端生产构建；过时协议（VMess、SOCKS4/4a、经典 SS AEAD、`smux-v1`）按[决策 0008](../decisions/0008-protocol-priorities-and-vmess-deprecation.md)明确排除，完整明细见[支持矩阵](../planning/proxy-kernel-support-matrix.md)。
+全部现代代理协议（SOCKS5/Mixed、HTTP CONNECT H1/H2/H3、Shadowsocks 2022、VLESS + REALITY(`ML-DSA-65`)/VLESS Encryption(`mlkem768x25519plus`)/Vision/XHTTP/gRPC/WS/HTTPUpgrade、Trojan、AnyTLS、Hysteria 2、TUIC v5、正交 `FinalMask`、NaiveProxy、Snell、ShadowTLS v3、SSH）与 7 类顶层 L3 端点（WireGuard、Tailscale、OpenVPN、OpenConnect、MASQUE）均已接入双后端生产构建；过时协议（VMess、SOCKS4/4a、经典 SS AEAD）按[决策 0008](../decisions/0008-protocol-priorities-and-vmess-deprecation.md)明确排除，完整明细见[支持矩阵](../planning/proxy-kernel-support-matrix.md)。
 
 Trojan 的 `trojan` feature 提供 TLS 1.2/1.3 上的 TCP/UDP 客户端和服务端、密码文件认证、DNS/流量上下文与混合 detour，双后端已完成双向互通、分片/合包、空包、TLS 身份拒绝、半关闭与队满恢复验证。
 

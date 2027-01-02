@@ -24,6 +24,7 @@ import :transport_helpers;
 import :http_tunnel_profile;
 import :stream_constraints;
 import :stream_admission;
+import :mux_transport;
 import :tls_auth_server;
 
 namespace relay {
@@ -135,7 +136,11 @@ namespace relay {
         }
         if (filter && filter->packets && !preflight)
             profile.handover = std::make_unique<net::channel::ServerDirect::Handover>();
-        profile.multiplex = cfg.multiplex;
+        if (cfg.multiplex && cfg.multiplex->enabled) {
+            auto mux = mux_transport::Inbound::load(*cfg.multiplex);
+            if (!mux) return std::unexpected(std::move(mux.error()));
+            profile.multiplex.emplace(std::move(*mux));
+        }
         if (!secure) return {};
         if (cfg.authentication) {
             if (dynamic || !tls_rt.ech_key_file.empty() || tls_rt.atomic_credential || !cfg.certificate_file.empty())

@@ -2,31 +2,17 @@
 module relay;
 import std;
 import config;
-import mux.smux_wire;
-import mux.sing_wire;
-import mux.smux_streams;
-import mux.smux_session;
-import :mux_outbound_pool;
+#ifdef MCPP_FEATURE_MULTIPLEX_CLIENT
+import :multiplex_client;
+#endif
 
 namespace relay {
-    namespace {
-        struct SmuxTraits {
-            using Proto = mux::smux::Session<mux_pool_detail::PaddedLower>;
-            static constexpr std::uint8_t proto_id = mux::sing::proto_smux;
-            static constexpr std::string_view label = "mux";
-
-            static auto make_proto(mux_pool_detail::PaddedLower& lower, config::MultiplexConfig const& cfg) -> Proto {
-                return Proto(lower, true, mux::smux::version_2, mux::smux::Limits{.max_streams = cfg.max_streams});
-            }
-        };
-    }
-
     auto make_h2mux_factory(TunnelFactory inner, config::MultiplexConfig cfg)
         -> std::expected<TunnelFactory, std::string>;
 
-    auto make_mux_factory(TunnelFactory inner, config::MultiplexConfig cfg)
+    auto make_mux_factory(TunnelFactory&& inner, config::MultiplexConfig cfg)
         -> std::expected<TunnelFactory, std::string> {
-        if (!cfg.enabled) return inner;
+        if (!cfg.enabled) return std::move(inner);
         if (cfg.max_connections == 0 ||
             (cfg.max_streams > 0 && cfg.min_streams > cfg.max_streams))
             return std::unexpected("invalid multiplex pool limits");
@@ -37,7 +23,11 @@ namespace relay {
             return std::unexpected("h2mux multiplex requires http2 support in this build");
 #endif
         }
-        return mux_pool_detail::make_pool_factory<SmuxTraits>(std::move(inner), cfg);
+#ifdef MCPP_FEATURE_MULTIPLEX_CLIENT
+        return make_multiplex_transport(std::move(inner), cfg, "module:smux");
+#else
+        return std::unexpected("multiplex transport is unavailable in this build");
+#endif
     }
 
     auto Server::wrap_outbound_multiplex(std::size_t outbound_index, config::MultiplexConfig const& cfg)

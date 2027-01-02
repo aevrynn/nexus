@@ -26,6 +26,7 @@ import :session_interface;
 import :traffic_interface;
 import :transport_helpers;
 import :http_tunnel_profile;
+import :mux_transport;
 import :tls_auth_server;
 
 namespace relay::admission {
@@ -37,7 +38,7 @@ namespace relay::admission {
         std::vector<std::string> names;
         std::optional<httpupgrade::Profile> transport;
         std::optional<http_tunnel::Profile> http_tunnel;
-        std::optional<config::InboundMultiplexConfig> multiplex;
+        std::optional<mux_transport::Inbound> multiplex;
         std::optional<config::FallbackTarget> fallback;
         std::vector<config::FallbackTarget> overrides;
         TrafficProtocol tcp, udp;

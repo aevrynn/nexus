@@ -125,7 +125,8 @@ request-standard = { sources = ["routing/request_backend_default.cppm"] }
 fakeip = { implies = ["dns/fakeip"], defines = ["NEXUS_ENABLE_FAKEIP"], sources = ["routing/request_backend_fakeip.cppm", "!routing/request_backend_default.cppm"] }
 h2mux = { implies = ["net-core/h2mux"], defines = ["NEXUS_ENABLE_H2MUX"], sources = ["mux/mux_h2_outbound.cpp"] }
 stream-datagrams = { implies = ["protocols/stream-datagrams"], sources = ["udp/stream_datagrams.cppm"] }
-mux-inbound = { implies = ["stream-datagrams", "h2mux"], sources = ["mux/mux_inbound.cppm"] }
+mux-transport = { implies = ["protocols/smux", "multiplex-session"], sources = ["mux/mux_transport.cppm"] }
+mux-inbound = { implies = ["stream-datagrams", "h2mux", "mux-transport"], sources = ["mux/mux_inbound.cppm", "mux/multiplex_inbound.cpp"] }
 vless-outbound = ["setup-http-tunnel", "protocols/vless-client", "protocols/stream-datagrams"]
 vless = ["vless-outbound", "stream-admission", "protocols/vless"]
 grpc-vless-outbound = ["vless-outbound", "protocols/grpc"]
@@ -139,17 +140,17 @@ packet-filter = { implies = ["lower-packet-stream"], sources = ["udp/packet_filt
 packet-routing = { implies = ["stream-datagrams", "net-core/stream-datagram-base"], sources = ["udp/packet_listener.cppm", "udp/packet_routing.cppm"] }
 keyed-listener = { implies = ["mux-inbound", "packet-routing"], sources = ["plugin/keyed_listener.cppm", "plugin/keyed_listener.cpp"] }
 multiplex-session = { sources = ["mux/multiplex_session.cppm", "mux/multiplex_session.cpp"] }
-multiplex-client = { implies = ["multiplex-session", "transport-workers"], sources = ["mux/multiplex_client.cppm", "mux/multiplex_pool.cppm", "mux/multiplex_client.cpp"] }
+multiplex-client = { implies = ["mux-transport", "transport-workers"], sources = ["mux/multiplex_client.cppm", "mux/multiplex_pool.cppm", "mux/multiplex_client.cpp"] }
 setup-http-tunnel = { implies = ["http-connect-tls", "http-tunnel-pool", "multiplex-client"], sources = ["transport/setup_http_tunnel.cppm", "mux/multiplex_tls.cppm"] }
 stream-admission = { implies = ["setup-http-tunnel", "http-h2-stream-io", "mux-inbound", "packet-routing", "net-core/stream-fallback"], sources = [
     "listener/stream_admission.cppm", "listener/stream_admission.cpp", "listener/stream_admission_http_tunnel.cpp", "listener/stream_listener.cpp",
-    "mux/multiplex_inbound.cpp", "transport/tls_auth_server.cppm"
+    "transport/tls_auth_server.cppm"
 ] }
 trojan-outbound = ["protocols/trojan", "setup-http-tunnel"]
 trojan = ["trojan-outbound", "stream-admission"]
 anytls-outbound = ["protocols/anytls", "setup-http-tunnel"]
 anytls = ["anytls-outbound", "stream-admission"]
-ss2022-outbound = ["protocols/ss2022-client", "packet-filter"]
+ss2022-outbound = ["protocols/ss2022-client", "packet-filter", "multiplex-client"]
 ss2022 = ["ss2022-outbound", "protocols/ss2022", "keyed-listener"]
 sni-demux = { sources = ["listener/sni_demux.cppm", "listener/sni_demux.cpp"] }
 reverse-tunnel = { sources = ["listener/reverse_tunnel.cppm", "listener/reverse_tunnel.cpp"] }

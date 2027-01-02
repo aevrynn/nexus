@@ -1,3 +1,5 @@
+module;
+#include "../../../include/nexus/protocol_multiplex_transport.h"
 // Generic inbound sing-mux handler for authenticated byte streams.
 export module relay:mux_inbound;
 import std;
@@ -13,10 +15,7 @@ import net.datagram_frame;
 import net.stream_datagrams;
 import :stream_datagrams;
 import platform.stream_peer;
-import mux.smux_wire;
 import mux.sing_wire;
-import mux.smux_streams;
-import mux.smux_session;
 import mux.h2mux_session;
 import relay.stream_relay;
 import :types;
@@ -25,6 +24,8 @@ import :traffic_interface;
 import :session_interface;
 import :relay_pool;
 import :internal_decls;
+import :mux_transport;
+import relay.plugin;
 
 namespace relay::mux_in {
     template<class Stream>
@@ -273,37 +274,78 @@ namespace relay::mux_in {
         }
     };
 
-    // Every SMUX lower has the same handshake reader. Payload operations
-    // already share the normal inbound transfer loops.
-    using SmuxInput = SingMuxReader<mux::StreamReader<mux::smux::Streams>>;
-    template auto read_stream_request(SmuxInput&,Clock::time_point) -> capy::task<std::optional<mux::sing::StreamRequest>>;
-
     template<class Lower>
     auto run_mux_server(Session& parent, corosio::io_context& context, rules::RouteProgram const& policy,
-        Lower& lower, std::uint8_t proto, std::uint32_t max_streams, TrafficLabels labels) -> capy::task<> {
+        Lower& lower, std::uint32_t max_streams, TrafficLabels labels) -> capy::task<> {
         if (parent.closed) co_return;
         MuxChildren children{parent, context, policy, labels};
-        if (proto == mux::sing::proto_h2mux) {
-            mux::h2mux::Session<Lower> mux(lower, false, mux::h2mux::Limits{.max_streams = max_streams});
-            std::stop_callback stop(parent.stop.get_token(), [&]() noexcept { mux.cancel(); });
-            co_await children.drive(mux.run(), children.accept<mux::h2mux::Streams>(mux));
-        } else {
-            mux::smux::Session<Lower> mux(lower, false, mux::smux::version_2, mux::smux::Limits{.max_streams = max_streams});
-            std::stop_callback stop(parent.stop.get_token(), [&]() noexcept { mux.cancel(); });
-            co_await children.drive(mux.run(), children.accept(mux));
-        }
+        mux::h2mux::Session<Lower> mux(lower, false, mux::h2mux::Limits{.max_streams = max_streams});
+        std::stop_callback stop(parent.stop.get_token(), [&]() noexcept { mux.cancel(); });
+        co_await children.drive(mux.run(), children.accept<mux::h2mux::Streams>(mux));
     }
+
+    struct PluginCarrier {
+        plugin::Stream& stream;
+        auto read(plugin::Bytes out, plugin::Deadline deadline) -> capy::task<std::expected<std::size_t, std::error_code>> {
+            auto size = co_await stream.read(out, deadline);
+            if (!size) co_return std::unexpected(std::make_error_code(
+                size.error() == plugin::read_timeout ? std::errc::timed_out : std::errc::io_error));
+            co_return *size;
+        }
+        auto send(plugin::Input bytes, plugin::Deadline deadline) { return stream.send(bytes, deadline); }
+        auto close_output() { return stream.close_output(); }
+        auto cancel() noexcept -> void { stream.cancel(); }
+    };
+
+    struct PreRead {
+        plugin::StreamIo lower;
+        plugin::Bytes prefix;
+        auto read(plugin::Bytes out, plugin::Deadline deadline = {})
+            -> capy::task<std::expected<std::size_t, std::error_code>> {
+            if (prefix.empty()) co_return co_await lower.read(out, deadline);
+            auto count = std::min(out.size(), prefix.size());
+            std::copy_n(prefix.begin(), count, out.begin());
+            prefix = prefix.subspan(count);
+            co_return count;
+        }
+        auto send(plugin::Input bytes, plugin::Deadline deadline = {}) { return lower.send(bytes, deadline); }
+        auto cancel() noexcept -> void { lower.cancel(); }
+        auto close_output() { return lower.close_output(); }
+    };
 }
 
 namespace relay {
-    template<class Stream>
-    auto serve_mux_session(Session& session, corosio::io_context& context, rules::RouteProgram const& policy,
-        Stream& underlying, config::InboundMultiplexConfig const& cfg, mux_in::TrafficLabels labels) -> capy::task<> {
-        auto req = co_await mux_in::read_session_request(underlying);
-        if (!req || session.closed || (cfg.padding && !req->padding)) co_return;
+    namespace admission {
+        auto serve_transport(Session&, corosio::io_context&, rules::RouteProgram const&, mux_transport::Binding const&,
+                             mux_in::TrafficLabels, plugin::StreamIo, Clock::time_point, plugin::Bytes) -> capy::task<>;
+    }
+
+    inline auto serve_mux_session(Session& session, corosio::io_context& context, rules::RouteProgram const& policy,
+        plugin::StreamIo stream, mux_transport::Inbound const& cfg, mux_in::TrafficLabels labels) -> capy::task<> {
+        std::array<std::uint8_t, 64> preface;
+        auto deadline = session.handshake_deadline;
+        std::size_t received = 0;
+        auto const& table = *cfg.transport.table;
+        while (received < table.max_probe) {
+            auto out = std::span(preface).subspan(received, table.max_probe - received);
+            auto size = co_await stream.read(out, deadline);
+            if (!size || !*size || *size > out.size() || session.closed) co_return;
+            received += *size;
+        }
+        auto prefix = std::span(preface).first(received);
+        if (table.probe(prefix.data(), prefix.size()) == NX_READY) {
+            co_await admission::serve_transport(session, context, policy, cfg.transport, labels, stream, deadline, prefix);
+            co_return;
+        }
+        // Keep the remaining H2 carrier on its current driver until its
+        // request policy binds to the shared HTTP/2 session role.
+        mux_in::PreRead reader{stream, prefix};
+        auto request = co_await mux_in::read_session_request(reader);
+        if (!request || request->protocol != mux::sing::proto_h2mux || session.closed || (cfg.padding && !request->padding))
+            co_return;
         session.relaying = true;
         session.touched = Clock::now();
-        mux::sing::PaddingStream lower(underlying, req->padding);
-        co_await mux_in::run_mux_server(session, context, policy, lower, req->protocol, cfg.max_streams, labels);
+        mux::sing::PaddingStream lower(reader, request->padding);
+        co_await mux_in::run_mux_server(session, context, policy, lower, cfg.max_streams, labels);
     }
 }

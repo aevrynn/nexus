@@ -28,6 +28,7 @@ namespace relay::multiplex {
         State state_;
         plugin::StreamIo stream_;
         DirectBufferPool* buffers_;
+        std::uint32_t (*stream_flags_)(void const*, Index);
         nx_multiplex_state view_{};
         capy::async_event changed_, wake_, space_;
         std::vector<std::uint8_t> initial_;
@@ -42,13 +43,17 @@ namespace relay::multiplex {
             if (self.blocked_) self.space_.set();
         }
     public:
+        Connection(nx_multiplex_v1 const& api, nx_multiplex_policy limits, void* worker,
+                   plugin::StreamIo const& stream, DirectBufferPool* buffers,
+                   std::uint32_t (*flags)(void const*, Index) = nullptr)
+            : api_(api), limits_(limits), state_(api_.create(worker), api_.destroy), stream_(stream), buffers_(buffers),
+              stream_flags_(flags) {}
         Connection(plugin::Profile const& p, void* worker, plugin::StreamIo const& stream, DirectBufferPool* buffers)
-            : api_(*p.multiplex), limits_(p.limits), state_(api_.create(worker), api_.destroy),
-              stream_(stream), buffers_(buffers) {}
+            : Connection(*p.multiplex, p.limits, worker, stream, buffers) {}
         Connection(Connection const&) = delete;
         ~Connection() { cancel(); }
 
-        auto start(this Connection&, Time) -> capy::task<bool>;
+        auto start(this Connection&, Time, Bytes initial = {}) -> capy::task<bool>;
         auto run(this Connection&) -> capy::task<capy::results<>>;
         auto accept(this Connection&) -> capy::task<std::optional<Index>>;
         auto cancel(this Connection&) noexcept -> void;
@@ -93,6 +98,10 @@ namespace relay::multiplex {
         auto close_output(this Channel&, Deadline = {}) -> capy::task<bool>;
         auto wait_closed(this Channel&) -> capy::task<bool>;
         auto cancel(this Channel&) noexcept -> void;
+        auto flags(this Channel const& self) noexcept -> std::uint32_t {
+            auto& owner = self.parent_;
+            return owner.stream_flags_ ? owner.stream_flags_(owner.state_.get(), self.id_) : 0;
+        }
         auto closed(this Channel const& self) noexcept -> bool {
             return self.stopped() || self.parent_.api_.closed(self.parent_.state_.get(), self.id_);
         }

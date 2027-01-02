@@ -41,6 +41,9 @@ NX_MODULE(shadowsocks)
 #ifdef MCPP_FEATURE_SHADOWTLS
 NX_MODULE(shadowtls)
 #endif
+#ifdef MCPP_FEATURE_SMUX
+NX_MODULE(smux)
+#endif
 #ifdef MCPP_FEATURE_SNELL
 NX_MODULE(snell)
 #endif

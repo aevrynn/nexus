@@ -12,7 +12,7 @@
 - **简写（推荐）**：`<type> ["<tag>"] { ... }`；省略 `<tag>` 时默认以 `<type>` 作标签（例如 `mixed { ... }` 等价于 `inbound "mixed" type="mixed" { ... }`）。
 - **规范写法**：`inbound "<tag>" type="<type>" { ... }`。
 - **地址简写**：`listen "127.0.0.1:7890"` / `listen "[::1]:7890"`、`target "127.0.0.1:8080"`、`fallback "127.0.0.1:8443"` 自动展开为 `host="..." port=...`（ShadowTLS 的 `handshake` **不**支持单串简写，须写 `host="..." port=...`）。
-- 已彻底移除过时弱安全协议 `SOCKS4` / `SOCKS4a` 与 `smux-v1`；服务端入站 TLS 严格仅支持 **TLS 1.3**。
+- 已彻底移除过时弱安全协议 `SOCKS4` / `SOCKS4a`；服务端入站 TLS 严格仅支持 **TLS 1.3**。
 
 ### 1.2 共享监听选项 `ListenOptions`（除 `tun` 外所有 17 类入站均支持）
 

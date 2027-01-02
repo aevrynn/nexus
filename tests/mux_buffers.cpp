@@ -1,3 +1,4 @@
+#if defined(MCPP_FEATURE_CLIENT_CONFIG_TESTS)
 import std;
 import capy;
 import corosio;
@@ -247,3 +248,7 @@ int main() {
     if (!padding_boundaries()) return 7;
     std::println("Multiplexed buffering, stream-local wakeups, shutdown and reclaim passed");
 }
+
+#else
+auto main() -> int { return 0; }
+#endif

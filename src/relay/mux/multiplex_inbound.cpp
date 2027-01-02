@@ -1,5 +1,6 @@
 module;
 #include "../../../include/nexus/protocol_multiplex.h"
+#include "../../../include/nexus/protocol_multiplex_transport.h"
 
 module relay;
 import std;
@@ -15,7 +16,10 @@ import platform.stream_peer;
 import socks5;
 import uot;
 import :multiplex_session;
+#ifdef MCPP_FEATURE_STREAM_ADMISSION
 import :stream_admission;
+#endif
+import :mux_transport;
 import :stream_datagrams;
 import :mux_inbound;
 
@@ -48,21 +52,34 @@ namespace relay::admission {
             Session& parent;
             corosio::io_context& context;
             rules::RouteProgram const& policy;
-            Profile const& profile;
+            mux_in::TrafficLabels labels;
+            net::DatagramFraming framing;
+            std::uint32_t requirements, open_timeout_ms;
+            bool packets;
+            bool transport = false;
             Connection& connection;
             StreamTasks tasks{};
 
-            auto datagrams(this Children& self, Session& child, Incoming& in, Time deadline) -> capy::task<> {
-                auto const& p = *self.profile.policy.multiplex;
-                if (!(p.api->capabilities & NX_DATAGRAMS) || (child.ordered_tcp && !child.ordered_tcp->udp)) {
+            auto datagrams(this Children& self, Session& child, Incoming& in, nx_destination const& address, Time deadline) -> capy::task<> {
+                if (!self.packets || (child.ordered_tcp && !child.ordered_tcp->udp)) {
                     (void)co_await in.stream.result(false, deadline);
                     co_return;
                 }
                 std::array<std::uint8_t, 4096> data;
                 plugin::Input prefix;
                 net::ProxyAddress target;
-                auto framing = p.framing();
-                if (p.multiplex->requirements & NX_MULTIPLEX_UOT) {
+                auto framing = self.framing;
+                if (self.transport && (in.stream.flags() & NX_MUX_PACKET_CONNECTED)) {
+                    if (!address.port || !(address.family == 4 ? address.length == 4 :
+                        address.family == 6 ? address.length == 16 : !address.family && address.length)) co_return;
+                    target.family = address.family == 4 ? net::ProxyAddressFamily::ipv4
+                                  : address.family == 6 ? net::ProxyAddressFamily::ipv6 : net::ProxyAddressFamily::domain;
+                    target.length = address.length;
+                    target.port = address.port;
+                    std::copy_n(address.host, target.length, target.bytes.begin());
+                    framing.connected = true;
+                }
+                if (self.requirements & NX_MULTIPLEX_UOT) {
                     uot::RequestDecoder request;
                     while (!child.closed && !request.request()) {
                         auto n = co_await in.read(data, deadline);
@@ -78,7 +95,7 @@ namespace relay::admission {
                     framing.connected = cfg->connected;
                 }
                 if (child.closed || !co_await in.stream.result(true, deadline)) co_return;
-                child.begin_traffic(self.profile.udp, framing.connected ? target.port : 0);
+                child.begin_traffic(self.labels.udp, framing.connected ? target.port : 0);
                 child.select_traffic_path(ConnectPath::datagrams);
                 child.relaying = true;
                 child.touched = Clock::now();
@@ -115,7 +132,7 @@ namespace relay::admission {
 
             auto serve(this Children& self, Channel stream) -> capy::task<> {
                 auto& parent = self.parent;
-                auto deadline = Clock::now() + std::chrono::milliseconds(self.profile.policy.multiplex->limits.open_timeout_ms);
+                auto deadline = Clock::now() + std::chrono::milliseconds(self.open_timeout_ms);
                 auto quota = parent.quota ? parent.quota->try_acquire() : std::nullopt;
                 if (parent.quota && !quota) {
                     (void)co_await stream.result(false, deadline);
@@ -136,7 +153,7 @@ namespace relay::admission {
                 auto address = co_await stream.target(deadline);
                 if (!address || child.closed) co_return;
                 if (address->network == NX_UDP) {
-                    co_await self.datagrams(child, in, deadline);
+                    co_await self.datagrams(child, in, *address, deadline);
                     co_return;
                 }
                 auto const& d = *address;
@@ -149,7 +166,7 @@ namespace relay::admission {
                 target.address_length = d.length;
                 target.port = d.port;
                 std::copy_n(d.host, d.length, target.address.begin());
-                child.begin_traffic(self.profile.tcp, target.port);
+                child.begin_traffic(self.labels.tcp, target.port);
                 auto [signal, code, watched] = co_await capy::when_all(
                     self.dial(child, target, in), watch(child, stream));
                 (void)signal;
@@ -174,6 +191,20 @@ namespace relay::admission {
         };
     }
 
+    static auto run_children(Connection& connection, Children& children) -> capy::task<> {
+        std::exception_ptr error;
+        try {
+            (void)co_await capy::when_all(connection.run(), children.accept());
+        } catch (...) {
+            error = std::current_exception();
+        }
+        connection.cancel();
+        children.parent.close();
+        if (children.tasks.active()) co_await children.tasks.drain();
+        if (error) std::rethrow_exception(error);
+    }
+
+#ifdef MCPP_FEATURE_STREAM_ADMISSION
     auto serve_multiplex(Session& parent, corosio::io_context& context, rules::RouteProgram const& policy,
                          Profile const& profile, plugin::StreamIo carrier, Clock::time_point deadline)
         -> capy::task<> {
@@ -189,16 +220,26 @@ namespace relay::admission {
         if (user >= profile.names.size() || !parent.admit_principal(profile.names[user])) co_return;
         parent.relaying = true;
         parent.touched = Clock::now();
-        Children children{parent, context, policy, profile, connection};
-        std::exception_ptr error;
-        try {
-            (void)co_await capy::when_all(connection.run(), children.accept());
-        } catch (...) {
-            error = std::current_exception();
-        }
-        connection.cancel();
-        parent.close();
-        if (children.tasks.active()) co_await children.tasks.drain();
-        if (error) std::rethrow_exception(error);
+        Children children{parent, context, policy, {profile.tcp, profile.udp}, handle.framing(), api.requirements,
+                          handle.limits.open_timeout_ms, bool(handle.api->capabilities & NX_DATAGRAMS), false, connection};
+        co_await run_children(connection, children);
+    }
+#endif
+
+    auto serve_transport(Session& parent, corosio::io_context& context, rules::RouteProgram const& policy,
+                         mux_transport::Binding const& binding, mux_in::TrafficLabels labels, plugin::StreamIo carrier,
+                         Clock::time_point deadline, plugin::Bytes prefix) -> capy::task<> {
+        auto const& api = *binding.table->session;
+        multiplex::State worker(api.worker(binding.options.get()), api.destroy_worker);
+        if (!worker) co_return;
+        auto* buffers = parent.resources ? &parent.resources->direct_buffers : nullptr;
+        Connection connection(api, binding.limits, worker.get(), carrier, buffers, binding.table->stream_flags);
+        std::stop_callback cancel(parent.stop.get_token(), [&]() noexcept { connection.cancel(); });
+        if (!co_await connection.start(deadline, prefix) || parent.closed) co_return;
+        parent.relaying = true;
+        parent.touched = Clock::now();
+        Children children{parent, context, policy, labels, binding.framing(), api.requirements,
+                          binding.limits.open_timeout_ms, bool(binding.table->framing & NX_DATAGRAMS), true, connection};
+        co_await run_children(connection, children);
     }
 }

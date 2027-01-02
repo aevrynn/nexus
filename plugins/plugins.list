@@ -12,6 +12,7 @@ vpn/openvpn openvpn plugin.sdk.bytes
 transport/reality reality plugin.sdk.bytes
 proxy/shadowsocks ss2022-client
 proxy/shadowtls shadowtls
+transport/smux smux
 proxy/snell snell argon2
 proxy/ssh ssh plugin.sdk.bytes
 service/ssmapi ssmapi plugin.sdk.bytes

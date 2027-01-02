@@ -149,7 +149,8 @@ export namespace net {
         }
         ConnectionPool(ConnectionPool const&)=delete;
         auto operator=(ConnectionPool const&) -> ConnectionPool& = delete;
-        auto acquire(std::uint64_t exclude_seq = 0,PoolClock::time_point now=PoolClock::now()) noexcept -> std::optional<Lease> {
+        auto acquire(std::uint64_t exclude_seq = 0,PoolClock::time_point now=PoolClock::now(),
+                     std::size_t spread = 0) noexcept -> std::optional<Lease> {
             if (closed_) return {};
             if constexpr(Shared)if(auto cap=lease_limit();cap && leases_+creating_>=cap)return {};
             Guard guard(depth_);
@@ -162,7 +163,15 @@ export namespace net {
                 if (exclude_seq && entry.sequence == exclude_seq) continue;
                 bool available;
                 if constexpr(Shared)available=entry.connection->available();else available=!entry.leased;
-                if (available && !entry.retiring && (!selected || selected->sequence<entry.sequence)) selected=&entry;
+                if (!available || entry.retiring) continue;
+                if constexpr (Shared) {
+                    if (spread) {
+                        if (entry.leased >= spread) continue;
+                        if (!selected || entry.leased < selected->leased) selected = &entry;
+                        continue;
+                    }
+                }
+                if (!selected || selected->sequence < entry.sequence) selected = &entry;
             }
             if (!selected) return {};
             return Lease(*this,*selected);

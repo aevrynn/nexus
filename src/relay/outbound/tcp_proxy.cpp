@@ -7,10 +7,16 @@ import config;
 import relay.plugin;
 
 namespace relay {
+    auto make_mux_factory(TunnelFactory&&, config::MultiplexConfig) -> std::expected<TunnelFactory, std::string>;
+
     auto validate_tcp_proxy(config::TcpProxyOutbound const& config, bool dns_available,
                             plugin::ConfigurationBatch& batch) -> std::expected<void, std::string> {
         auto prepared = tcp_proxy_detail::make_tcp_proxy_factory(config, dns_available, &batch);
         if (!prepared) return std::unexpected(std::move(prepared.error()));
+        if (config.multiplex && config.multiplex->enabled) {
+            auto wrapped = make_mux_factory(std::move(*prepared), *config.multiplex);
+            if (!wrapped) return std::unexpected(std::move(wrapped.error()));
+        }
         return {};
     }
 

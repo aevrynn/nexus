@@ -322,6 +322,7 @@ tor = ["protocols/tor", "service-control"]
 android-sidecar = ["net-core/android-sidecar"]
 
 [feature-deps.client-config-tests]
+smux-wire-fixture = { path = "tests/fixtures/smux" }
 app-provider = { path = "src/app/provider" }
 
 [feature-deps.management]

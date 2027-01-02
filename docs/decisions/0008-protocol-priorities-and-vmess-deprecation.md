@@ -13,7 +13,7 @@
 | 核心梯队（P0） | 自研 TUN、Shadowsocks 2022（`2022-blake3-aes-128-gcm` / `2022-blake3-aes-256-gcm` / `2022-blake3-chacha20-poly1305`）、VLESS（含 Vision / REALITY + `ML-DSA-65` / VLESS Encryption `mlkem768x25519plus`）、正交 `FinalMask`（TCP/UDP）、Mixed（SOCKS5 / HTTP）、Direct / Block |
 | 扩展梯队（P1） | WireGuard（含 WARP）、MASQUE（HTTP/3 CONNECT-IP / CONNECT-UDP）、Tailscale（Headscale / DERP）、Hysteria 2（含 Brutal 拥塞控制与 Salamander 混淆）、AnyTLS、Trojan、WebSocket / HTTPUpgrade / gRPC / XHTTP |
 | 生态补充（P2） | TUIC v5、ShadowTLS v3、Snell、Naive（H2 / H3）、SSH、OpenVPN、OpenConnect 等按需裁剪的生态协议 |
-| 明确排除 | VMess、SOCKS4 / SOCKS4a、`smux-v1`、经典 Shadowsocks AEAD 及旧式流加密版本 |
+| 明确排除 | VMess、SOCKS4 / SOCKS4a、经典 Shadowsocks AEAD 及旧式流加密版本 |
 
 ## 影响
 
@@ -24,3 +24,5 @@
 - **编译裁剪**：所有协议通过 `mcpp.toml` 细粒度 feature 开关与三层发布 Profile 按需装配，完整支持范围以[代理内核支持矩阵](../planning/proxy-kernel-support-matrix.md)为准。
 
 参见：[入站、出站与协议解耦](../architecture/protocols.md)、[VLESS / Trojan / SS-2022](../architecture/protocols/vless-trojan-ss.md)、[Hysteria 2](../architecture/protocols/hysteria2.md)、[WireGuard](../architecture/protocols/wireguard.md)。
+
+SMUX v1 由独立 SMUX 传输插件提供，以便和仍使用该帧格式的 sing-box `testing` 互通。宿主通过通用多路复用角色装配。

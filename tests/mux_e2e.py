@@ -314,7 +314,7 @@ async def run(root, binary, interop):
     user.chmod(0o600)
     cases = [("smux-v2", None), ("h2mux", None)]
     if interop:
-        cases.extend([("h2mux", "client"), ("h2mux", "server")])
+        cases.extend((name, peer) for name in ("smux", "h2mux") for peer in ("client", "server"))
     async with await asyncio.start_server(echo, "127.0.0.1", 0) as srv:
         origin = srv.sockets[0].getsockname()[1]
         for protocol, sing in cases:

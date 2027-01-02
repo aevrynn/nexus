@@ -46,6 +46,7 @@ export namespace config {
     struct MultiplexConfig {
         bool enabled = false;
         MultiplexProtocol protocol = MultiplexProtocol::smux_v2;
+        std::uint8_t wire_version = 2;
         std::uint32_t max_connections = 4;
         std::uint32_t min_streams = 4;
         std::uint32_t max_streams = 0; // 0 = unbounded per carrier (aligned with sing-box)

@@ -147,6 +147,12 @@ platforms = ["linux", "android", "windows"]
 dependencies = ["plugin.sdk.bytes"]
 type.reality = { transport = ["vless", "vless-client", "xhttp-vless", "xhttp-vless-client"] }
 
+[module.smux]
+family = "transport"
+feature = "smux"
+platforms = ["linux", "android", "windows"]
+type.smux = { transport = ["vless", "vless-client", "trojan", "trojan-client", "ss2022", "ss2022-client"] }
+
 [module.xhttp]
 family = "transport"
 feature = "xhttp"

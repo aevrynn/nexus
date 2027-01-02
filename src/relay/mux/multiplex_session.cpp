@@ -67,11 +67,11 @@ namespace relay::multiplex {
         return self.progress(false) && (rc != NX_WAIT || self.view_.length);
     }
 
-    auto Connection::start(this Connection& self, Time deadline) -> capy::task<bool> {
+    auto Connection::start(this Connection& self, Time deadline, Bytes initial) -> capy::task<bool> {
         if (self.stopped_ || !self.state_ || !self.progress(false)) co_return false;
         std::array<std::uint8_t, 4096> input;
         utility::scope_exit wipe{[&]() noexcept { utility::secure_zero(input.data(), input.size()); }};
-        Bytes pending;
+        Bytes pending = initial;
         while (!self.stopped_ && Clock::now() < deadline) {
             auto const& v = self.view_;
             if (v.length) {

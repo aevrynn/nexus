@@ -5,6 +5,7 @@ name = "nexus-fixtures"
 version = "0.1.0"
 
 [dependencies]
+smux-wire-fixture = { path = "smux" }
 reality-wire-fixture = { path = "reality" }
 nexus = { path = "../.." }
 policy = { path = "../../src/net/rules" }

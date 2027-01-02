@@ -28,7 +28,7 @@ import :internal_decls;
 import relay.keyed_listener;
 #endif
 #ifdef MCPP_FEATURE_MUX_INBOUND
-import mux.sing_wire;
+import :mux_transport;
 import :mux_inbound;
 #endif
 #ifdef MCPP_FEATURE_STREAM_ADMISSION
@@ -53,7 +53,7 @@ namespace relay {
         std::mutex publishing;
         std::atomic<std::uint64_t> revision{0};
         std::size_t width;
-        std::optional<config::InboundMultiplexConfig> multiplex;
+        std::optional<mux_transport::Inbound> multiplex;
 
         auto synchronize(plugin::Profile const& profile, ListenerUserDirectory const* users) -> bool {
             if (!width) return true;
@@ -118,7 +118,9 @@ namespace relay {
             KeyedDirectory* directory = nullptr;
             std::optional<plugin::StreamIo> carrier;
             std::optional<functional::function_ref<bool() noexcept>> ends_on_download;
-            config::InboundMultiplexConfig const* multiplex = nullptr;
+#ifdef MCPP_FEATURE_MUX_INBOUND
+            mux_transport::Inbound const* multiplex = nullptr;
+#endif
 #ifdef MCPP_FEATURE_PACKET_ROUTING
             packet_routing::Handover* handover = nullptr;
 #endif
@@ -340,12 +342,13 @@ namespace relay {
 
                 auto const& address = **accepted;
 #ifdef MCPP_FEATURE_MUX_INBOUND
-                if (options.multiplex && options.multiplex->enabled &&
-                    address.family == net::ProxyAddressFamily::domain &&
-                    mux::sing::is_mux_destination(
-                        std::string_view(reinterpret_cast<char const*>(address.bytes.data()), address.length), address.port)) {
-                    if (co_await incoming.reply(true, deadline) && !session.closed)
-                        co_await serve_mux_session(session, context, policy, incoming, *options.multiplex, {options.tcp, options.udp});
+                auto destination = mux_transport::target(address);
+                if (options.multiplex && options.multiplex->transport.table->match(&destination)) {
+                    if (co_await incoming.reply(true, deadline) && !session.closed) {
+                        mux_in::PluginCarrier carrier{incoming};
+                        co_await serve_mux_session(session, context, policy, plugin::StreamIo(carrier),
+                                                   *options.multiplex, {options.tcp, options.udp});
+                    }
                     co_return;
                 }
 #endif
@@ -454,7 +457,11 @@ namespace relay {
         auto prepared = plugin::prepare_listener(spec, settings);
         if (!prepared) return std::unexpected(std::move(prepared.error()));
         auto directory = make_listener_directory(*prepared->profile);
-        directory->multiplex = settings.multiplex;
+        if (settings.multiplex && settings.multiplex->enabled) {
+            auto mux = mux_transport::Inbound::load(*settings.multiplex);
+            if (!mux) return std::unexpected(std::move(mux.error()));
+            directory->multiplex.emplace(std::move(*mux));
+        }
         keyed_directory = std::move(directory);
         inbound_plugin = std::move(prepared->profile);
         plugin_tcp = tcp;
@@ -471,6 +478,10 @@ namespace relay {
 #ifdef MCPP_FEATURE_KEYED_LISTENER
         auto prepared = plugin::prepare_listener(spec, settings);
         if (!prepared) return std::unexpected(std::move(prepared.error()));
+        if (settings.multiplex && settings.multiplex->enabled) {
+            auto mux = mux_transport::Inbound::load(*settings.multiplex);
+            if (!mux) return std::unexpected(std::move(mux.error()));
+        }
         if (spec.native_datagrams) {
             auto binding = plugin::ListenerBinding::load(spec);
             if (!binding) return std::unexpected(std::move(binding.error()));

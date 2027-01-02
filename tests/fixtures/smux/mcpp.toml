@@ -1,0 +1,9 @@
+[package]
+name = "smux-wire-fixture"
+version = "0.1.0"
+
+[dependencies]
+net-core = { path = "../../../src/net/core" }
+
+[build]
+sources = ["smux_wire.cppm", "smux_streams.cppm", "smux_session.cppm"]

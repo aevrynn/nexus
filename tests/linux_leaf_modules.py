@@ -86,12 +86,14 @@ async def verify_leaf_modules(binary, root, reject, running, loaded):
     await verify_transport(binary, root, reject, running, loaded, "websocket",
                            'path "/ws"; host "localhost"; max-early-data 256;')
 
+    await verify_transport(binary, root, reject, running, loaded, "smux", 'padding #true;', multiplex=True)
 
-async def verify_transport(binary, root, reject, running, loaded, kind, options):
+
+async def verify_transport(binary, root, reject, running, loaded, kind, options, *, multiplex=False):
     folder = root / kind
     folder.mkdir()
-    server, port, client, proxy = vless_pair(
-        folder, "xudp", transport=f'transport "{kind}" {{ {options} }}')
+    carrier_block = "multiplex" if multiplex else f'transport "{kind}"'
+    server, port, client, proxy = vless_pair(folder, "xudp", transport=f'{carrier_block} {{ {options} }}')
     isolated = root / "nxd"
     carrier = f"nxd-{kind}.so"
     inner = root / "nxd-vless.so"
