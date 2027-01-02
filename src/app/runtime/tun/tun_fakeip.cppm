@@ -228,8 +228,10 @@ export namespace cli::tun_enabled {
                 flow->tx_queue.pop_front();
                 if (Clock::now() >= pkt.deadline) continue;
                 if (flow->channel) {
-                    if (!co_await flow->channel->send(flow->proxy_target,pkt.wire)) break;
-                } else if (!co_await flow->tunnel->send(pkt.wire)) break;
+                    if (!co_await flow->channel->send(flow->proxy_target,pkt.bytes)) break;
+                } else if (flow->native) {
+                    if (!co_await flow->native.send(flow->proxy_target, pkt.bytes)) break;
+                } else if (!co_await flow->tunnel->send(pkt.bytes)) break;
                 flow->session.touched = Clock::now();
                 flow->session.count_traffic(true, pkt.payload_size, true);
             }
@@ -251,6 +253,14 @@ export namespace cli::tun_enabled {
                 host.udp_replies.push_back(std::move(rep));
                 host.notify_tx();
             };
+            if (flow->native) {
+                while (!host.stop_flag.load(std::memory_order_acquire) && !flow->proxy_failed && !flow->session.closed) {
+                    auto packet = co_await flow->native.receive();
+                    if (!packet || flow->session.closed) break;
+                    deliver(packet->payload);
+                }
+                co_return capy::results<>{};
+            }
             if (flow->channel) {
                 while (!host.stop_flag.load(std::memory_order_acquire) && !flow->proxy_failed) {
                     auto packet = co_await flow->channel->read();

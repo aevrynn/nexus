@@ -42,14 +42,16 @@ export namespace cli::tun_enabled {
                 auto pkt = std::move(st->tx_queue.front());
                 st->tx_queue.pop_front();
                 if (Clock::now() >= pkt.deadline) continue;
-                if (st->channel) {
+                if (st->channel || st->native) {
                     net::ProxyAddress target;
                     target.family = pkt.target.family == 4 ? net::ProxyAddressFamily::ipv4 : net::ProxyAddressFamily::ipv6;
                     target.length = pkt.target.family == 4 ? 4 : 16;
                     target.port = pkt.target.port;
                     std::copy_n(pkt.target.address.begin(),target.length,target.bytes.begin());
-                    if (!co_await st->channel->send(target,pkt.wire)) break;
-                } else if (!co_await st->tunnel->send(pkt.wire)) break;
+                    auto sent = st->native ? co_await st->native.send(target, pkt.bytes)
+                                           : (co_await st->channel->send(target, pkt.bytes)).has_value();
+                    if (!sent) break;
+                } else if (!co_await st->tunnel->send(pkt.bytes)) break;
                 st->session.count_traffic(true, pkt.payload_size, true);
             }
             co_return capy::results<>{};
@@ -64,16 +66,34 @@ export namespace cli::tun_enabled {
                 st->work.set();
                 st->cancel_packets();
             });
+            auto deliver = [&](net::AddressView peer, std::span<std::uint8_t const> payload, bool allow_mapped) {
+                if (host.udp_replies.full()) return;
+                auto const family = is_v6 ? net::ProxyAddressFamily::ipv6 : net::ProxyAddressFamily::ipv4;
+                auto source = peer.bytes;
+                if (peer.family != family) {
+                    if (!allow_mapped || is_v6 || peer.family != net::ProxyAddressFamily::ipv6 || source.size() != 16 ||
+                        source[10] != 0xff || source[11] != 0xff ||
+                        !std::ranges::all_of(source.first(10), [](auto b) { return b == 0; })) return;
+                    source = source.last(4);
+                }
+                typename Impl::UdpReply reply{is_v6, flow, {}, peer.port, {payload.begin(), payload.end()}, st};
+                std::ranges::copy(source, reply.source.begin());
+                host.udp_replies.push_back(std::move(reply));
+                host.notify_tx();
+            };
+            if (st->native) {
+                while (!host.stop_flag.load(std::memory_order_acquire) && !st->failed) {
+                    auto packet = co_await st->native.receive();
+                    if (!packet || st->failed) break;
+                    deliver(packet->destination, packet->payload, true);
+                }
+                co_return capy::results<>{};
+            }
             if (st->channel) {
                 while (!host.stop_flag.load(std::memory_order_acquire) && !st->failed) {
                     auto packet = co_await st->channel->read();
                     if (!packet || st->failed) break;
-                    auto const& peer = packet->address;
-                    if (host.udp_replies.full() || peer.family != (is_v6 ? net::ProxyAddressFamily::ipv6 : net::ProxyAddressFamily::ipv4)) continue;
-                    typename Impl::UdpReply rep{is_v6,flow,{},peer.port,{packet->payload.begin(),packet->payload.end()},st};
-                    std::copy_n(peer.bytes.begin(),is_v6 ? 16 : 4,rep.source.begin());
-                    host.udp_replies.push_back(std::move(rep));
-                    host.notify_tx();
+                    deliver(net::address_view(packet->address), packet->payload, false);
                 }
                 co_return capy::results<>{};
             }
@@ -89,23 +109,7 @@ export namespace cli::tun_enabled {
                     auto dg = decoder.next(span);
                     span = span.subspan(dg.consumed);
                     if (dg.status == net::DatagramStatus::accepted) {
-                        if (host.udp_replies.full()) continue;
-                        auto const is_mapped_v4 = [&]() noexcept {
-                            if (dg.destination.family != net::ProxyAddressFamily::ipv6) return false;
-                            auto const& b = dg.destination.bytes;
-                            return std::all_of(b.begin(), b.begin() + 10, [](std::uint8_t x) { return x == 0; }) &&
-                                b[10] == 0xff && b[11] == 0xff;
-                        };
-                        bool const exact = (is_v6 && dg.destination.family == net::ProxyAddressFamily::ipv6) ||
-                            (!is_v6 && dg.destination.family == net::ProxyAddressFamily::ipv4);
-                        bool const mapped = !is_v6 && is_mapped_v4();
-                        if (exact || mapped) {
-                            typename Impl::UdpReply rep{is_v6, flow, {}, dg.destination.port, {dg.payload.begin(), dg.payload.end()}, st};
-                            if (mapped) std::copy_n(dg.destination.bytes.begin() + 12, 4, rep.source.begin());
-                            else std::copy_n(dg.destination.bytes.begin(), is_v6 ? 16 : 4, rep.source.begin());
-                            host.udp_replies.push_back(std::move(rep));
-                            host.notify_tx();
-                        }
+                        deliver(net::address_view(dg.destination), dg.payload, true);
                     } else if (dg.status != net::DatagramStatus::incomplete) {
                         co_return capy::results<>{};
                     }

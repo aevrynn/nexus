@@ -71,20 +71,21 @@ export namespace cli::tun_enabled {
             std::shared_ptr<UdpAliasFlow> alias_owner{};
 #endif
         };
-        struct PendingWire {
-            std::vector<std::uint8_t> wire;
+        struct PendingDatagram {
+            std::vector<std::uint8_t> bytes;
             std::size_t payload_size = 0;
             Clock::time_point deadline{};
             net::UdpEndpoint target{};
         };
-        using UdpTxQueue = containers::BoundedRing<PendingWire, 64>;
-        // Framed packets are encoded at admission. Channels need the session ID
-        // established by the first completed write, so queue its payload and peer.
+        using UdpTxQueue = containers::BoundedRing<PendingDatagram, 64>;
+        // A byte stream encodes at admission. Native and shared transports
+        // queue the payload and peer until the writer can send them.
         struct UdpPacketFlow {
             relay::Session session;
             std::unique_ptr<relay::PacketTunnel> tunnel;
             std::unique_ptr<net::PacketChannel<relay::PacketTunnel>> channel;
             net::DatagramFraming framing{};
+            net::NativePacketPort native;
             net::PacketPrefaceTable const* preface = nullptr;
             UdpTxQueue tx_queue;
             explicit UdpPacketFlow(corosio::io_context& ctx) : session(ctx) {}
@@ -92,11 +93,12 @@ export namespace cli::tun_enabled {
             auto attach_packets() -> bool {
                 if (!tunnel) return false;
                 auto transport = tunnel->transport();
+                native = transport.native;
                 if (transport.kind == net::PacketTransportKind::channel) {
                     channel = std::make_unique<net::PacketChannel<relay::PacketTunnel>>(*tunnel, transport);
                     if (!channel->active()) return false;
                 }
-                else if (transport.kind != net::PacketTransportKind::framed) return false;
+                else if (!native && transport.kind != net::PacketTransportKind::framed) return false;
                 framing = transport.framing;
                 preface = transport.preface;
                 return true;
@@ -110,7 +112,7 @@ export namespace cli::tun_enabled {
             auto enqueue(net::ProxyAddress const& target, std::span<std::uint8_t const> payload,
                 std::chrono::steady_clock::time_point deadline, net::UdpEndpoint peer = {}) -> bool {
                 if (tx_queue.full()) return false;
-                if (channel) return tx_queue.push_back({{payload.begin(),payload.end()},payload.size(),deadline,peer});
+                if (channel || native) return tx_queue.push_back({{payload.begin(),payload.end()},payload.size(),deadline,peer});
                 if (auto wire = net::encode_datagram(framing,target,payload))
                     return tx_queue.push_back({std::move(*wire),payload.size(),deadline});
                 return false;

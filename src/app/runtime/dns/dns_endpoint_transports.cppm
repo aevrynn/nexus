@@ -189,12 +189,6 @@ export namespace cli::endpoint_dns_wire {
         }
     }
 
-    inline auto same_responder(net::ProxyAddress const& a, net::ProxyAddress const& b) noexcept -> bool {
-        if (a.family != b.family || a.length != b.length || a.port != b.port) return false;
-        if (a.family != net::ProxyAddressFamily::ipv4 && a.family != net::ProxyAddressFamily::ipv6) return false;
-        return std::equal(a.bytes.begin(), a.bytes.begin() + a.length, b.bytes.begin());
-    }
-
     inline auto ip_to_endpoint(platform::IpAddress const& ip, std::uint16_t port) noexcept -> std::optional<corosio::endpoint> {
         if (!port) port = 53;
         if (ip.size == 4) {

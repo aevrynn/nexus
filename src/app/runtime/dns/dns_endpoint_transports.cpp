@@ -183,40 +183,53 @@ namespace cli {
                 if (conn != relay::PacketConnectResult::connected)
                     co_return std::unexpected(conn == relay::PacketConnectResult::timeout ? Error::timeout : Error::transport);
                 auto pt = tunnel->transport();
-                if (pt.preface) co_return std::unexpected(Error::transport);
-                auto pkt = net::encode_datagram(pt.framing, target, *encoded);
-                if (!pkt) co_return std::unexpected(Error::invalid_query);
-                auto [tx_to, tx_ok] = co_await await_with_deadline(tunnel->send(*pkt), deadline, cancel_all);
+                if (pt.preface || (!pt.native && pt.kind != net::PacketTransportKind::framed))
+                    co_return std::unexpected(Error::transport);
+                std::vector<std::uint8_t> wire;
+                if (!pt.native && !net::encode_datagram_into(wire, pt.framing, target, *encoded))
+                    co_return std::unexpected(Error::invalid_query);
+                auto send = pt.native ? pt.native.send(target, *encoded) : tunnel->send(wire);
+                auto [tx_to, tx_ok] = co_await await_with_deadline(std::move(send), deadline, cancel_all);
                 if (stop.stop_requested()) co_return std::unexpected(Error::canceled);
                 if (tx_to || !tx_ok || !*tx_ok) co_return std::unexpected(tx_to ? Error::timeout : Error::transport);
                 net::DatagramDecoder decoder(pt.framing, target);
-                std::array<std::uint8_t, 8192> buf{};
-                bool got = false;
+                std::array<std::uint8_t, 8192> buf;
+                std::span<std::uint8_t const> pending;
                 std::size_t attempts = 0;
-                while (!got && !truncated) {
-                    auto [rd_to, rd_res] = co_await await_with_deadline(tunnel->read(buf), deadline, cancel_all);
-                    if (stop.stop_requested()) co_return std::unexpected(Error::canceled);
-                    if (rd_to) co_return std::unexpected(Error::timeout);
-                    if (!rd_res || !*rd_res || **rd_res == 0) co_return std::unexpected(Error::transport);
-                    auto span = std::span(buf).first(**rd_res);
-                    while (!span.empty()) {
-                        auto dg = decoder.next(span);
-                        span = span.subspan(dg.consumed);
-                        if (dg.status == net::DatagramStatus::accepted) {
-                            if (++attempts > 64) co_return std::unexpected(Error::response_limit);
-                            if (!same_responder(dg.destination, target)) continue;
-                            std::optional<dns::InputBudget::Lease> budget_lease;
-                            if (&budget != &dns::default_upstream_receive_budget()) {
-                                budget_lease = budget.acquire(dg.payload.size());
-                                if (!budget_lease) co_return std::unexpected(Error::budget_exhausted);
-                            }
-                            auto parsed = dns::parse_owned_response(dns::Bytes(dg.payload.begin(), dg.payload.end()), id, query.question);
-                            if (parsed) { udp_res = std::move(*parsed); got = true; break; }
-                            if (parsed.error() == dns::MessageError::truncated) { truncated = true; break; }
-                        } else if (dg.status != net::DatagramStatus::incomplete) {
-                            co_return std::unexpected(Error::protocol);
+                while (!udp_res && !truncated) {
+                    net::DatagramResult decoded;
+                    std::optional<net::DatagramView> reply;
+                    if (pt.native) {
+                        auto [rd_to, result] = co_await await_with_deadline(pt.native.receive(), deadline, cancel_all);
+                        if (stop.stop_requested()) co_return std::unexpected(Error::canceled);
+                        if (rd_to) co_return std::unexpected(Error::timeout);
+                        if (!result || !*result) co_return std::unexpected(Error::transport);
+                        reply = **result;
+                    } else {
+                        if (pending.empty()) {
+                            auto [rd_to, result] = co_await await_with_deadline(tunnel->read(buf), deadline, cancel_all);
+                            if (stop.stop_requested()) co_return std::unexpected(Error::canceled);
+                            if (rd_to) co_return std::unexpected(Error::timeout);
+                            if (!result || !*result || !**result || **result > buf.size())
+                                co_return std::unexpected(Error::transport);
+                            pending = std::span(buf).first(**result);
                         }
+                        decoded = decoder.next(pending);
+                        pending = pending.subspan(decoded.consumed);
+                        if (decoded.status == net::DatagramStatus::incomplete) continue;
+                        if (decoded.status != net::DatagramStatus::accepted) co_return std::unexpected(Error::protocol);
+                        reply = net::DatagramView{net::address_view(decoded.destination), decoded.payload};
                     }
+                    if (++attempts > 64) co_return std::unexpected(Error::response_limit);
+                    if (!reply->destination.matches(target)) continue;
+                    std::optional<dns::InputBudget::Lease> budget_lease;
+                    if (&budget != &dns::default_upstream_receive_budget()) {
+                        budget_lease = budget.acquire(reply->payload.size());
+                        if (!budget_lease) co_return std::unexpected(Error::budget_exhausted);
+                    }
+                    auto parsed = dns::parse_owned_response(dns::Bytes(reply->payload.begin(), reply->payload.end()), id, query.question);
+                    if (parsed) udp_res = std::move(*parsed);
+                    else if (parsed.error() == dns::MessageError::truncated) truncated = true;
                 }
             }
             if (truncated || (udp_res && (udp_res->flags & 0x0200u) != 0)) {
