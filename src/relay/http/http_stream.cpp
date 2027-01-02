@@ -154,7 +154,7 @@ namespace relay::http_stream {
     }
 
     [[gnu::cold]] static auto load_http_datagrams(std::uint32_t role) -> std::expected<nx_http_datagram_v1 const*, std::string> {
-        auto loaded = relay::plugin_descriptor(config::http_datagram_module, {}, role);
+        auto loaded = relay::plugin_descriptor(std::string(config::http_datagram_module), {}, role);
         if (!loaded) return std::unexpected(std::move(loaded.error()));
         auto* api = nx_protocol_http_datagram(*loaded);
         if (!nx_http_datagram_valid(api)) return std::unexpected("missing HTTP datagram role");
