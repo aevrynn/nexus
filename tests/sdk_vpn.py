@@ -91,7 +91,7 @@ openvpn-client "vpn" {{
             raise AssertionError(f"{description} did not return the leased UDP packet") from exc
         assert echo == body, description
         for proc in (gateway_proc, client_proc):
-            assert mapped_modules(proc.pid) == {"nxd-openvpn.so"}
+            assert mapped_modules(proc.pid) == {"nxd-openvpn.so", "nxd-socks5.so"}
     print(f"PASS SDK {description}, mTLS, password, lease and {cipher} UDP echo")
 
 
@@ -184,7 +184,7 @@ openconnect "vpn" {{
 """)
         with nexus_process(core, client) as proc:
             assert socks5_udp_echo(port, dest, body, bind_client=True) == b"reply-" + body
-            assert mapped_modules(proc.pid) == {"nxd-openconnect.so"}
+            assert mapped_modules(proc.pid) == {"nxd-openconnect.so", "nxd-socks5.so"}
     assert stages == ["init", "auth-reply", "CSTP"]
     print("PASS SDK OpenConnect HTTPS XML authentication, CSTP DPD and UDP echo")
     return mux_port

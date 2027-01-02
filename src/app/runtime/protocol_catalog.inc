@@ -1,8 +1,8 @@
 // Generated from plugins/plugins.toml by scripts/generate-protocol-manifest.py.
     inline auto Role::labels() const noexcept -> std::string_view {
         switch (roles) {
-        case NX_OUTBOUND: return "\"outbound\"";
         case NX_INBOUND | NX_OUTBOUND: return "\"inbound\",\"outbound\"";
+        case NX_OUTBOUND: return "\"outbound\"";
         case NX_OUTBOUND | NX_SERVICE: return "\"outbound\",\"service\"";
         case NX_SERVICE: return "\"service\"";
         case NX_ENDPOINT: return "\"endpoint\"";
@@ -13,7 +13,7 @@
     }
     inline constexpr Role catalog[] = {
 #if defined(MCPP_FEATURE_SOCKS5)
-        {"socks5", "socks5", NX_OUTBOUND},
+        {"socks5", "socks5", NX_INBOUND | NX_OUTBOUND},
 #endif
 #if defined(MCPP_FEATURE_SNELL)
         {"snell", "snell", NX_INBOUND | NX_OUTBOUND},

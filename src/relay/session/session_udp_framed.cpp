@@ -8,15 +8,15 @@ import capy;
 import corosio;
 import net.datagram_frame;
 import proxy.v5;
-import socks5;
-import socks5.udp_ingress;
-import socks5.udp_route;
+import net.udp_association;
+import net.associated_udp_ingress;
+import net.associated_udp_route;
 import net.udp_authorization;
 
 namespace relay::session_udp_detail {
-    auto uot_read_framed(Session& session, socks5::UdpIngress& ingress,
+    auto uot_read_framed(Session& session, net::associated_udp::UdpIngress& ingress,
         pro::proxy<TunnelFacade>& tunnel, net::UdpAuthorization& authorization, net::DatagramFraming framing,
-        std::size_t outbound, net::ProxyAddress peer, socks5::UdpPeer const* alias, bool const* closing, Clock::time_point* touched)
+        std::size_t outbound, net::ProxyAddress peer, net::associated_udp::UdpPeer const* alias, bool const* closing, Clock::time_point* touched)
         -> capy::task<> {
         auto active = [&] { return !session.closed && !ingress.closed() && (!closing || !*closing); };
         net::DatagramDecoder decoder(framing, peer);
@@ -43,12 +43,12 @@ namespace relay::session_udp_detail {
                     if (error) co_return;
                 }
                 if (active() && authorization.accepts(source)) {
-                    auto const reply_peer = alias ? *alias : socks5::udp_peer(source);
+                    auto const reply_peer = alias ? *alias : source;
                     while (active()) {
                         auto queued = ingress.queue_tunnel_reply(reply_peer, packet.payload, outbound);
                         if (!queued) co_return;
-                        if (*queued != socks5::UdpReplyStatus::busy) {
-                            if (touched && *queued == socks5::UdpReplyStatus::queued) *touched = Clock::now();
+                        if (*queued != net::associated_udp::UdpReplyStatus::busy) {
+                            if (touched && *queued == net::associated_udp::UdpReplyStatus::queued) *touched = Clock::now();
                             break;
                         }
                         auto [error] = co_await ingress.wait_reply_space();

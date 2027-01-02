@@ -6,7 +6,6 @@ import config;
 import functional;
 import relay;
 import rules;
-import socks5;
 
 export namespace cli::run_detail {
     class OutboundGroupHealth {

@@ -52,6 +52,13 @@ platform = { path = "../../base/platform" }
 capy-corosio = { path = "../../../3rdparty/mcpp-corosio" }
 
 [features]
+udp-association = { sources = [
+    "../socket/udp_association.cppm", "../socket/udp_association.cpp",
+    "../socket/associated_udp_route.cppm", "../socket/associated_udp_route.cpp",
+    "../socket/associated_udp_direct.cppm", "../socket/associated_udp_direct.cpp",
+    "../socket/associated_udp_ingress.cppm", "../socket/associated_udp_ingress.cpp",
+    "../socket/associated_udp_replies.cpp",
+] }
 android-sidecar = { defines = ["NEXUS_ANDROID_SIDECAR"] }
 io-uring = []
 blake3 = { sources = ["../../../3rdparty/modules/blake3.cppm"] }

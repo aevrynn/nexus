@@ -1,22 +1,14 @@
-export module socks5.udp_route;
-export import socks5;
+export module net.associated_udp_route;
+export import net.udp_association;
 export import net.udp_route;
 import rules;
 import std;
 
-export namespace socks5 {
+export namespace net::associated_udp {
     using UdpRouteError=net::UdpRouteError;
-    [[nodiscard]] constexpr auto udp_endpoint(UdpPeer peer) noexcept -> net::UdpEndpoint {
-        auto family=peer.address_type==1 ? std::uint8_t{4} : peer.address_type==4 ? std::uint8_t{6} : std::uint8_t{0};
-        return {family,peer.address,peer.port};
-    }
-    [[nodiscard]] constexpr auto udp_peer(net::UdpEndpoint peer) noexcept -> UdpPeer {
-        auto type=peer.family==4 ? std::uint8_t{1} : peer.family==6 ? std::uint8_t{4} : std::uint8_t{0};
-        return {type,peer.address,peer.port};
-    }
     [[nodiscard]] constexpr auto udp_target(UdpDatagram const& packet) noexcept -> net::UdpTarget {
-        auto kind=packet.address_type==1 ? net::UdpTargetKind::ipv4 : packet.address_type==4 ? net::UdpTargetKind::ipv6 :
-            packet.address_type==3 ? net::UdpTargetKind::domain : net::UdpTargetKind::invalid;
+        auto kind=packet.family==4 ? net::UdpTargetKind::ipv4 : packet.family==6 ? net::UdpTargetKind::ipv6 :
+            packet.family==0 ? net::UdpTargetKind::domain : net::UdpTargetKind::invalid;
         return {kind,std::span{packet.address}.first(packet.address_length),packet.port};
     }
     struct UdpSelection {

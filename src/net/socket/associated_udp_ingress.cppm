@@ -1,5 +1,5 @@
-export module socks5.udp_ingress;
-export import socks5.udp_direct;
+export module net.associated_udp_ingress;
+export import net.associated_udp_direct;
 import rules;
 import std;
 import capy;
@@ -8,7 +8,7 @@ import net.principal_bytes;
 import platform.socket_options;
 import net.stream_relay;
 
-export namespace socks5 {
+export namespace net::associated_udp {
     struct UdpIngressStep {
         bool input=false, forwarded=false, input_backpressured=false, route_pending=false, tunnel_pending=false, delivered=false, backpressured=false, output_dropped=false;
         std::optional<UdpDirectError> input_error, output_error;
@@ -85,9 +85,21 @@ export namespace socks5 {
         int fd_=-1;
         bool closed_=false, waiting_=false;
         std::uint8_t backpressured_family_=0;
+        struct BufferedDatagram {
+            UdpDatagram packet;
+            std::size_t payload_size;
+            explicit BufferedDatagram(UdpDatagram decoded) noexcept
+                : packet(decoded), payload_size(decoded.data.size()) { packet.data = {}; }
+            auto view(std::span<std::uint8_t const> wire) const noexcept -> UdpDatagram {
+                auto result = packet;
+                result.data = wire.last(payload_size);
+                return result;
+            }
+        };
         std::array<std::uint8_t,65536> input_bytes_;
         std::size_t input_size_=0;
         UdpPeer input_source_{};
+        std::optional<BufferedDatagram> input_packet_, parked_packet_;
         UdpRouteMetadata input_metadata_;
         bool input_pending_=false;
         bool allow_domains_=false, allow_tunnels_=false;
@@ -109,7 +121,12 @@ export namespace socks5 {
         platform::SocketBinding const* binding_;
         void const* filter_context_ = nullptr;
         bool (*allow_target_)(void const*, UdpPeer const&) noexcept = nullptr;
-        struct DeferredRoute { std::vector<std::uint8_t> wire; UdpPeer source; UdpRouteMetadata metadata; };
+        struct DeferredRoute {
+            std::vector<std::uint8_t> wire;
+            UdpPeer source;
+            UdpRouteMetadata metadata;
+            BufferedDatagram packet;
+        };
         std::deque<DeferredRoute> deferred_;
         std::size_t deferred_bytes_=0;
         static constexpr std::size_t kDefaultDeferredLimit = 16, kDefaultDeferredByteLimit = 256 * 1024;

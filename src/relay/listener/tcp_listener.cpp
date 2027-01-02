@@ -348,6 +348,12 @@ namespace relay {
         if (!count || (shared_context && count!=1) ||
             (endpoint.address().is_v6() && inbound!=Inbound::socks5 && inbound!=Inbound::mixed && inbound!=Inbound::http && inbound!=Inbound::plugin && inbound!=Inbound::fixed_tcp && inbound!=Inbound::fixed_udp && inbound!=Inbound::admission && inbound!=Inbound::redirect && inbound!=Inbound::tproxy))
             return std::unexpected(std::make_error_code(std::errc::invalid_argument));
+        proxy_request = nullptr;
+        if (inbound == Inbound::socks5 || inbound == Inbound::mixed) {
+            auto request = plugin::load_proxy_request("module:socks5");
+            if (!request) return std::unexpected(std::make_error_code(std::errc::protocol_not_supported));
+            proxy_request = *request;
+        }
         drain_requested.store(false,std::memory_order_relaxed); drain_complete.store(false,std::memory_order_relaxed);
         if(auto prepared=prepare_routing(count);!prepared)return std::unexpected(prepared.error());
         if (inbound==Inbound::fixed_udp) {

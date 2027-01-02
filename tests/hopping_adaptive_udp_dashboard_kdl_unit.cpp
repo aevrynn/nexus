@@ -8,7 +8,6 @@ import relay.quic_application_wire;
 import net.datagram_driver;
 import quic.datagram_port;
 import rules;
-import socks5;
 import udp;
 import corosio;
 
@@ -23,11 +22,7 @@ namespace {
         }
     }
 
-    auto test_socks5_rejects_legacy_version_and_kdl() -> void {
-        std::array<std::uint8_t, 9> legacy_ver{4, 1, 0x00, 0x50, 127, 0, 0, 1, 0};
-        expect(socks5::parse_greeting(legacy_ver).status == socks5::Status::invalid_version, "149A: greeting rejects ver 4");
-        expect(socks5::parse_request(legacy_ver).status == socks5::Status::invalid_version, "149A: request rejects ver 4");
-
+    auto test_socks5_rejects_legacy_kdl() -> void {
         auto bad_field = config::parse_kdl(R"(
             inbounds { inbound "local" type="socks5" { listen host="127.0.0.1" port=1080; authentication "none"; }; }
             outbounds {
@@ -263,7 +258,7 @@ namespace {
 }
 
 auto main() -> int {
-    test_socks5_rejects_legacy_version_and_kdl();
+    test_socks5_rejects_legacy_kdl();
     test_fixed_udp_kdl();
     test_protocol_gaps_kdl_and_hopping();
     test_adaptive_udp_timeout_and_dashboard_kdl();

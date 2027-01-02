@@ -252,7 +252,7 @@ routing {{ final "jump"; }}
         finally:
             client.close()
         actual = {f'nxd-{row["module"]}.dll': row["state"] for row in rows if "module" in row}
-        wanted = {name: "loaded" if name == "nxd-ssh.dll" else "present" for name in expected}
+        wanted = {name: "loaded" if name in {"nxd-ssh.dll", "nxd-socks5.dll"} else "present" for name in expected}
         if actual != wanted:
             raise RuntimeError(f"Unexpected Windows protocol discovery or eager loading: {actual}, expected {wanted}")
 
@@ -262,6 +262,7 @@ routing {{ final "jump"; }}
     # An unrelated working directory must not supply the missing library.
     isolated = root / core.name
     shutil.copyfile(core, isolated)
+    shutil.copyfile(core.with_name("nxd-socks5.dll"), isolated.with_name("nxd-socks5.dll"))
     env = dict(os.environ, LLVM_PROFILE_FILE=str(root / "failure-%p-%m.profraw"))
     for wrong in (False, True):
         if wrong:

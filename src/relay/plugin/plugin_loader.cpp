@@ -11,6 +11,7 @@ module;
 #include "../../../include/nexus/protocol_listener.h"
 #include "../../../include/nexus/protocol_packet_stream.h"
 #include "../../../include/nexus/protocol_pool.h"
+#include "../../../include/nexus/protocol_proxy_request.h"
 module relay.plugin;
 import std;
 import rulefile;
@@ -35,6 +36,15 @@ namespace relay::plugin {
     extern "C" const nx_runtime_v1 nexus_host_runtime;
     static constexpr nx_host_v1 services = base_services(&nexus_host_runtime);
     auto host_services() noexcept -> nx_host_v1 const* { return &services; }
+
+    auto load_proxy_request(std::string const& library, std::string_view selector)
+        -> std::expected<ProxyRequest const*, std::string> {
+        auto descriptor = plugin_descriptor(library, selector, NX_INBOUND);
+        if (!descriptor) return std::unexpected(std::move(descriptor.error()));
+        auto* request = nx_protocol_proxy_request(*descriptor);
+        if (!request) return std::unexpected("plugin has no interactive proxy request role");
+        return request;
+    }
 
 #if defined(NEXUS_PLUGIN_TLS) || defined(NEXUS_PLUGIN_QUIC) || defined(MCPP_FEATURE_TLS_DIAL)
     auto load_tls(TlsSettings const& tls_cfg, std::string_view default_alpn,
@@ -131,6 +141,15 @@ namespace relay::plugin {
             return std::unexpected("control API service requires an explicit control-http mount");
         bool const connection = role == NX_OUTBOUND || role == NX_INBOUND;
         auto setup = role == NX_OUTBOUND ? nx_protocol_setup(api) : nullptr;
+        auto* request = role == NX_INBOUND ? nx_protocol_proxy_request(api) : nullptr;
+        if (request) {
+            if (tls_carrier || spec.host || spec.structured_options || !spec.options.empty())
+                return std::unexpected("interactive proxy request requires a plain listener without plugin options");
+            auto profile = new_profile(api);
+            if (!profile) return std::unexpected(std::move(profile.error()));
+            (*profile)->request = request;
+            return *profile;
+        }
         auto keyed = connection ? nx_protocol_keyed(api) : nullptr;
         auto mux = connection ? nx_protocol_multiplex(api) : nullptr;
         auto exchange = connection ? nx_protocol_exchange(api) : nullptr;

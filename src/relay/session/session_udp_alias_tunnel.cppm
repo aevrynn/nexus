@@ -10,9 +10,9 @@ import net.lazy_readers;
 import relay.request_backend;
 import proxy.v5;
 import rules;
-import socks5;
-import socks5.udp_ingress;
-import socks5.udp_route;
+import net.udp_association;
+import net.associated_udp_ingress;
+import net.associated_udp_route;
 import net.udp_authorization;
 import net.packet_channel;
 import :types;
@@ -28,17 +28,17 @@ namespace relay::session_udp_detail {
         enum class Send { dropped, forwarded, retry };
 
         struct AliasKey {
-            socks5::UdpPeer alias, target;
+            net::associated_udp::UdpPeer alias, target;
             std::size_t outbound = 0;
             auto operator==(AliasKey const&) const noexcept -> bool = default;
         };
 
         struct AliasKeyHash {
             auto operator()(AliasKey const& k) const noexcept -> std::size_t {
-                auto hash_peer = [](socks5::UdpPeer const& p) noexcept -> std::uint64_t {
+                auto hash_peer = [](net::associated_udp::UdpPeer const& p) noexcept -> std::uint64_t {
                     return containers::mul_mix64(
-                        containers::fast_hash_u64((static_cast<std::uint64_t>(p.address_type) << 16) | p.port),
-                        containers::fast_hash_bytes(std::span<std::uint8_t const>(p.address.data(), p.address_type == 4 ? 16u : 8u)));
+                        containers::fast_hash_u64((static_cast<std::uint64_t>(p.family) << 16) | p.port),
+                        containers::fast_hash_bytes(std::span<std::uint8_t const>(p.address.data(), p.family == 6 ? 16u : 8u)));
                 };
                 auto h = containers::mul_mix64(containers::fast_hash_u64(static_cast<std::uint64_t>(k.outbound)), hash_peer(k.alias));
                 return static_cast<std::size_t>(containers::mul_mix64(h, hash_peer(k.target)));
@@ -46,8 +46,8 @@ namespace relay::session_udp_detail {
         };
 
         struct Relay {
-            socks5::UdpIngress& ingress;
-            socks5::UdpPeer alias, target;
+            net::associated_udp::UdpIngress& ingress;
+            net::associated_udp::UdpPeer alias, target;
             std::size_t outbound;
             std::shared_ptr<void> lease;
             pro::proxy<TunnelFacade> tunnel;
@@ -60,7 +60,7 @@ namespace relay::session_udp_detail {
             std::vector<std::uint8_t> tx_frame;
             bool reader_requested = false, reader_finished = false, closing = false;
 
-            Relay(socks5::UdpIngress& owner, socks5::UdpTunnelPacket const& packet)
+            Relay(net::associated_udp::UdpIngress& owner, net::associated_udp::UdpTunnelPacket const& packet)
                 : ingress(owner), alias(packet.alias->endpoint), target(packet.target),
                   outbound(packet.outbound), lease(packet.alias->lease) {}
 
@@ -81,11 +81,11 @@ namespace relay::session_udp_detail {
             capy::async_event ready;
         };
 
-        socks5::UdpIngress& ingress_;
+        net::associated_udp::UdpIngress& ingress_;
         containers::LruSlab<AliasKey, Entry, AliasKeyHash> slab_;
         std::size_t reader_base_ = ordinary_udp_slots;
 
-        explicit UotAliasTunnels(socks5::UdpIngress& ingress, std::size_t soft_cap = limit,
+        explicit UotAliasTunnels(net::associated_udp::UdpIngress& ingress, std::size_t soft_cap = limit,
                                  std::size_t reader_base = ordinary_udp_slots) noexcept
             : ingress_(ingress), slab_(soft_cap), reader_base_(reader_base) {}
 
@@ -110,7 +110,7 @@ namespace relay::session_udp_detail {
         }
 
         auto send(Session& session, io::io_context& context, Readers& readers,
-            socks5::UdpTunnelPacket const& packet, TunnelFactory const& factory) -> capy::task<Send> {
+            net::associated_udp::UdpTunnelPacket const& packet, TunnelFactory const& factory) -> capy::task<Send> {
             auto const& alias = *packet.alias;
             AliasKey key{alias.endpoint, packet.target, packet.outbound};
             std::uint32_t slot_idx = 0;
@@ -192,7 +192,7 @@ namespace relay::session_udp_detail {
             }
             if (!net::encode_datagram_into(relay.tx_frame, relay.framing, packet_address(relay.target), packet.packet.data))
                 co_return Send::dropped;
-            auto token = relay.authorization.begin(socks5::udp_endpoint(relay.target));
+            auto token = relay.authorization.begin(relay.target);
             if (!token) co_return Send::dropped;
             credit->submit();
             auto sent = co_await relay.tunnel->send(relay.tx_frame);
@@ -210,15 +210,15 @@ namespace relay::session_udp_detail {
             co_return Send::forwarded;
         }
 
-        static auto read_channel(Session& session, socks5::UdpIngress& ingress, Relay& relay) -> capy::task<> {
+        static auto read_channel(Session& session, net::associated_udp::UdpIngress& ingress, Relay& relay) -> capy::task<> {
             while (!session.closed && !relay.closing) {
                 auto event = co_await relay.channel->read();
                 if (!event) co_return;
                 while (!session.closed && !relay.closing) {
                     auto queued = ingress.queue_tunnel_reply(relay.alias, event->payload, relay.outbound);
                     if (!queued) co_return;
-                    if (*queued != socks5::UdpReplyStatus::busy) {
-                        if (*queued == socks5::UdpReplyStatus::queued) relay.touched = Clock::now();
+                    if (*queued != net::associated_udp::UdpReplyStatus::busy) {
+                        if (*queued == net::associated_udp::UdpReplyStatus::queued) relay.touched = Clock::now();
                         break;
                     }
                     auto [error] = co_await ingress.wait_reply_space();
@@ -227,7 +227,7 @@ namespace relay::session_udp_detail {
             }
         }
 
-        auto read(Session& session, socks5::UdpIngress& ingress, Readers& readers, std::size_t index)
+        auto read(Session& session, net::associated_udp::UdpIngress& ingress, Readers& readers, std::size_t index)
             -> capy::task<capy::results<>> {
             auto& entry = slab_.slot_value(static_cast<std::uint32_t>(index));
             while (!session.closed && !readers.stopped()) {
@@ -258,18 +258,18 @@ namespace relay::session_udp_detail {
         }
     };
 
-    auto udp_fakeip_target(Session& session, socks5::UdpDatagram const& packet)
+    auto udp_fakeip_target(Session& session, net::associated_udp::UdpDatagram const& packet)
         -> std::expected<dns::SharedFakeIpRequest, dns::FakeIpRegistryError>;
-    auto udp_fakeip_domain(socks5::UdpDatagram packet, net::ProxyAddress const& request) -> socks5::UdpDatagram;
-    auto udp_send_alias(Session& session, io::io_context& context, socks5::UdpIngress& ingress, UdpResolution& resolution,
-        socks5::UdpDatagram const& domain, std::span<io::endpoint const> endpoints,
+    auto udp_fakeip_domain(net::associated_udp::UdpDatagram packet, net::ProxyAddress const& request) -> net::associated_udp::UdpDatagram;
+    auto udp_send_alias(Session& session, io::io_context& context, net::associated_udp::UdpIngress& ingress, UdpResolution& resolution,
+        net::associated_udp::UdpDatagram const& domain, std::span<io::endpoint const> endpoints,
         std::shared_ptr<UdpFakeIpLease> const& lease,
         std::optional<std::size_t> rule = {}, std::size_t outbound = 0, std::uint16_t dial_port = 0) -> capy::task<void>;
 #endif
 
     struct UotState {
         net::RoutedDatagramSlots<UotSlot, routed_udp_slots> routed;
-        net::FixedDatagramSlots<UotSlot, socks5::UdpPeer, fixed_udp_slots> fixed;
+        net::FixedDatagramSlots<UotSlot, net::associated_udp::UdpPeer, fixed_udp_slots> fixed;
         net::LazyReaders readers;
 #ifdef NEXUS_ENABLE_FAKEIP
         std::unique_ptr<UotAliasTunnels> aliases;
@@ -310,8 +310,8 @@ namespace relay::session_udp_detail {
         }
     };
 
-    auto uot_sender(Session& session, io::io_context& context, socks5::UdpIngress& ingress, UotState& state)
+    auto uot_sender(Session& session, io::io_context& context, net::associated_udp::UdpIngress& ingress, UotState& state)
         -> capy::task<capy::results<>>;
-    auto uot_reader(Session& session, socks5::UdpIngress& ingress, UotState& state, std::size_t index)
+    auto uot_reader(Session& session, net::associated_udp::UdpIngress& ingress, UotState& state, std::size_t index)
         -> capy::task<capy::results<>>;
 }

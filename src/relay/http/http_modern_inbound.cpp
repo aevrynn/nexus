@@ -12,7 +12,6 @@ import :http_h2_server;
 import http.connect;
 import http2.headers;
 import http2.server_streams;
-import socks5;
 import tls.byte_stream;
 import tls.server_credential;
 import tls.profiles;

@@ -6,6 +6,7 @@ module;
 #include "../../../include/nexus/protocol_packet_stream.h"
 #include "../../../include/nexus/protocol_multiplex.h"
 #include "../../../include/nexus/protocol_secure_stream.h"
+#include "../../../include/nexus/protocol_proxy_request.h"
 export module relay.plugin;
 import std;
 import capy;
@@ -79,6 +80,9 @@ export namespace relay::plugin {
     auto host_services() noexcept -> nx_host_v1 const*;
     using KeyView = nx_key_view;
     using Descriptor = nx_protocol_v4 const*;
+    using ProxyRequest = nx_proxy_request_v1;
+    auto load_proxy_request(std::string const& library, std::string_view selector = {})
+        -> std::expected<ProxyRequest const*, std::string>;
     inline constexpr std::uint32_t native_packets = NX_PACKET_NATIVE, stream_packets = NX_PACKET_STREAM;
     inline constexpr int drop_packet = NX_PACKET_DROP;
     using PacketBuffer = nx_buffer;
@@ -129,6 +133,7 @@ export namespace relay::plugin {
         nx_stream_pool_v1 const* pool{};
         nx_stream_cache_policy cache{};
         nx_setup_v2 const* setup{};
+        ProxyRequest const* request{};
         nx_datagram_socket_v1 const* datagram_socket{};
         nx_listener_v1 const* listener{};
         nx_record_v1 const* first_record{};

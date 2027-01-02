@@ -35,7 +35,6 @@ import memory.budget;
 import net.socket_stream;
 import net.unified_stream;
 import rules;
-import socks5;
 import tls.byte_stream;
 import tls.corosio_application;
 import tls.corosio_server_handshake;

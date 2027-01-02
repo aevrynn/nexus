@@ -6,34 +6,34 @@ import capy;
 import corosio;
 import net.datagram_frame;
 import relay.request_backend;
-import socks5;
-import socks5.udp_ingress;
+import net.udp_association;
+import net.associated_udp_ingress;
 
 namespace relay::session_udp_detail {
 #ifdef NEXUS_ENABLE_FAKEIP
-    auto udp_fakeip_target(Session& session, socks5::UdpDatagram const& packet)
+    auto udp_fakeip_target(Session& session, net::associated_udp::UdpDatagram const& packet)
         -> std::expected<dns::SharedFakeIpRequest, dns::FakeIpRegistryError> {
-        auto const family = packet.address_type == 1 ? net::ProxyAddressFamily::ipv4
-            : packet.address_type == 4 ? net::ProxyAddressFamily::ipv6 : net::ProxyAddressFamily::domain;
+        auto const family = packet.family == 4 ? net::ProxyAddressFamily::ipv4
+            : packet.family == 6 ? net::ProxyAddressFamily::ipv6 : net::ProxyAddressFamily::domain;
         net::ProxyAddress const request{family, packet.address, packet.address_length, packet.port};
         return dns::translate_fakeip_request(*session.fakeip, request, session.fakeip_view);
     }
 
-    auto udp_fakeip_domain(socks5::UdpDatagram packet, net::ProxyAddress const& request) -> socks5::UdpDatagram {
-        packet.address_type = 3;
+    auto udp_fakeip_domain(net::associated_udp::UdpDatagram packet, net::ProxyAddress const& request) -> net::associated_udp::UdpDatagram {
+        packet.family = 0;
         packet.address_length = request.length;
         packet.address = request.bytes;
         return packet;
     }
 
-    auto udp_send_alias(Session& session, io::io_context& context, socks5::UdpIngress& ingress, UdpResolution& resolution,
-        socks5::UdpDatagram const& domain, std::span<io::endpoint const> endpoints,
+    auto udp_send_alias(Session& session, io::io_context& context, net::associated_udp::UdpIngress& ingress, UdpResolution& resolution,
+        net::associated_udp::UdpDatagram const& domain, std::span<io::endpoint const> endpoints,
         std::shared_ptr<UdpFakeIpLease> const& lease,
         std::optional<std::size_t> rule, std::size_t outbound, std::uint16_t dial_port) -> capy::task<void> {
         for (auto const& endpoint : endpoints) {
             if (endpoint.address().is_v6() && endpoint.address().to_v6().scope_id()) continue;
-            socks5::UdpPeer candidate{endpoint.address().is_v4() ? std::uint8_t{1} : std::uint8_t{4}, {}, endpoint.port()};
-            if (candidate.address_type == 1) {
+            net::associated_udp::UdpPeer candidate{endpoint.address().is_v4() ? std::uint8_t{4} : std::uint8_t{6}, {}, endpoint.port()};
+            if (candidate.family == 4) {
                 auto address = endpoint.address().to_v4().to_bytes();
                 std::ranges::copy(address, candidate.address.begin());
             } else {

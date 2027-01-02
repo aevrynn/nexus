@@ -21,6 +21,7 @@ module;
 #include "../../include/nexus/protocol_multiplex.h"
 #include "../../include/nexus/protocol_packet_stream.h"
 #include "../../include/nexus/protocol_pool.h"
+#include "../../include/nexus/protocol_proxy_request.h"
 #include "../../include/nexus/protocol_quic_tunnel.h"
 #include "../../include/nexus/protocol_secure_stream.h"
 #include "../../include/nexus/protocol_services.h"
@@ -78,15 +79,21 @@ namespace relay::contract {
         auto* http = nx_protocol_http_stream(api);
         auto* setup = role == NX_OUTBOUND ? nx_protocol_setup(api) : nullptr;
         auto* admission = role == NX_INBOUND ? nx_protocol_admission(api) : nullptr;
+        auto* request = role == NX_INBOUND ? nx_protocol_proxy_request(api) : nullptr;
         auto* keyed = nx_protocol_keyed(api);
         auto* mux = nx_protocol_multiplex(api);
         auto* exchange = nx_protocol_exchange(api);
         if (int(setup != nullptr) + int(admission != nullptr) + int(keyed != nullptr) +
-            int(mux != nullptr) + int(exchange != nullptr) + int(http != nullptr) > 1) return false;
+            int(mux != nullptr) + int(exchange != nullptr) + int(http != nullptr) + int(request != nullptr) > 1)
+            return false;
         if (!keyed && (nx_protocol_stream_pool(api) || nx_protocol_listener(api) || nx_protocol_packet_stream(api) ||
                        nx_protocol_constraints(api))) return false;
         if (http) return nx_http_stream_valid(http, role);
         if (admission) return nx_admission_valid(admission);
+        if (request) return nx_proxy_request_valid(request) &&
+            bool(request->datagram_headroom) == bool(api->capabilities & NX_DATAGRAMS) &&
+            !api->transport && !api->handshake &&
+            !api->open && !api->close && !api->stream && !api->records && !api->encode && !api->decode;
         if (!api->release) return false;
         if (setup) return nx_setup_role_valid(api, setup);
         if (mux) return nx_multiplex_valid(mux, role) && mux->prepare && !api->transport && !api->handshake &&
@@ -122,6 +129,7 @@ namespace relay::contract {
         static constexpr Known known[] = {
             {NX_CONFIGURE_EXTENSION, NX_CONFIGURE_ABI},
             {NX_SETUP_EXTENSION, NX_SETUP_ABI}, {NX_ADMISSION_EXTENSION, NX_ADMISSION_ABI},
+            {NX_PROXY_REQUEST_EXTENSION, NX_PROXY_REQUEST_ABI},
             {NX_KEYED_EXTENSION, NX_KEYED_ABI}, {NX_LISTENER_EXTENSION, NX_LISTENER_ABI},
             {NX_STREAM_POOL_EXTENSION, NX_STREAM_POOL_ABI}, {NX_MULTIPLEX_EXTENSION, NX_MULTIPLEX_ABI},
             {NX_EXCHANGE_EXTENSION, NX_EXCHANGE_ABI}, {NX_CONTROL_EXTENSION, NX_CONTROL_ABI},
@@ -158,6 +166,8 @@ namespace relay::contract {
         if (auto name = incompatible_table(api); !name.empty()) return name;
         if (auto* datagrams = nx_protocol_http_datagram(api); datagrams && !nx_http_datagram_valid(datagrams))
             return "invalid HTTP datagram plugin ABI";
+        if (nx_protocol_proxy_request(api) && !(api->capabilities & NX_INBOUND))
+            return "proxy request requires an inbound role";
         if (auto* socket = nx_protocol_datagram_socket(api)) {
             auto* setup = nx_protocol_setup(api);
             if (!(api->capabilities & NX_DATAGRAMS) || !nx_setup_role_valid(api, setup) ||
@@ -210,7 +220,7 @@ namespace relay::contract {
                            nx_protocol_extension(api, NX_QUIC_APPLICATION_EXTENSION, NX_QUIC_APPLICATION_ABI);
         if (application && (!quic(api) || nx_protocol_http_stream(api) || nx_protocol_keyed(api) ||
             nx_protocol_exchange(api) || nx_protocol_multiplex(api) || nx_protocol_setup(api) ||
-            nx_protocol_admission(api) || api->transport || api->handshake))
+            nx_protocol_admission(api) || nx_protocol_proxy_request(api) || api->transport || api->handshake))
             return "invalid QUIC application ABI";
         if ((api->capabilities & NX_ENDPOINT) ? !endpoint(api, application) : nx_protocol_endpoint_control(api) != nullptr)
             return "invalid endpoint plugin ABI";

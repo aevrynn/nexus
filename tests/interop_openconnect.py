@@ -208,7 +208,7 @@ openconnect "vpn" {{
         with stage("CSTP UDP"):
             udp_count = udp(socks, source, device)
         if core.with_name("nxd-openconnect.so").is_file():
-            check(mapped_modules(proc.pid) == {"nxd-openconnect.so"}, "unexpected loaded modules")
+            check(mapped_modules(proc.pid) == {"nxd-openconnect.so", "nxd-socks5.so"}, "unexpected loaded modules")
     print(f"PASS ocserv auth={auth} TLS verify=true CSTP lease={source} TUN={device} "
           f"TCP=2048/3072B packets={tcp_count} UDP=768/1024B packets={udp_count}", flush=True)
 

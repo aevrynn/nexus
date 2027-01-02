@@ -32,7 +32,7 @@ nexus-pgo-plugin = { path = "../../mcpp/pgo-plugin", host-module = true }
 # belong to separate members and are shared with non-proxy consumers.
 [dependencies]
 policy = { path = "../net/rules" }
-net-core = { path = "../net/core", features = ["datagram-driver", "unified-stream"] }
+net-core = { path = "../net/core", features = ["datagram-driver", "unified-stream", "udp-association"] }
 app-config = { path = "../app/config" }
 dns = { path = "../net/dns" }
 protocols = { path = "../protocols", features = ["plugin-keys", "stream-datagrams"] }
@@ -169,7 +169,8 @@ sources = [
     "host.cppm", "relay.cpp", "listener/listener_options.cppm", "listener/tcp_listener_helpers.cppm", "platform/relay_platform.cppm", "listener/tcp_listener.cpp", "listener/tcp_handoff.cpp", "udp/fixed_udp_inbound.cpp", "server/server_runtime.cpp", "server/shared_worker_pool.cpp",
     "routing/routing_context.cpp",
     "session/session_internal.cppm", "session/session_udp_types.cppm", "session/session_udp_alias_tunnel.cppm",
-    "session/session_traffic.cpp", "session/session.cpp", "session/session_direct_relay.cpp", "session/session_http.cpp", "session/session_redirect.cpp",
+    "session/session_traffic.cpp", "session/session.cpp", "session/session_request.cpp",
+    "session/session_direct_relay.cpp", "session/session_http.cpp", "session/session_redirect.cpp",
     "session/session_udp_framed.cpp", "session/session_udp_tunnel.cpp", "session/session_udp_fakeip.cpp", "session/session_udp_route.cpp",
     "dns/dns_internal.cppm", "dns/dns.cpp",
     "outbound/dial.cpp", "routing/route_resolve.cpp", "dns/redirect_tcp_dns.cpp", "routing/route_resolve_udp.cpp", "outbound/tunnel_connect.cpp",

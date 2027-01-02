@@ -1,5 +1,7 @@
-// Direct UDP alias relay and reply delivery implementation for SOCKS datagram ingress.
-module socks5.udp_ingress;
+// Direct UDP alias relay and reply delivery.
+module;
+#include "../../../include/nexus/protocol_proxy_request.h"
+module net.associated_udp_ingress;
 import std;
 import corosio;
 import capy;
@@ -8,8 +10,9 @@ import platform.ip_address;
 import platform.socket_fast_io;
 import platform.socket_options;
 
-namespace socks5 {
+namespace net::associated_udp {
     namespace {
+        constexpr std::size_t reply_capacity = 65536 + NX_PROXY_REQUEST_MAX;
         struct ReplyScratch {
             std::unique_ptr<std::uint8_t[]> data;
             bool in_use = false;
@@ -32,7 +35,7 @@ namespace socks5 {
             thread_local ReplyScratch scratch;
             if (scratch.in_use) return {};
             if (!scratch.data) {
-                auto* fresh = new (std::nothrow) std::uint8_t[65568];
+                auto* fresh = new (std::nothrow) std::uint8_t[reply_capacity];
                 if (!fresh) return {};
                 scratch.data.reset(fresh);
             }
@@ -40,7 +43,7 @@ namespace socks5 {
             return {scratch.data.get(), &scratch.in_use};
         }
         auto reply_peer(UdpPeer const& peer) noexcept -> platform::SocketPeer {
-            return {static_cast<std::uint8_t>(peer.address_type==1 ? 4 : 6),peer.address,peer.port};
+            return {peer.family,peer.address,peer.port};
         }
     }
     auto UdpIngress::send_alias(corosio::io_context& ctx,bool const& session_closed,UdpDatagram const& domain,UdpPeer candidate,std::shared_ptr<void> lease,
@@ -49,7 +52,7 @@ namespace socks5 {
         using Clock=std::chrono::steady_clock;
         if (closed_ || association_.closed()) { close(); return std::unexpected(UdpDirectError{Status::association_closed}); }
         auto packet=pending_route();
-        if (!packet || (packet->address_type!=1 && packet->address_type!=4) || !lease ||
+        if (!packet || (packet->family!=4 && packet->family!=6) || !lease ||
             packet->port!=domain.port || !association_.client_peer())
             return std::unexpected(UdpDirectError{UdpRouteError::invalid_target});
         if (outbound==1) return std::unexpected(UdpDirectError{UdpRouteError::blocked});
@@ -60,12 +63,12 @@ namespace socks5 {
             return std::unexpected(UdpDirectError{std::make_error_code(std::errc::timed_out)});
         auto destination=udp_target(domain);
         if (dial_port) destination.port=dial_port;
-        auto checked=net::udp_validate_candidate(destination,udp_endpoint(candidate));
+        auto checked=net::udp_validate_candidate(destination,candidate);
         if (!checked) return std::unexpected(UdpDirectError{checked.error()});
-        auto target=udp_peer(*checked);
+        auto target=*checked;
         if (allow_target_ && !allow_target_(filter_context_,target))
             return std::unexpected(UdpDirectError{UdpRouteError::blocked});
-        UdpPeer alias{packet->address_type,{},packet->port};
+        UdpPeer alias{packet->family,{},packet->port};
         std::copy_n(packet->address.begin(),packet->address_length,alias.address.begin());
         if (outbound>=2) {
             if (!allow_tunnels_) return std::unexpected(UdpDirectError{UdpRouteError::unsupported});
@@ -158,7 +161,7 @@ namespace socks5 {
             bool consumed=false;
             auto scratch = acquire_reply_scratch();
             if (scratch) {
-                auto reply=direct_.poll_into({scratch.data,65568},&consumed);
+                auto reply=direct_.poll_into({scratch.data,reply_capacity},&consumed);
                 if (!reply) report.output_error=reply.error();
                 else if (*reply) {
                     if (!send_reply((*reply)->client,(*reply)->wire,(*reply)->payload_size,false,0)) {

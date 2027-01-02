@@ -126,6 +126,7 @@ export namespace relay {
         auto drain_modern_h3() noexcept -> void; auto stop_modern_h3() noexcept -> void; auto modern_h3_drained() const noexcept -> bool;
 #endif
         SessionResources session_resources;
+        plugin::ProxyRequest const* proxy_request = nullptr;
         bool idle_reclaim_pending = false; std::size_t last_session_count = 0;
         Clock::time_point last_session_activity{};
         struct WorkerContext {};

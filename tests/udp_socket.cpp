@@ -2,13 +2,14 @@
 #include <sys/socket.h>
 #include <unistd.h>
 import std;
+import relay.plugin;
 import net.udp_dial;
-import socks5.udp_ingress;
+import net.associated_udp_ingress;
 import rules;
 import capy;
 import corosio;
 import platform.socket_options;
-namespace s=socks5;
+namespace s = net::associated_udp;
 static_assert(std::same_as<decltype(&::setsockopt),::platform::linux_socket_abi::SetOptionSignature>);
 static_assert(SOL_SOCKET==::platform::linux_socket_abi::socket_level);
 static_assert(IPPROTO_TCP==::platform::linux_socket_abi::tcp_level);
@@ -35,7 +36,9 @@ auto readable(s::UdpSocket& socket) -> bool {
 }
 
 auto reply_space(s::UdpPeer peer) -> bool {
-    auto association=s::UdpAssociation::create(peer,peer);
+    auto codec = relay::plugin::load_proxy_request("module:socks5");
+    if (!codec) return false;
+    auto association=s::UdpAssociation::create(peer,peer, **codec);
     auto policy=rules::RouteProgram::compile_policy(std::span<rules::ProgramRule const>{},0,3);
     std::array<std::uint8_t,11> wire{0,0,0,1,127,0,0,1,0,53,42};
     if (!policy || !association || !association->admit(peer,wire)) return false;
@@ -89,9 +92,9 @@ auto run(int family) -> bool {
     if (::bind(fd,reinterpret_cast<sockaddr*>(&addr),length) || ::getsockname(fd,reinterpret_cast<sockaddr*>(&addr),&length)) return false;
     s::UdpPeer target{};
     if (family==AF_INET) {
-        auto& a=*reinterpret_cast<sockaddr_in*>(&addr); target={1,{127,0,0,1},ntohs(a.sin_port)};
+        auto& a=*reinterpret_cast<sockaddr_in*>(&addr); target={4,{127,0,0,1},ntohs(a.sin_port)};
     } else {
-        auto& a=*reinterpret_cast<sockaddr_in6*>(&addr); target.address_type=4; target.address[15]=1; target.port=ntohs(a.sin6_port);
+        auto& a=*reinterpret_cast<sockaddr_in6*>(&addr); target.family=6; target.address[15]=1; target.port=ntohs(a.sin6_port);
     }
     s::UdpSocket socket;
     std::array<std::uint8_t,3> payload{1,2,3}, incoming{};

@@ -14,7 +14,7 @@ reserved = [
     "interface", "mark", "network-type", "network-strategy", "auto-detect-interface",
 ]
 prefixes = ["default-"]
-inbound = ["socks5", "mixed", "http", "fixed-tcp", "fixed-udp", "redirect", "tproxy", "tun"]
+inbound = ["mixed", "http", "fixed-tcp", "fixed-udp", "redirect", "tproxy", "tun"]
 outbound = ["direct", "block", "http-connect", "selector", "fallback", "url-test", "load-balance"]
 endpoint = []
 transport = []
@@ -24,7 +24,7 @@ service = ["memory-watchdog", "listener-users", "sni-demux", "bridge"]
 family = "proxy"
 feature = "socks5"
 platforms = ["linux", "android", "windows"]
-type.socks5 = { outbound = "socks5" }
+type.socks5 = { inbound = "socks5", outbound = "socks5" }
 
 [module.snell]
 family = "proxy"

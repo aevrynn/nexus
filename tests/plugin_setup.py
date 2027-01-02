@@ -14,6 +14,8 @@ async def verify_setup(binary, root, running, reject, build_fixture):
     host = root / "standalone" / "nxd"
     host.parent.mkdir()
     shutil.copy2(binary, host)
+    socks = binary.with_name("nxd-socks5.so")
+    host.with_name(socks.name).symlink_to(socks)
     module = binary.with_name("nxd-trojan.so")
     library = host.with_name("example.so")
     shutil.copy2(module, library)
@@ -94,6 +96,7 @@ routing {{ final "direct"; }}
                     running(host, server, server_port) as sid, running(host, client, client_port) as pid):
             for process in (sid, pid):
                 expected = {module} if module else set()
+                if process == pid: expected.add(socks.name)
                 assert mapped_modules(process) == expected
                 assert str(library) in Path(f"/proc/{process}/maps").read_text()
             port = listener.sockets[0].getsockname()[1]
@@ -127,7 +130,8 @@ routing {{ final "direct"; }}
     async with (asyncio.timeout(25), await asyncio.start_server(echo, "127.0.0.1", 0) as listener,
                 running(host, server, server_port) as sid, running(host, client, client_port) as pid):
         for process in (sid, pid):
-            assert mapped_modules(process) == {alternate.name}
+            expected = {alternate.name, socks.name} if process == pid else {alternate.name}
+            assert mapped_modules(process) == expected
             assert str(library) not in Path(f"/proc/{process}/maps").read_text()
         await exchange(listener.sockets[0].getsockname()[1], 7)
         await check_udp(client_port)

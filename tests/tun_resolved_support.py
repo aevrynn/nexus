@@ -72,6 +72,9 @@ def check_resolved_restart(binary):
         root = Path(tmp)
         shutil.copyfile(binary, root / "nxd")
         (root / "nxd").chmod(0o700)
+        socks = Path(binary).with_name("nxd-socks5.so")
+        if socks.is_file():
+            shutil.copyfile(socks, root / socks.name)
         shutil.copyfile(__file__, root / "runner.py")
         env = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "HOME": tmp, "TMPDIR": tmp,
                "NEXUS_IO_BACKEND": os.environ.get("NEXUS_IO_BACKEND", "epoll")}

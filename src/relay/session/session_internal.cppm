@@ -1,16 +1,16 @@
-// Internal session handshake, relay, and SOCKS5 UDP declarations.
+// Internal session admission, relay, and datagram association declarations.
 module relay:session_internal;
 import std;
 import capy;
 import corosio;
 import rules;
 import net.datagram_frame;
-import socks5;
+import relay.plugin;
 import :types;
 import :session_interface;
 
 namespace relay::session_detail {
-    enum class ConnectReply { none, socks5, http };
+    enum class ConnectReply { none, plugin, http };
 
     struct HandshakeReader {
         Session& session;
@@ -28,10 +28,12 @@ namespace relay::session_detail {
         auto read_byte(std::uint8_t& out) -> capy::task<bool>;
     };
 
+    auto read_proxy_request(plugin::ProxyRequest const&, HandshakeReader&,
+        std::optional<Credentials> const&) -> capy::task<std::optional<plugin::RouteTarget>>;
     auto read_exact(io::tcp_socket& socket, std::span<std::uint8_t> buffer, Session& session) -> capy::task<bool>;
     auto write_all(io::tcp_socket& socket, std::span<std::uint8_t const> buffer,
         Session& session, std::optional<bool> payload_direction = {}) -> capy::task<bool>;
-    auto reply(io::tcp_socket& client, std::uint8_t code, io::endpoint endpoint, Session& session) -> capy::task<bool>;
+    auto reply(plugin::ProxyRequest const&, Session&, std::uint8_t code, io::endpoint endpoint = {}) -> capy::task<bool>;
 
     auto relay_direct(Session& session, bool upstream) -> capy::task<bool>;
 
@@ -52,9 +54,10 @@ namespace relay::session_detail {
     auto relay_pair(Session& session) -> capy::task<>;
     auto ordered_connect(Session& session, io::io_context& context, net::ProxyAddress const& request,
         std::span<std::uint8_t const> prefix, ConnectReply response, bool redirect_dns = false,
-        bool dns_hijack_only = false, TcpSetupObserver const* observer = nullptr) -> capy::task<>;
+        bool dns_hijack_only = false, TcpSetupObserver const* observer = nullptr,
+        plugin::ProxyRequest const* request_api = nullptr) -> capy::task<>;
     auto udp_associate(Session& session, io::io_context& context, rules::RouteProgram const& policy,
-        socks5::Request const& request) -> capy::task<>;
+        net::ProxyAddress const& hint, plugin::ProxyRequest const&, TrafficProtocol) -> capy::task<>;
     auto http_handshake(Session& session, io::io_context& context, rules::RouteProgram const& policy,
         std::uint8_t first, std::optional<Credentials> const& credentials,
         std::span<std::uint8_t const> initial_tail = {}) -> capy::task<>;

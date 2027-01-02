@@ -1,4 +1,4 @@
-module socks5.udp_ingress;
+module net.associated_udp_ingress;
 import net.principal_bytes;
 import platform.ip_address;
 import platform.socket_fast_io;
@@ -7,17 +7,17 @@ import std;
 import rules;
 import capy;
 import corosio;
-namespace socks5 {
+namespace net::associated_udp {
     namespace {
         auto is_v4_mapped(std::array<std::uint8_t,16> const& a) noexcept -> bool {
             return std::ranges::all_of(std::span(a).first<10>(),[](auto b){return b==0;}) && a[10]==0xff && a[11]==0xff;
         }
         auto to_socket_peer(UdpPeer const& p) noexcept -> platform::SocketPeer {
-            return {static_cast<std::uint8_t>(p.address_type==1 ? 4 : 6),p.address,p.port};
+            return {p.family,p.address,p.port};
         }
         auto from_socket_peer(platform::SocketPeer const& p) noexcept -> std::optional<UdpPeer> {
-            if (p.family==4) { UdpPeer r{1,{},p.port}; std::copy_n(p.address.begin(),4,r.address.begin()); return r; }
-            if (p.family==6 && !is_v4_mapped(p.address)) return UdpPeer{4,p.address,p.port};
+            if (p.family==4) { UdpPeer r{4,{},p.port}; std::copy_n(p.address.begin(),4,r.address.begin()); return r; }
+            if (p.family==6 && !is_v4_mapped(p.address)) return UdpPeer{6,p.address,p.port};
             return {};
         }
     }
@@ -35,10 +35,10 @@ namespace socks5 {
     auto UdpIngress::open(UdpPeer local) -> std::expected<UdpPeer,UdpDirectError> {
         if (closed_ || association_.closed()) return std::unexpected(UdpDirectError{Status::association_closed});
         if (fd_>=0) return std::unexpected(UdpDirectError{std::make_error_code(std::errc::operation_not_permitted)});
-        if ((local.address_type!=1 && local.address_type!=4) ||
+        if ((local.family!=4 && local.family!=6) ||
             std::ranges::all_of(local.address,[](auto b){return b==0;}) ||
-            (local.address_type==1 && std::ranges::any_of(std::span(local.address).subspan(4),[](auto b){return b!=0;})) ||
-            (local.address_type==4 && is_v4_mapped(local.address)))
+            (local.family==4 && std::ranges::any_of(std::span(local.address).subspan(4),[](auto b){return b!=0;})) ||
+            (local.family==6 && is_v4_mapped(local.address)))
             return std::unexpected(UdpDirectError{Status::invalid_address});
         auto bound=platform::open_bound_udp_socket(to_socket_peer(local));
         if (!bound) {
@@ -86,16 +86,19 @@ namespace socks5 {
                 report.input=true;
                 if (rec.truncated) report.input_error=UdpDirectError{Status::too_large};
                 else if (auto source=from_socket_peer(rec.source); !source) report.input_error=UdpDirectError{Status::invalid_address};
-                else { input_size_=rec.bytes; input_source_=*source; input_pending_=true; input_metadata_={}; }
+                else { input_size_=rec.bytes; input_source_=*source; input_pending_=true; input_metadata_={}; input_packet_.reset(); }
             } else if (rec.status==platform::FastIoStatus::error) {
                 close(); return std::unexpected(UdpDirectError{rec.error});
             }
         }
         if (input_pending_ && !route_pending_ && !tunnel_) {
             report.input=true;
-            auto packet=association_.admit(input_source_,std::span(input_bytes_).first(input_size_));
+            auto wire = std::span(input_bytes_).first(input_size_);
+            auto packet = input_packet_ ? std::expected<UdpDatagram, Status>(input_packet_->view(wire))
+                                        : association_.admit(input_source_, wire);
             bool expired=false;
             if (packet) {
+                if (!input_packet_) input_packet_.emplace(*packet);
                 auto now=std::chrono::steady_clock::now();
                 if (input_metadata_.deadline==std::chrono::steady_clock::time_point{}) {
                     input_metadata_.started=now; input_metadata_.deadline=now+std::chrono::seconds(10);
@@ -103,14 +106,14 @@ namespace socks5 {
             }
             if (!packet) report.input_error=UdpDirectError{packet.error()};
             else if (expired) report.input_error=UdpDirectError{std::make_error_code(std::errc::timed_out)};
-            else if (external_route_ && (!inline_ip_route_ || packet->address_type==3 || replaying_ || collecting_)) {
+            else if (external_route_ && (!inline_ip_route_ || packet->family==0 || replaying_ || collecting_)) {
                 route_pending_=true;report.route_pending=true;
             }
-            else if (packet->address_type==3) {
+            else if (packet->family==0) {
                 report.input_error=UdpDirectError{UdpRouteError::unsupported};
             }
             else {
-                UdpPeer target{packet->address_type,{},packet->port};
+                UdpPeer target{packet->family,{},packet->port};
                 std::copy_n(packet->address.begin(),packet->address_length,target.address.begin());
                 if (allow_target_ && !allow_target_(filter_context_,target)) {
                     route_pending_=true;
@@ -138,7 +141,7 @@ namespace socks5 {
                         }
                         else if (auto error=std::get_if<std::error_code>(&sent.error()); error &&
                                  (*error==std::errc::resource_unavailable_try_again || *error==std::errc::interrupted))
-                            { report.input_backpressured=true; backpressured_family_=selected->target.address_type; }
+                            { report.input_backpressured=true; backpressured_family_=selected->target.family; }
                         else report.input_error=sent.error();
                     }
                 }
@@ -168,7 +171,7 @@ namespace socks5 {
             ready.emplace_back(fd_,Direction::read);
 
         auto direct=direct_.native_handles();
-        std::size_t blocked_idx=(direct[1]>=0 && backpressured_family_==4) ? 1u : 0u;
+        std::size_t blocked_idx=(direct[1]>=0 && backpressured_family_==6) ? 1u : 0u;
         for (std::size_t i=0;i<direct.size();++i) if (direct[i]>=0 && (!pending_reply() || (report.input_backpressured && i==blocked_idx)))
             ready.emplace_back(direct[i],(report.input_backpressured && i==blocked_idx) ? Direction::write : Direction::read);
         for (auto const& relay:aliases_) {
@@ -230,7 +233,7 @@ namespace socks5 {
         if(!parked_ || (deferred_limit_!=0 && deferred_.size()+1>=deferred_limit_) ||
            (deferred_byte_limit_!=0 && (input_size_+deferred_bytes_>deferred_byte_limit_ ||
             parked_bytes_.size()>deferred_byte_limit_-input_size_-deferred_bytes_)))return;
-        DeferredRoute item{parked_bytes_,parked_source_,parked_metadata_};
+        DeferredRoute item{parked_bytes_,parked_source_,parked_metadata_,*parked_packet_};
         deferred_.push_back(std::move(item));deferred_bytes_+=parked_bytes_.size();
         parked_=false;parked_bytes_.clear();parked_metadata_={};
     }
@@ -252,6 +255,7 @@ namespace socks5 {
             if(!packet)report.input_error=UdpDirectError{packet.error()};
             else {
                 parked_source_=*source;
+                parked_packet_.emplace(*packet);
                 auto started=std::chrono::steady_clock::now();
                 parked_metadata_={.deadline=started+std::chrono::seconds(10),.started=started};
                 parked_=true;promote_parked();return {};
@@ -265,14 +269,13 @@ namespace socks5 {
     }
     auto UdpIngress::lookahead_route(std::size_t index) const noexcept -> std::optional<UdpRouteLookahead> {
         if(closed_ || association_.closed() || !route_pending_)return {};
-        std::span<std::uint8_t const> wire;UdpPeer source;std::chrono::steady_clock::time_point deadline;
         if(index<deferred_.size()) {
-            auto const& item=deferred_[index];wire=item.wire;source=item.source;deadline=item.metadata.deadline;
+            auto const& item = deferred_[index];
+            return UdpRouteLookahead{item.packet.view(item.wire), item.source, item.metadata.deadline};
         } else if(index==deferred_.size() && parked_) {
-            wire=parked_bytes_;source=parked_source_;deadline=parked_metadata_.deadline;
-        } else return {};
-        auto packet=parse_udp_datagram(wire);if(!packet)return {};
-        return UdpRouteLookahead{*packet,source,deadline};
+            return UdpRouteLookahead{parked_packet_->view(parked_bytes_), parked_source_, parked_metadata_.deadline};
+        }
+        return {};
     }
     auto UdpIngress::remember_route_sniff(std::optional<std::string> domain,bool matched) -> bool {
         if(closed_ || !route_pending_)return false;
@@ -293,9 +296,7 @@ namespace socks5 {
     }
     auto UdpIngress::pending_route() const noexcept -> std::optional<UdpDatagram> {
         if(closed_ || association_.closed() || !route_pending_)return {};
-        auto packet=parse_udp_datagram(std::span(input_bytes_).first(input_size_));
-        if(!packet)return {};
-        return *packet;
+        return input_packet_->view(std::span(input_bytes_).first(input_size_));
     }
     auto UdpIngress::send_pending_direct(corosio::io_context& ctx,bool const& session_closed) -> capy::task<bool> {
         while (!session_closed && !closed_ && protected_route_ && std::chrono::steady_clock::now()<input_metadata_.deadline) {
@@ -320,15 +321,15 @@ namespace socks5 {
         // wire packet intact for replay, accounting and tunnel replies.
         if (dial_port) packet->port=dial_port;
         if (replaced_address) {
-            if (candidate.address_type!=1 && candidate.address_type!=4)
+            if (candidate.family!=4 && candidate.family!=6)
                 return std::unexpected(UdpDirectError{Status::invalid_address});
-            packet->address_type=candidate.address_type;
-            packet->address_length=candidate.address_type==1 ? 4 : 16;
+            packet->family=candidate.family;
+            packet->address_length=candidate.family==4 ? 4 : 16;
             std::copy_n(candidate.address.begin(),packet->address_length,packet->address.begin());
         }
-        auto checked=net::udp_validate_candidate(udp_target(*packet),udp_endpoint(candidate));
+        auto checked=net::udp_validate_candidate(udp_target(*packet),candidate);
         if(!checked)return std::unexpected(UdpDirectError{checked.error()});
-        auto target=udp_peer(*checked);
+        auto target=*checked;
         if (allow_target_ && !allow_target_(filter_context_,target))
             return std::unexpected(UdpDirectError{UdpRouteError::blocked});
         if(outbound==1)return std::unexpected(UdpDirectError{UdpRouteError::blocked});
@@ -403,9 +404,11 @@ namespace socks5 {
         if(!deferred_.empty()) {
             auto& item=deferred_.front();
             std::ranges::copy(item.wire,input_bytes_.begin());input_size_=item.wire.size();input_source_=item.source;input_metadata_=std::move(item.metadata);
+            input_packet_ = item.packet;
             deferred_bytes_-=input_size_;deferred_.pop_front();
         } else if(parked_) {
             std::ranges::copy(parked_bytes_,input_bytes_.begin());input_size_=parked_bytes_.size();input_source_=parked_source_;input_metadata_=std::move(parked_metadata_);
+            input_packet_ = parked_packet_;
             parked_=false;std::vector<std::uint8_t>{}.swap(parked_bytes_);
         } else {replaying_=false;std::vector<std::uint8_t>{}.swap(parked_bytes_);wake();return false;}
         input_pending_=true;route_pending_=true;
@@ -413,9 +416,8 @@ namespace socks5 {
     }
     auto UdpIngress::pending_tunnel() const noexcept -> std::optional<UdpTunnelPacket> {
         if (closed_ || association_.closed() || !tunnel_) return {};
-        auto packet=parse_udp_datagram(std::span(input_bytes_).first(input_size_));
-        if (!packet) return {};
-        return UdpTunnelPacket{*packet,tunnel_->target,tunnel_->outbound,input_metadata_.deadline,tunnel_alias_};
+        auto packet = input_packet_->view(std::span(input_bytes_).first(input_size_));
+        return UdpTunnelPacket{packet,tunnel_->target,tunnel_->outbound,input_metadata_.deadline,tunnel_alias_};
     }
     auto UdpIngress::complete_tunnel(bool delivered) noexcept -> void {
         if (!tunnel_) return;
@@ -428,10 +430,10 @@ namespace socks5 {
         packet->data=payload; return queue_reply(*packet,false);
     }
     auto UdpIngress::queue_tunnel_reply(UdpPeer source, std::span<std::uint8_t const> payload, std::size_t outbound) -> std::expected<UdpReplyStatus,UdpDirectError> {
-        if ((source.address_type!=1 && source.address_type!=4) || !source.port ||
-            (source.address_type==1 && std::ranges::any_of(std::span(source.address).subspan(4),[](auto b){ return b!=0; })))
+        if ((source.family!=4 && source.family!=6) || !source.port ||
+            (source.family==4 && std::ranges::any_of(std::span(source.address).subspan(4),[](auto b){ return b!=0; })))
             return std::unexpected(UdpDirectError{Status::invalid_address});
-        UdpDatagram packet; packet.address_type=source.address_type; packet.address_length=source.address_type==1 ? 4 : 16;
+        UdpDatagram packet; packet.family=source.family; packet.address_length=source.family==4 ? 4 : 16;
         packet.port=source.port; std::copy_n(source.address.begin(),packet.address_length,packet.address.begin()); packet.data=payload;
         return queue_reply(packet,outbound);
     }
@@ -441,9 +443,9 @@ namespace socks5 {
         if (pending_reply()) return UdpReplyStatus::busy;
         auto client=association_.client_peer();
         if (!client) return std::unexpected(UdpDirectError{Status::unauthorized_source});
-        auto limit=client->address_type==1 ? std::size_t{65507} : std::size_t{65527};
-        if (packet.data.size()>limit-6-packet.address_length-(packet.address_type==3)) return UdpReplyStatus::dropped;
-        auto encoded=encode_udp_datagram_into(reply_.wire,packet);
+        auto limit=client->family==4 ? std::size_t{65507} : std::size_t{65527};
+        auto encoded = encode_udp_datagram_into(association_.codec(), reply_.wire, packet, limit);
+        if (!encoded && encoded.error() == Status::too_large) return UdpReplyStatus::dropped;
         if (!encoded) return std::unexpected(UdpDirectError{encoded.error()});
         reply_.client=*client;
         reply_.payload_size=packet.data.size();

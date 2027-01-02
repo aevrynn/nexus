@@ -1,3 +1,5 @@
+module;
+#include "../../../include/nexus/protocol_proxy_request.h"
 module relay;
 import :session_internal;
 import crypto;
@@ -5,7 +7,8 @@ import proxy.v5;
 import std;
 import platform.socket_fast_io;
 import rules;
-import socks5;
+import relay.plugin;
+import utility;
 import sniff.tcp;
 import sniff.route_tcp;
 import net.datagram_frame;
@@ -186,25 +189,26 @@ namespace relay {
             co_return true;
         }
 
-        auto reply(io::tcp_socket& client, std::uint8_t code, io::endpoint endpoint,
-                   Session& session) -> capy::task<bool> {
-            std::array<std::uint8_t, 22> bytes{5, code, 0};
-            std::size_t size = 0;
-            auto const address = endpoint.address();
-            if (address.is_v4()) {
-                bytes[3] = 1;
-                auto raw = address.to_v4().to_bytes();
-                std::copy(raw.begin(), raw.end(), bytes.begin() + 4);
-                size = 10;
-            } else {
-                bytes[3] = 4;
-                auto raw = address.to_v6().to_bytes();
-                std::copy(raw.begin(), raw.end(), bytes.begin() + 4);
-                size = 22;
+        auto reply(plugin::ProxyRequest const& request, Session& session, std::uint8_t code,
+                   io::endpoint endpoint) -> capy::task<bool> {
+            nx_socket_address bound{};
+            if (endpoint.port()) {
+                auto const address = endpoint.address();
+                bound.port = endpoint.port();
+                if (address.is_v4()) {
+                    bound.ip.family = 4;
+                    std::ranges::copy(address.to_v4().to_bytes(), bound.ip.bytes);
+                } else {
+                    bound.ip.family = 6;
+                    auto ipv6 = address.to_v6();
+                    bound.scope_id = ipv6.scope_id();
+                    std::ranges::copy(ipv6.to_bytes(), bound.ip.bytes);
+                }
             }
-            bytes[size - 2] = static_cast<std::uint8_t>(endpoint.port() >> 8);
-            bytes[size - 1] = static_cast<std::uint8_t>(endpoint.port());
-            co_return co_await write_all(client, std::span(bytes).first(size), session);
+            plugin::ControlBuffer<32> buffer(request.reply_capacity);
+            auto const count = request.reply(code, bound.port ? &bound : nullptr, buffer.get(), request.reply_capacity);
+            if (!count || count > request.reply_capacity) co_return false;
+            co_return co_await write_all(session.client, {buffer.get(), count}, session);
         }
 
         namespace {
@@ -246,35 +250,9 @@ namespace relay {
             session.done=true;
         }
 
-        namespace {
-        auto authenticate(Session& session, Credentials const& credentials, HandshakeReader& reader) -> capy::task<bool> {
-            struct Secret {
-                std::array<std::uint8_t, 255> username{}, password{};
-                ~Secret() { crypto::cleanse(username); crypto::cleanse(password); }
-            } s;
-            std::array<std::uint8_t, 2> header{};
-            if (!co_await reader.read_exact(header)) co_return false;
-            bool valid = header[0] == 1 && header[1] != 0;
-            std::uint8_t user_size = header[1], password_size = 0;
-            if (valid) {
-                if (!co_await reader.read_exact(std::span(s.username).first(user_size)) ||
-                    !co_await reader.read_byte(password_size)) co_return false;
-                valid = password_size != 0;
-                if (valid && !co_await reader.read_exact(std::span(s.password).first(password_size))) co_return false;
-            }
-            bool const user_ok = crypto::constant_time_equal(s.username, credentials.username) && user_size == credentials.username_size;
-            bool const pass_ok = crypto::constant_time_equal(s.password, credentials.password) && password_size == credentials.password_size;
-            valid = valid && user_ok && pass_ok;
-            if (valid) valid=session.admit_principal(
-                std::string_view(reinterpret_cast<char const*>(credentials.username.data()),credentials.username_size));
-            std::array<std::uint8_t, 2> response{1, static_cast<std::uint8_t>(valid ? 0 : 1)};
-            co_return (co_await write_all(session.client, response, session)) && valid;
-        }
-        }
-
         auto ordered_connect(Session& session,io::io_context& context,net::ProxyAddress const& request,
             std::span<std::uint8_t const> prefix,ConnectReply response,bool redirect_dns,bool dns_hijack_only,
-            TcpSetupObserver const* observer) -> capy::task<> {
+            TcpSetupObserver const* observer, plugin::ProxyRequest const* request_api) -> capy::task<> {
             auto fail=[&] {session.close();session.done=true;};
             OrderedTcpRequest owner;
             if(!owner.prepare(session,request)) {
@@ -356,8 +334,8 @@ namespace relay {
                             "HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 12\r\n\r\nBad Gateway\n";
                         auto bytes=std::span(reinterpret_cast<std::uint8_t const*>(text),std::strlen(text));
                         (void)co_await write_all(session.client,bytes,session);
-                    } else if (response==ConnectReply::socks5) {
-                        (void)co_await reply(session.client,code,{},session);
+                    } else if (response==ConnectReply::plugin) {
+                        (void)co_await reply(*request_api,session,code);
                     } else if (code==2 && session.client.is_open()) {
                         (void)session.client.set_option(io::socket_option::linger(true, 0));
                     }
@@ -367,8 +345,8 @@ namespace relay {
             if (response==ConnectReply::http) {
                 constexpr std::string_view text="HTTP/1.1 200 Connection Established\r\n\r\n";
                 if(!co_await write_all(session.client,{reinterpret_cast<std::uint8_t const*>(text.data()),text.size()},session)){fail();co_return;}
-            } else if (response==ConnectReply::socks5 &&
-                !co_await reply(session.client,0,session.tunnel ? io::endpoint{} : session.target.local_endpoint(),session)) {
+            } else if (response==ConnectReply::plugin &&
+                !co_await reply(*request_api,session,0,session.tunnel ? io::endpoint{} : session.target.local_endpoint())) {
                 fail();co_return;
             }
             auto replay_head=result.first_sent ? std::span<std::uint8_t const>{} : sniffer.wire();
@@ -391,88 +369,75 @@ namespace relay {
             co_await relay_pair(session);
         }
 
-            namespace {
-            [[gnu::noinline]] auto socks_admit(Session& session, io::io_context& context,
-                           rules::RouteProgram const& policy, std::optional<Credentials> const& credentials,
-                           HandshakeReader& reader) -> capy::task<bool> {
-            auto fail = [&] { session.close(); session.done = true; };
-            std::array<std::uint8_t, 262> buffer;
-            buffer[0] = 5;
-            if (!co_await reader.read_byte(buffer[1])) { fail(); co_return false; }
-            auto const methods = std::size_t{buffer[1]};
-            if (!co_await reader.read_exact(std::span(buffer).subspan(2, methods))) { fail(); co_return false; }
-            auto const method = credentials ? std::uint8_t{2} : std::uint8_t{0};
-            auto const greeting = socks5::parse_greeting(std::span(buffer).first(2 + methods), method);
-            if (greeting.status == socks5::Status::invalid_version) { fail(); co_return false; }
-            std::array<std::uint8_t, 2> selected{5, greeting.status == socks5::Status::accepted ? method : std::uint8_t{255}};
-            if (!co_await write_all(session.client, selected, session) || selected[1] == 255) { fail(); co_return false; }
-            reader.nonblock_hint = false;
-            if (credentials && !co_await authenticate(session, *credentials, reader)) { fail(); co_return false; }
-            if (!co_await reader.read_exact(std::span(buffer).first(4))) { fail(); co_return false; }
-            auto head = socks5::parse_request(std::span(buffer).first(4)
-                                              ,true
-            );
-            if (head.status != socks5::Status::incomplete) {
-                auto code = head.status == socks5::Status::unsupported_command ? 7 :
-                            head.status == socks5::Status::unsupported_address ? 8 : 1;
-                (void)co_await reply(session.client, static_cast<std::uint8_t>(code), {}, session);
-                fail(); co_return false;
-            }
-            std::size_t offset = 4;
-            std::size_t length = buffer[3] == 1 ? 4 : buffer[3] == 4 ? 16 : 0;
-            if (buffer[3] == 3) {
-                if (!co_await reader.read_byte(buffer[4])) { fail(); co_return false; }
-                length = buffer[4];
-                offset = 5;
-            }
-            if (!co_await reader.read_exact(std::span(buffer).subspan(offset, length + 2))) { fail(); co_return false; }
-            auto request = socks5::parse_request(std::span(buffer).first(offset + length + 2)
-                                                 ,true
-            );
-            if (request.status != socks5::Status::accepted) {
-                (void)co_await reply(session.client, 1, {}, session);
-                fail(); co_return false;
-            }
-            if (request.command==3) {
-                if(session.ordered_tcp && !session.ordered_tcp->udp) { (void)co_await reply(session.client,7,{},session);fail();co_return false; }
-                co_await udp_associate(session,context,policy,request); co_return false;
-            }
-            session.begin_traffic(TrafficProtocol::socks5,request.port);
-            auto const family = request.address_type == 1 ? net::ProxyAddressFamily::ipv4
-                : request.address_type == 4 ? net::ProxyAddressFamily::ipv6 : net::ProxyAddressFamily::domain;
-            net::ProxyAddress const target{family, request.address, request.address_length, request.port};
-            auto tail = reader.tail();
-            if(session.ordered_tcp) {co_await ordered_connect(session,context,target,tail,ConnectReply::socks5);co_return false;}
-            bool first_sent = false;
-            auto code = co_await dial(session, context, policy, target, Clock::time_point::max(), tail, &first_sent);
-            if (code != 0) {
-                (void)co_await reply(session.client, code, {}, session);
-                fail(); co_return false;
-            }
-            if (!co_await reply(session.client, 0, session.tunnel ? io::endpoint{} : session.target.local_endpoint(), session)) { fail(); co_return false; }
-            if (!first_sent && !tail.empty()) {
-                if (session.meters_principal_bytes()) {
-                    if (!co_await write_principal_payload(session, true, tail)) { fail(); co_return false; }
-                } else {
-                    auto sent = session.tunnel ? co_await session.tunnel->send(tail) : co_await write_all(session.target, tail, session, true);
-                    if (!sent) { fail(); co_return false; }
-                    if (session.tunnel) session.count_traffic(true, tail.size());
+        namespace {
+            [[gnu::noinline]] auto proxy_admit(Session& session, io::io_context& context,
+                rules::RouteProgram const& policy, std::optional<Credentials> const& credentials,
+                HandshakeReader& reader, plugin::ProxyRequest const& request_api, ProxyTraffic traffic) -> capy::task<bool> {
+                auto fail = [&] { session.close(); session.done = true; };
+                auto request = co_await read_proxy_request(request_api, reader, credentials);
+                if (!request) { fail(); co_return false; }
+                auto family = request->family == 4 && request->length == 4 ? net::ProxyAddressFamily::ipv4 :
+                    request->family == 6 && request->length == 16 ? net::ProxyAddressFamily::ipv6 :
+                    net::ProxyAddressFamily::domain;
+                if (family == net::ProxyAddressFamily::domain && (request->family || !request->length)) {
+                    fail(); co_return false;
                 }
+                net::ProxyAddress target;
+                target.family = family;
+                target.length = request->length;
+                target.port = request->port;
+                std::copy_n(request->host, request->length, target.bytes.begin());
+                if (request->network == NX_UDP) {
+                    if (session.ordered_tcp && !session.ordered_tcp->udp) {
+                        (void)co_await reply(request_api, session, NX_PROXY_COMMAND_UNSUPPORTED);
+                        fail(); co_return false;
+                    }
+                    co_await udp_associate(session, context, policy, target, request_api, traffic.udp);
+                    co_return false;
+                }
+                if (request->network != NX_TCP) { fail(); co_return false; }
+                session.begin_traffic(traffic.tcp, target.port);
+                auto tail = reader.tail();
+                if (session.ordered_tcp) {
+                    co_await ordered_connect(session, context, target, tail, ConnectReply::plugin, false, false, nullptr, &request_api);
+                    co_return false;
+                }
+                bool first_sent = false;
+                auto code = co_await dial(session, context, policy, target, Clock::time_point::max(), tail, &first_sent);
+                if (code != 0) {
+                    (void)co_await reply(request_api, session, code);
+                    fail(); co_return false;
+                }
+                if (!co_await reply(request_api, session, 0, session.tunnel ? io::endpoint{} : session.target.local_endpoint())) { fail(); co_return false; }
+                if (!first_sent && !tail.empty()) {
+                    if (session.meters_principal_bytes()) {
+                        if (!co_await write_principal_payload(session, true, tail)) { fail(); co_return false; }
+                    } else {
+                        auto sent = session.tunnel ? co_await session.tunnel->send(tail) : co_await write_all(session.target, tail, session, true);
+                        if (!sent) { fail(); co_return false; }
+                        if (session.tunnel) session.count_traffic(true, tail.size());
+                    }
+                }
+                co_return true;
             }
-            co_return true;
-        }
 
             [[gnu::noinline]] auto handshake_admit(Session& session, io::io_context& context,
                 rules::RouteProgram const& policy, ProxyHandshake mode,
-                std::optional<Credentials> const& credentials) -> capy::task<bool> {
+                std::optional<Credentials> const& credentials, plugin::ProxyRequest const* request_api,
+                ProxyTraffic traffic) -> capy::task<bool> {
                 HandshakeReader reader{session};
+                utility::scope_exit wipe{[&]() noexcept { if (credentials) crypto::cleanse(reader.buf); }};
+                if (mode == ProxyHandshake::plugin && request_api)
+                    co_return co_await proxy_admit(session, context, policy, credentials, reader, *request_api, traffic);
                 std::uint8_t first = 0;
                 if (!co_await reader.read_byte(first)) {
                     session.close(); session.done = true; co_return false;
                 }
-                if (first==5 && mode!=ProxyHandshake::http)
-                    co_return co_await socks_admit(session,context,policy,credentials,reader);
-                if (first!=5 && first!=4 && mode!=ProxyHandshake::socks5) {
+                if (first == 5 && mode == ProxyHandshake::mixed && request_api) {
+                    --reader.pos;
+                    co_return co_await proxy_admit(session, context, policy, credentials, reader, *request_api, traffic);
+                }
+                if (first!=5 && first!=4 && mode!=ProxyHandshake::plugin) {
                     co_await http_handshake(session,context,policy,first,credentials,reader.tail());
                     co_return false;
                 }
@@ -483,9 +448,9 @@ namespace relay {
     }
 
     auto handshake(Session& session, io::io_context& context,
-                       rules::RouteProgram const& policy, ProxyHandshake mode, std::optional<Credentials> const& credentials) -> capy::task<> {
-            // HandshakeReader (1 KiB) and SOCKS5 scratch frame destroy before relay_pair begins.
-            if (co_await session_detail::handshake_admit(session,context,policy,mode,credentials)) {
+                       rules::RouteProgram const& policy, ProxyHandshake mode, std::optional<Credentials> const& credentials,
+                       plugin::ProxyRequest const* request_api, ProxyTraffic traffic) -> capy::task<> {
+            if (co_await session_detail::handshake_admit(session, context, policy, mode, credentials, request_api, traffic)) {
                 session.relaying = true;
                 co_await session_detail::relay_pair(session);
             }

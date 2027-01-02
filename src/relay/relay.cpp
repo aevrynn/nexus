@@ -61,6 +61,12 @@ namespace relay {
         }
 #endif
         if (inbound_type==Inbound::plugin) {
+            if (inbound_plugin->request) {
+                if (session->needs_source_owner(policy)) co_await session->inspect_source_owner(context, policy);
+                co_await handshake(*session, context, policy, ProxyHandshake::plugin, credentials, inbound_plugin->request,
+                                   {plugin_tcp, plugin_udp});
+                co_return;
+            }
             co_await serve_plugin(*session, context, policy, *inbound_plugin, plugin_tcp, plugin_udp, keyed_directory.get());
             co_return;
         }
@@ -77,8 +83,9 @@ namespace relay {
         }
         if (session->needs_source_owner(policy)) co_await session->inspect_source_owner(context, policy);
         auto mode=inbound_type==Inbound::mixed ? ProxyHandshake::mixed :
-            inbound_type==Inbound::http ? ProxyHandshake::http : ProxyHandshake::socks5;
-        co_await handshake(*session,context,policy,mode,credentials);
+            inbound_type==Inbound::http ? ProxyHandshake::http : ProxyHandshake::plugin;
+        co_await handshake(*session, context, policy, mode, credentials, proxy_request,
+                           {TrafficProtocol::socks5, TrafficProtocol::socks_udp});
     }
 
     auto Server::bind_shared_dns(SharedDnsGeneration& generation,std::size_t group,std::size_t reader_base)

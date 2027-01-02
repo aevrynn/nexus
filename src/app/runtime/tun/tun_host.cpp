@@ -12,7 +12,6 @@ import cli.dns_transports;
 import relay;
 import relay.stream_relay;
 import relay.tun_tcp_resets;
-import socks5;
 import rules;
 import net.udp_dial;
 import net.datagram_frame;

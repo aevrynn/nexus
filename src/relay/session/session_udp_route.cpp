@@ -17,15 +17,15 @@ import sniff.route_tcp;
 import sniff.tcp;
 import sniff.udp_quic;
 import sniff.route_udp;
-import socks5;
-import socks5.udp_direct;
-import socks5.udp_ingress;
-import socks5.udp_route;
+import net.udp_association;
+import net.associated_udp_direct;
+import net.associated_udp_ingress;
+import net.associated_udp_route;
 
 namespace relay {
     namespace session_udp_detail {
         namespace {
-            auto udp_control(Session& session, socks5::UdpIngress& ingress) -> capy::task<capy::results<>> {
+            auto udp_control(Session& session, net::associated_udp::UdpIngress& ingress) -> capy::task<capy::results<>> {
                 std::array<std::uint8_t, 256> buffer{};
                 try {
                     while (!session.closed) {
@@ -38,12 +38,12 @@ namespace relay {
                 } catch (...) { session.close(); ingress.wake(); throw; }
             }
 
-            auto udp_drive(Session& session, io::io_context& context, socks5::UdpIngress& ingress,
+            auto udp_drive(Session& session, io::io_context& context, net::associated_udp::UdpIngress& ingress,
                 UdpResolution& resolution, UotState& uot_state) -> capy::task<capy::results<>> {
                 using namespace std::chrono_literals;
                 try {
                     while (!session.closed) {
-                        socks5::UdpIngressStep report;
+                        net::associated_udp::UdpIngressStep report;
                         bool busy = false;
                         for (unsigned batch = 0; batch < 64 && !session.closed; ++batch) {
                             auto result = ingress.step();
@@ -75,7 +75,7 @@ namespace relay {
                 } catch (...) { uot_state.cancel(); ingress.close(); session.close(); throw; }
             }
 
-            auto udp_inspect_quic(Session& session, socks5::UdpIngress& ingress, UdpResolution& resolution,
+            auto udp_inspect_quic(Session& session, net::associated_udp::UdpIngress& ingress, UdpResolution& resolution,
                 std::chrono::milliseconds timeout) -> capy::task<sniff::QuicProbeResult> {
                 using namespace std::chrono_literals;
                 auto metadata = ingress.route_metadata();
@@ -96,7 +96,7 @@ namespace relay {
                     else if (initial.status == sniff::QuicProbeStatus::waiting) {
                         ingress.set_route_lookahead_limits(max_packets, max_bytes ? std::max<std::size_t>(256 * 1024, std::size_t(max_bytes) * 4) : 0);
                         if (!ingress.begin_route_lookahead()) { session.close(); co_return sniff::QuicProbeResult{}; }
-                        struct Collect { socks5::UdpIngress& ingress; ~Collect() { ingress.end_route_lookahead(); } } collect{ingress};
+                        struct Collect { net::associated_udp::UdpIngress& ingress; ~Collect() { ingress.end_route_lookahead(); } } collect{ingress};
                         std::size_t index = 0;
                         while (!session.closed && !resolution.canceled && Clock::now() < limit) {
                             ingress.changed().clear();
@@ -109,7 +109,7 @@ namespace relay {
                             }
                             auto current = index++;
                             auto const& target = next->packet;
-                            if (Clock::now() >= next->deadline || next->source != *source || target.address_type != packet->address_type ||
+                            if (Clock::now() >= next->deadline || next->source != *source || target.family != packet->family ||
                                 target.port != packet->port || target.address_length != packet->address_length ||
                                 !std::equal(target.address.begin(), target.address.begin() + target.address_length, packet->address.begin())) continue;
                             if (max_packets != 0 && members.size() >= max_packets) break;
@@ -139,7 +139,7 @@ namespace relay {
                 co_return classification;
             }
 
-            auto udp_ordered(Session& session, io::io_context& context, socks5::UdpIngress& ingress,
+            auto udp_ordered(Session& session, io::io_context& context, net::associated_udp::UdpIngress& ingress,
                 UdpResolution& resolution, rules::RouteProgram const& fallback_policy) -> capy::task<capy::results<>> {
                 using namespace std::chrono_literals;
                 try {
@@ -161,7 +161,7 @@ namespace relay {
                             continue;
                         }
                         net::sync_udp_domain_cache(domain_cache, session);
-                        auto source = socks5::udp_endpoint(*peer);
+                        auto source = *peer;
                         auto const* ordered = session.ordered_tcp;
                         rules::RouteProgram const& program = ordered ? ordered->program : fallback_policy;
                         auto const fallback = ordered ? ordered->fallback : fallback_policy.default_outbound();
@@ -176,7 +176,7 @@ namespace relay {
                         std::shared_ptr<UdpFakeIpLease> lease;
                         if (session.fakeip) {
                             std::shared_ptr<UdpFakeIpLease> owner;
-                            if (packet->address_type != 3) owner = std::make_shared<UdpFakeIpLease>();
+                            if (packet->family != 0) owner = std::make_shared<UdpFakeIpLease>();
                             auto translated = udp_fakeip_target(session, *packet);
                             if (!translated) { ingress.discard_route(); resolution.active = false; continue; }
                             if (translated->target) {
@@ -197,14 +197,14 @@ namespace relay {
                         rules::RouteDestination destination;
                         sniff::RouteCandidates candidates;
                         io::endpoint literal;
-                        if (routed_packet.address_type == 3) {
+                        if (routed_packet.family == 0) {
                             if (!input.fakeip_domain && !input.explicit_domain) {
                                 address.assign(reinterpret_cast<char const*>(routed_packet.address.data()), routed_packet.address_length);
                                 if (!rules::valid_domain(address)) { ingress.discard_route(); resolution.active = false; continue; }
                                 input.explicit_domain = address;
                             }
                         } else {
-                            if (packet->address_type == 1) {
+                            if (packet->family == 4) {
                                 io::ipv4_address::bytes_type bytes{}; std::copy_n(packet->address.begin(), 4, bytes.begin());
                                 literal = {io::ipv4_address(bytes), packet->port};
                                 address = platform::format_ipv4(bytes);
@@ -269,7 +269,7 @@ namespace relay {
                                 auto response = co_await hijack_dns_query(session, context, packet->data, source, resolution.deadline);
                                 while (response && !session.closed && !resolution.canceled && Clock::now() < resolution.deadline) {
                                     auto queued = ingress.reply_route(*response);
-                                    if (!queued || *queued != socks5::UdpReplyStatus::busy) break;
+                                    if (!queued || *queued != net::associated_udp::UdpReplyStatus::busy) break;
                                     auto [error] = co_await io::timeout(ingress.wait_reply_space(),resolution.deadline);
                                     if (error) {
                                         if (!capy::is_timeout(error)) session.close();
@@ -380,8 +380,8 @@ namespace relay {
                             bool delivered = false, send_failed = false;
                             for (auto const& endpoint : endpoints) {
                                 if (endpoint.address().is_v6() && endpoint.address().to_v6().scope_id()) continue;
-                                socks5::UdpPeer candidate{endpoint.address().is_v4() ? std::uint8_t{1} : std::uint8_t{4}, {}, endpoint.port()};
-                                if (candidate.address_type == 1) { auto bytes = endpoint.address().to_v4().to_bytes(); std::ranges::copy(bytes, candidate.address.begin()); }
+                                net::associated_udp::UdpPeer candidate{endpoint.address().is_v4() ? std::uint8_t{4} : std::uint8_t{6}, {}, endpoint.port()};
+                                if (candidate.family == 4) { auto bytes = endpoint.address().to_v4().to_bytes(); std::ranges::copy(bytes, candidate.address.begin()); }
                                 else { auto bytes = endpoint.address().to_v6().to_bytes(); std::ranges::copy(bytes, candidate.address.begin()); }
                                 while (!session.closed && !resolution.canceled && Clock::now() < resolution.deadline) {
                                     auto sent = co_await ingress.send_selected(context, session.closed, candidate, selected, route_rule,
@@ -407,16 +407,19 @@ namespace relay {
     }
 
     namespace session_detail {
-        auto udp_associate(Session& session, io::io_context& context, rules::RouteProgram const& policy, socks5::Request const& request) -> capy::task<> {
+        auto udp_associate(Session& session, io::io_context& context, rules::RouteProgram const& policy,
+                           net::ProxyAddress const& request, plugin::ProxyRequest const& request_api,
+                           TrafficProtocol traffic) -> capy::task<> {
             using namespace session_udp_detail;
             auto remote = accepted_peer(session.client); auto local = accepted_local(session.client);
             bool ipv6 = remote.address().is_v6();
-            if (!remote.port() || local.address().is_v6() != ipv6 || (request.address_type != 1 && request.address_type != 4) ||
+            if (!remote.port() || local.address().is_v6() != ipv6 || request.family == net::ProxyAddressFamily::domain ||
                 (ipv6 && (remote.address().to_v6().scope_id() || local.address().to_v6().scope_id()))) {
-                (void)co_await reply(session.client, 8, {}, session); session.close(); session.done = true; co_return;
+                (void)co_await reply(request_api, session, 8); session.close(); session.done = true; co_return;
             }
-            socks5::UdpPeer tcp{ipv6 ? std::uint8_t{4} : std::uint8_t{1}, {}, remote.port()}, hint{request.address_type, {}, request.port};
-            socks5::UdpPeer bind{tcp.address_type, {}, 0};
+            auto const hint_type = request.family == net::ProxyAddressFamily::ipv4 ? std::uint8_t{4} : std::uint8_t{6};
+            net::associated_udp::UdpPeer tcp{ipv6 ? std::uint8_t{6} : std::uint8_t{4}, {}, remote.port()}, hint{hint_type, {}, request.port};
+            net::associated_udp::UdpPeer bind{tcp.family, {}, 0};
             if (ipv6) {
                 auto remote_bytes = remote.address().to_v6().to_bytes(); auto local_bytes = local.address().to_v6().to_bytes();
                 std::ranges::copy(remote_bytes, tcp.address.begin()); std::ranges::copy(local_bytes, bind.address.begin());
@@ -424,20 +427,20 @@ namespace relay {
                 auto remote_bytes = remote.address().to_v4().to_bytes(); auto local_bytes = local.address().to_v4().to_bytes();
                 std::ranges::copy(remote_bytes, tcp.address.begin()); std::ranges::copy(local_bytes, bind.address.begin());
             }
-            std::copy_n(request.address.begin(), request.address_length, hint.address.begin());
-            auto association = socks5::UdpAssociation::create(tcp, hint);
-            if (!association) { (void)co_await reply(session.client, 2, {}, session); session.close(); session.done = true; co_return; }
-            session.begin_traffic(TrafficProtocol::socks_udp, 0);
+            std::copy_n(request.bytes.begin(), request.length, hint.address.begin());
+            auto association = net::associated_udp::UdpAssociation::create(tcp, hint, request_api);
+            if (!association) { (void)co_await reply(request_api, session, 2); session.close(); session.done = true; co_return; }
+            session.begin_traffic(traffic, 0);
             session.select_traffic_path(ConnectPath::datagrams);
-            socks5::UdpIngress ingress(*association, policy, true, true, session.auth_user,
+            net::associated_udp::UdpIngress ingress(*association, policy, true, true, session.auth_user,
                 session.direct_tcp_options ? &session.direct_tcp_options->binding : nullptr,
-                true, socks5::UdpTrafficDelivery{&session, [](void* owner, bool upstream, std::size_t size, std::size_t outbound) noexcept {
+                true, net::associated_udp::UdpTrafficDelivery{&session, [](void* owner, bool upstream, std::size_t size, std::size_t outbound) noexcept {
                     static_cast<Session*>(owner)->count_traffic(upstream, size, outbound != 0, outbound);
                 }},
-                {&session, [](void* owner, bool, socks5::UdpSelection const& route) noexcept {
+                {&session, [](void* owner, bool, net::associated_udp::UdpSelection const& route) noexcept {
                     auto& current = *static_cast<Session*>(owner);
                     current.record_datagram_route(bool(current.ordered_tcp),
-                        {socks5::udp_endpoint(route.target), route.outbound, route.rule, route.predicate});
+                        {route.target, route.outbound, route.rule, route.predicate});
                 }});
             if (!session.ordered_tcp && !policy.has_dns_hijack() &&
                 !policy.uses_source_uid() && !policy.uses_process() &&
@@ -451,9 +454,9 @@ namespace relay {
             if (session.principal) ingress.set_byte_budget(session.principal->bytes());
 #ifdef NEXUS_ENABLE_FAKEIP
             if (session.fakeip) {
-                ingress.set_destination_filter(session.fakeip, [](void const* context, socks5::UdpPeer const& target) noexcept {
+                ingress.set_destination_filter(session.fakeip, [](void const* context, net::associated_udp::UdpPeer const& target) noexcept {
                     auto const& owner = *static_cast<dns::FakeIpShared const*>(context);
-                    auto address = std::span(target.address).first(target.address_type == 1 ? 4 : 16);
+                    auto address = std::span(target.address).first(target.family == 4 ? 4 : 16);
                     try { return bool(dns::validate_fakeip_resolution(owner, address)); }
                     catch (...) { return false; }
                 });
@@ -462,7 +465,7 @@ namespace relay {
             UotState uot_state;
             UdpResolution resolution;
             auto endpoint = ingress.open(bind);
-            if (!endpoint) { (void)co_await reply(session.client, 1, {}, session); session.close(); session.done = true; co_return; }
+            if (!endpoint) { (void)co_await reply(request_api, session, 1); session.close(); session.done = true; co_return; }
             io::endpoint bound;
             if (ipv6) bound = {io::ipv6_address(endpoint->address), endpoint->port};
             else {
@@ -471,7 +474,7 @@ namespace relay {
             }
             if (session.resources && session.resources->udp_advertise.port())
                 bound = {session.resources->udp_advertise.address(), endpoint->port};
-            if (!co_await reply(session.client, 0, bound, session)) {
+            if (!co_await reply(request_api, session, 0, bound)) {
                 ingress.close(); session.close(); session.done = true; co_return;
             }
             session.relaying = true;

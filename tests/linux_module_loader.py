@@ -111,6 +111,8 @@ async def verify_loader(binary, root, reject, running, build_fixture):
     stage.mkdir()
     host = stage / "nxd"
     os.link(root / "nxd", host)
+    socks = stage / "nxd-socks5.so"
+    socks.symlink_to(binary.with_name(socks.name))
     cfg = stage / "loader.kdl"
     installed = stage / "nxd-wireguard.so"
     dependency = stage / "nxd-openvpn.so"
@@ -149,7 +151,7 @@ async def verify_loader(binary, root, reject, running, build_fixture):
     cfg.write_text(original)
     subprocess.run([host, "check", "--config", cfg], check=True, timeout=5)
     async with running(host, cfg, proxy) as pid:
-        require_mappings(pid, installed, dependency)
+        require_mappings(pid, socks, installed, dependency)
         await reflect(proxy)
 
     alias = stage / "nxd-other.so"
@@ -196,7 +198,7 @@ async def verify_loader(binary, root, reject, running, build_fixture):
             for key, tag in zip(views, ("vpn", "other", "third", "fourth"), strict=True))
         cfg.write_text(document(proxy, declarations, endpoints, control=control))
         async with running(host, cfg, proxy) as pid:
-            require_mappings(pid, installed, dependency, ssh)
+            require_mappings(pid, socks, installed, dependency, ssh)
             await reflect(proxy)
             headers = {"Authorization": "Bearer " + token.read_text()}
             code, _, body = await asyncio.to_thread(http_req, admin, "GET", "/v1/endpoints", headers)
@@ -242,6 +244,8 @@ async def verify_listener(binary, root, reject, running, build_fixture):
     stage.mkdir()
     host = stage / "nxd"
     os.link(root / binary.name, host)
+    socks = stage / "nxd-socks5.so"
+    socks.symlink_to(binary.with_name(socks.name))
     plugin = build_fixture(stage / "nxd-openvpn.so", source="protocol_listener.cppm")
     cfg = stage / "gateway.kdl"
     declarations = f'libraries {{ - "gateway" path="{plugin}"; }}'
@@ -269,7 +273,7 @@ async def verify_listener(binary, root, reject, running, build_fixture):
             await reject(host, cfg, text.replace("echo #true", "echo #false"), "invalid IP listener option echo", "check")
             cfg.write_text(text)
             async with running(host, cfg, front) as pid:
-                require_mappings(pid, plugin)
+                require_mappings(pid, socks, plugin)
                 await check_listener(port, network == "tcp")
     print("Independent IP listener passed TCP drain, UDP peer routing and short-table rejection")
 
@@ -279,6 +283,8 @@ async def verify_quic_application(binary, root, reject, running, build_fixture):
     stage.mkdir()
     host = stage / "nxd"
     os.link(root / binary.name, host)
+    socks = stage / "nxd-socks5.so"
+    socks.symlink_to(binary.with_name(socks.name))
     image = build_fixture(stage / "nxd-tuic.so", source="protocol_quic_application.cppm")
     client, server = stage / "client.kdl", stage / "server.kdl"
     gateway = free_port(socket.SOCK_DGRAM)
@@ -325,7 +331,7 @@ routing {{ final "remote"; }}
         client.write_text(cfg)
         async with running(host, server, gateway) as sid, running(host, client, proxy) as pid:
             require_mappings(sid, image)
-            require_mappings(pid, image)
+            require_mappings(pid, socks, image)
             await reflect(proxy, (1, 63, 1017))
     print("Independent QUIC datagram application and short tables passed")
 
@@ -335,6 +341,8 @@ async def verify_mesh(binary, root, reject, running, build_fixture):
     stage.mkdir()
     host = stage / "nxd"
     os.link(root / binary.name, host)
+    socks = stage / "nxd-socks5.so"
+    socks.symlink_to(binary.with_name(socks.name))
     image = stage / "nxd-tailscale.so"
     gateway = free_port(socket.SOCK_DGRAM)
     proxy = free_port(socket.SOCK_STREAM)
@@ -401,7 +409,7 @@ async def verify_mesh(binary, root, reject, running, build_fixture):
         subprocess.run([host, "check", "--config", cfg], check=True, timeout=5)
         async with running(host, cfg, proxy) as pid:
             await region()
-            require_mappings(pid, image, wg)
+            require_mappings(pid, socks, image, wg)
             await check_listener(gateway, False)
 
     credential = cfg.with_name("identity.bin")

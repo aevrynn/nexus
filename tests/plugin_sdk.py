@@ -75,6 +75,9 @@ def verify_install_locations(host, standalone, library, tmp):
         import socket
         local = tmp / "nxd"
         shutil.copy2(host, local)
+        socks = host.with_name("nxd-socks5.so")
+        if not local.with_name(socks.name).exists():
+            shutil.copy2(socks, local.with_name(socks.name))
         module = tmp / "nxd-trojan.so"
         password = tmp / "password"
         password.write_text("test-only-password")
@@ -95,6 +98,7 @@ def verify_install_locations(host, standalone, library, tmp):
         program = prefix / "bin/nxd"
         program.parent.mkdir(parents=True)
         shutil.copy2(host, program)
+        shutil.copy2(socks, program.with_name(socks.name))
         for relative in ("bin", "lib64/nexus", "lib/nexus"):
             candidate = prefix / relative / module.name
             candidate.parent.mkdir(parents=True, exist_ok=True)
@@ -113,6 +117,9 @@ def verify_install_locations(host, standalone, library, tmp):
         from e2e_harness import nexus_process, reload_signal
         local = tmp / "nxd"
         shutil.copy2(host, local)
+        socks = host.with_name("nxd-socks5.so")
+        if not local.with_name(socks.name).exists():
+            shutil.copy2(socks, local.with_name(socks.name))
         module = tmp / "nxd-shadowsocks.so"
         server, _, client, _ = configs(tmp, "aes-128-gcm")
         shutil.copyfile(library, module)

@@ -35,13 +35,13 @@
 
 ### 宿主协议与随包插件
 
-[宿主协议包](../../src/protocols/mcpp.toml)提供[加载器](../../src/protocols/module_loader.cppm)、静态注册、描述符校验和共享密钥服务。SOCKS5 的握手和 UDP 封装仍在迁移中。旧 SNTP 实现只在显式启用 `ntp` 时编入。[剩余适配的边界](../decisions/0010-protocol-plugin-boundary.md#剩余适配的边界)
+[宿主协议包](../../src/protocols/mcpp.toml)提供[加载器](../../src/protocols/module_loader.cppm)、静态注册、描述符校验和共享密钥服务。旧 SNTP 实现只在显式启用 `ntp` 时编入。[剩余适配的边界](../decisions/0010-protocol-plugin-boundary.md#剩余适配的边界)
 
 [随包插件](../../plugins/)和宿主各自使用 C++26 命名模块。两者通过 [公开 C ABI](../../include/nexus/) 交互。动态入口 `nexus_protocol` 和静态入口返回相同格式的描述符。宿主按配置需要绑定角色。控制面通过[静态目录](../../src/app/runtime/protocol_catalog.cppm)枚举能力，无需执行插件。
 
 | 插件目录 | 协议 |
 | --- | --- |
-| [proxy](../../plugins/proxy/) | AnyTLS、Hysteria 2、Naive、Shadowsocks 2022、ShadowTLS、Snell、SOCKS5 出站、SSH、Trojan、TUIC、VLESS |
+| [proxy](../../plugins/proxy/) | AnyTLS、Hysteria 2、Naive、Shadowsocks 2022、ShadowTLS、Snell、SOCKS5、SSH、Trojan、TUIC、VLESS |
 | [vpn](../../plugins/vpn/) | MASQUE、NetBird、OpenConnect、OpenVPN、Tailscale、WireGuard |
 | [service](../../plugins/service/) | DERP、反向隧道、SSMAPI、Tor |
 | [transport](../../plugins/transport/) | FinalMask、gRPC、H2Mux、HTTP Upgrade、REALITY、SMUX、WebSocket、XHTTP |

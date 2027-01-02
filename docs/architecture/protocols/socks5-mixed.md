@@ -2,6 +2,8 @@
 
 SOCKS5 与 Mixed 入站已完整接入多后端生产运行时，支持 TCP `CONNECT`、UDP `ASSOCIATE`、可选用户名/密码认证（[RFC 1929](https://www.rfc-editor.org/rfc/rfc1929)）及同端口 HTTP/1.1 协议嗅探分流。协议依据为 [RFC 1928](https://www.rfc-editor.org/rfc/rfc1928) 与 [RFC 1929](https://www.rfc-editor.org/rfc/rfc1929)；HTTP 路径细则见[HTTP 代理线规](../http-proxy-spec.md)，完整配置与支持边界见[配置规范](../../configuration/spec.md)与[支持矩阵](../../planning/proxy-kernel-support-matrix.md)。
 
+协商、请求、应答和 UDP 线格式由同一个 C++ 插件实现。宿主借出握手缓冲、认证和方向队列，准入完成后保留预读载荷并走原有流转发。UDP 首次准入解码，路由重试和回包授权沿用宿主的通用地址表示。 [交互式请求角色](../../reference/protocol-plugins.md)
+
 ## Mixed 协议分流
 
 `mixed` 入站在同一 TCP 监听器上根据连接首字节进行有界无损识别：
@@ -24,7 +26,7 @@ Detect → Greeting → Method selected → [RFC 1929 Auth] → Request
 
 ## UDP ASSOCIATE 架构
 
-SOCKS5 `UDP ASSOCIATE` 在控制 TCP 连接的生命周期内维护独立的 UDP 关联（`socks5::UdpIngress` + `UdpAssociation`），并由 Corosio 事件驱动等待（`UdpIngress::wait`），无轮询定时空转：
+SOCKS5 `UDP ASSOCIATE` 在控制 TCP 连接的生命周期内维护独立的 UDP 关联（`net::associated_udp::UdpIngress` + `UdpAssociation`），并由 Corosio 事件驱动等待（`UdpIngress::wait`），无轮询定时空转：
 
 - **控制连接与关联绑定**：控制 TCP 连接持有唯一关联对象，绑定可达 UDP 端点并返回实际 `BND.ADDR/BND.PORT`；控制 TCP 结束或空闲超时（默认 300 秒）时立即关闭关联、排空异步任务并回收端口。
 - **源地址与端口防抢占**：按控制 TCP 对端 IP 约束 UDP 发送方（统一处理 IPv4 映射地址）；客户端请求端口为 0 时，在收到首个合法非分片数据报后学习其源端口，后续拒绝端口抢占。

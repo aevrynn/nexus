@@ -398,6 +398,7 @@ namespace relay {
                 this->policy.set_runtime_mode(this->runtime_mode);
                 this->credentials=parent.credentials;
                 this->inbound_plugin=parent.inbound_plugin;
+                this->proxy_request=parent.proxy_request;
                 this->plugin_tcp=parent.plugin_tcp;
                 this->plugin_udp=parent.plugin_udp;
                 this->keyed_directory=parent.keyed_directory;

@@ -1,56 +1,35 @@
-export module socks5;
+module;
+#include "../../../include/nexus/protocol_proxy_request.h"
+export module net.udp_association;
 import std;
+export import net.udp_socket;
 
-export namespace socks5 {
+export namespace net::associated_udp {
     enum class Status {
-        incomplete, accepted, invalid_version, invalid_reserved,
-        no_acceptable_method, unsupported_command, unsupported_address, invalid_address, unsupported_fragment, too_large,
+        incomplete, invalid_reserved, unsupported_address, invalid_address, unsupported_fragment, too_large,
         unauthorized_source, association_closed, target_capacity, send_in_progress, stale_send, token_exhausted
     };
 
-    struct Greeting {
-        Status status = Status::incomplete;
-        std::size_t consumed = 0;
-    };
+    using DatagramCodec = nx_proxy_request_v1;
 
-    struct Request {
-        Status status = Status::incomplete;
-        std::size_t consumed = 0;
-        std::uint8_t command = 0;
-        std::uint8_t address_type = 0;
-        std::array<std::uint8_t, 255> address{};
-        std::uint8_t address_length = 0;
-        std::uint16_t port = 0;
-    };
-
-    // Parse one frame without retaining or modifying the input. Trailing
-    // bytes belong to the next frame or the relayed application stream.
-    [[nodiscard]] auto parse_greeting(std::span<std::uint8_t const> input, std::uint8_t method = 0) noexcept -> Greeting;
-    // UDP is opt-in until the caller implements the association lifecycle.
-    [[nodiscard]] auto parse_request(std::span<std::uint8_t const> input, bool allow_udp = false) noexcept -> Request;
-
-    // DATA borrows the datagram input. FRAG must be zero; reassembly is not supported.
+    // The payload borrows the input datagram.
     struct UdpDatagram {
-        std::uint8_t address_type = 0;
+        std::uint8_t family = 255;
         std::array<std::uint8_t, 255> address{};
         std::uint8_t address_length = 0;
         std::uint16_t port = 0;
         std::span<std::uint8_t const> data;
     };
-    [[nodiscard]] auto parse_udp_datagram(std::span<std::uint8_t const> input) noexcept -> std::expected<UdpDatagram, Status>;
-    // Caller owns the encoded datagram and applies transport-specific size limits.
-    // The wire buffer is reused. Payload storage must not overlap it.
-    [[nodiscard]] auto encode_udp_datagram_into(std::vector<std::uint8_t>& wire,UdpDatagram const& packet)
-        -> std::expected<void,Status>;
-    [[nodiscard]] auto encode_udp_datagram(UdpDatagram const& packet) -> std::expected<std::vector<std::uint8_t>, Status>;
+    [[nodiscard]] auto parse_udp_datagram(DatagramCodec const&, std::span<std::uint8_t const>)
+        noexcept -> std::expected<UdpDatagram, Status>;
+    [[nodiscard]] auto encode_udp_header(DatagramCodec const&, UdpDatagram const&, std::span<std::uint8_t>)
+        noexcept -> std::expected<std::size_t, Status>;
+    [[nodiscard]] auto encode_udp_datagram_into(DatagramCodec const&, std::vector<std::uint8_t>&,
+        UdpDatagram const&, std::size_t max_wire = 65527) -> std::expected<void, Status>;
+    [[nodiscard]] auto encode_udp_datagram(DatagramCodec const&, UdpDatagram const&, std::size_t max_wire = 65527)
+        -> std::expected<std::vector<std::uint8_t>, Status>;
 
-    struct UdpPeer {
-        // Address types 1 and 4 only. IPv4 uses the first four bytes and zeros the rest.
-        std::uint8_t address_type = 0;
-        std::array<std::uint8_t,16> address{};
-        std::uint16_t port = 0;
-        auto operator==(UdpPeer const&) const -> bool = default;
-    };
+    using UdpPeer = net::UdpEndpoint;
     // One TCP control connection owns this state. Callers normalize mapped
     // addresses before creation and admission, and serialize all operations.
     class UdpAssociation {
@@ -59,21 +38,22 @@ export namespace socks5 {
             std::uint64_t pending=0, last_send=0;
             bool confirmed=false, replacing=false;
         };
+        DatagramCodec const& codec_;
         UdpPeer peer_;
         std::array<Target,64> targets_{};
         std::size_t target_count_ = 0;
         std::uint64_t next_token_ = 1;
         bool closed_ = false, client_seen_ = false;
-        explicit UdpAssociation(UdpPeer peer) : peer_(peer) {}
+        explicit UdpAssociation(UdpPeer peer, DatagramCodec const& codec) : codec_(codec), peer_(peer) {}
     public:
         UdpAssociation(UdpAssociation const&) = delete;
         auto operator=(UdpAssociation const&) -> UdpAssociation& = delete;
         UdpAssociation(UdpAssociation&& other) noexcept
-            : peer_(other.peer_), targets_(other.targets_), target_count_(other.target_count_), next_token_(other.next_token_),
+            : codec_(other.codec_), peer_(other.peer_), targets_(other.targets_), target_count_(other.target_count_), next_token_(other.next_token_),
               closed_(std::exchange(other.closed_,true)), client_seen_(other.client_seen_) {}
         auto operator=(UdpAssociation&&) -> UdpAssociation& = delete;
         // Hint address may be unspecified; any specified address must match the TCP peer.
-        [[nodiscard]] static auto create(UdpPeer tcp_peer, UdpPeer hint) noexcept -> std::expected<UdpAssociation,Status>;
+        [[nodiscard]] static auto create(UdpPeer tcp_peer, UdpPeer hint, DatagramCodec const& codec) noexcept -> std::expected<UdpAssociation,Status>;
         // An unknown port is learned only after a complete, unfragmented packet parses.
         [[nodiscard]] auto admit(UdpPeer source, std::span<std::uint8_t const> input) noexcept -> std::expected<UdpDatagram,Status>;
         // Do not move while operations borrow this object. Reserve before an
@@ -90,6 +70,7 @@ export namespace socks5 {
             if (closed_ || !client_seen_) return {};
             return peer_;
         }
+        [[nodiscard]] auto codec() const noexcept -> DatagramCodec const& { return codec_; }
         [[nodiscard]] auto closed() const noexcept -> bool { return closed_; }
         auto close() noexcept -> void { closed_=true; }
     };

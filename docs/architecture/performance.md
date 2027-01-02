@@ -97,7 +97,7 @@ TUIC 与 Hysteria 2 共用 [QUIC 宿主](../../src/relay/quic/quic_application_h
 
 ## 3. SOCKS5 UDP 内联直连 IPv4/IPv6 快路径
 
-在 `udp_associate()`（`src/relay/session/session_udp_route.cpp`）中，当会话满足全部静态前提（未启用有序嗅探/路由 `ordered_tcp`、无 DNS 劫持、无进程/UID/网络监控/FakeIP/反向缓存及扩展元数据依赖）时，为 `socks5::UdpIngress` 启用 `set_inline_ip_route(true)`（`src/protocols/proxy/socks5/udp_ingress.cpp`）：
+在 `udp_associate()`（`src/relay/session/session_udp_route.cpp`）中，当会话满足全部静态前提（未启用有序嗅探/路由 `ordered_tcp`、无 DNS 劫持、无进程/UID/网络监控/FakeIP/反向缓存及扩展元数据依赖）时，为 `net::associated_udp::UdpIngress` 启用 `set_inline_ip_route(true)`（`src/net/socket/associated_udp_ingress.cpp`）：
 
 - 直连 IPv4/IPv6 目标的数据报在 `UdpIngress::step()` 内同步完成 `udp_select()` 规则评估、配额扣减、流量统计与直连发包，零额外协程切换与堆分配；
 - 规则语义与常规路径完全一致：命中代理出站、域名目标（`address_type == 3`）或处于回放/前瞻状态的数据报自动落入既有异步路由与 UoT 转发通道。
@@ -138,7 +138,7 @@ TLS 服务端证书链验签路径（`src/net/tls/certificate/certificate_trust.
   - 流式 UDP 直连回包在首次直连时启动。Linux 通过一个 epoll 描述符监听两个地址族，空闲等待期间归还 64 KiB 接收缓冲。XUDP 使用自己的读取器，只有普通分帧隧道需要额外的 16 KiB 读取缓冲。
   - XUDP 连续读取帧、排空就绪回复。向 IP 地址发送时复用接纳帧时获取的锁，域名解析和等待重试前释放锁。SOCKS5 隧道回包槽被占用时等待空位通知，关闭关联或切换隧道也会唤醒等待方。
 - **工作线程的空闲缓冲回收**（`src/base/platform/socket_protect.cpp`、`src/relay/server/server_runtime.cpp`、`src/app/runtime/proxy_run.cppm`）
-  - `platform::register_thread_reclaim_hook` 在每线程的定长表中登记回收钩子。[线程字节池](../../src/base/platform/byte_pool.cppm)供[流转发](../../src/net/socket/stream_relay.cppm)、[TLS 应用 I/O](../../src/net/tls/io/corosio_application_io.cppm) 和[原生数据报过滤器](../../src/relay/udp/packet_filter.cppm)等路径使用。各池只回收已归还的缓冲。[数据报收发 Slab](../../src/net/socket/datagram_driver_io.cppm) 和 [SOCKS5 UDP 回包缓冲](../../src/protocols/proxy/socks5/udp_alias_relay.cpp)各自注册回收钩子。
+  - `platform::register_thread_reclaim_hook` 在每线程的定长表中登记回收钩子。[线程字节池](../../src/base/platform/byte_pool.cppm)供[流转发](../../src/net/socket/stream_relay.cppm)、[TLS 应用 I/O](../../src/net/tls/io/corosio_application_io.cppm) 和[原生数据报过滤器](../../src/relay/udp/packet_filter.cppm)等路径使用。各池只回收已归还的缓冲。[数据报收发 Slab](../../src/net/socket/datagram_driver_io.cppm) 和 [SOCKS5 UDP 回包缓冲](../../src/net/socket/associated_udp_replies.cpp)各自注册回收钩子。
   - 工作线程定期回收 `DirectBufferPool` 和 `SplicePipePool` 的空闲项。当两个池都没有闲置项、最近一次会话活动或数量变化已过去至少 250 ms 时，工作线程调用一次 `platform::reclaim_thread_buffers()`。新的活动会重新启用这次回收。内存压力处理也可直接触发线程回收钩子。
   - Linux 发行包使用 glibc 的系统分配器，Android 转发程序使用 Bionic 的系统分配器。释放线程缓冲后，分配器决定哪些页面归还系统。排查 RSS 时应同时记录活跃会话数和各池的空闲项。
 

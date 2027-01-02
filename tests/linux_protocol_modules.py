@@ -151,7 +151,7 @@ routing {{ final "upstream"; }}
             loaded(pid, name)
     cfg.write_text(text.replace(tor, 'outbounds { direct "upstream"; }'))
     async with running(binary, cfg, port) as pid:
-        expect(mapped_modules(pid), set())
+        expect(mapped_modules(pid), {"nxd-socks5.so"})
 
 
 async def verify_openvpn_server(binary, root, reject, running, loaded):
@@ -202,12 +202,18 @@ async def verify_protocol_modules(binary, root, reject, running, client_config, 
     # Keep packaged modules intact. Missing and incompatible module tests
     # use an isolated copy of the executable with a fresh loader per run.
     shutil.copy2(binary, root / "nxd")
+    socks = binary.with_name("nxd-socks5.so")
+    (root / socks.name).symlink_to(socks)
     observed = {}
 
     def loaded(pid, name, *dependencies):
         images = {binary.with_name(module) for module in (name, *dependencies)}
+        # Observe packaged identity exactly, accounting for the listener
+        # only in processes configured with the generic SOCKS5 front end.
+        if socks.name in mapped_modules(pid):
+            images.add(socks)
         require_mappings(pid, *images)
-        expect(observed.setdefault(name, images), images)
+        observed.setdefault(name, set()).update(images)
 
     await verify_leaf_modules(binary, root, reject, running, loaded)
     await verify_openvpn_server(binary, root, reject, running, loaded)
@@ -252,7 +258,7 @@ routing {{ final "direct"; }}
         candidate.symlink_to(binary.with_name(candidate.name).resolve())
         try:
             expect(capabilities()["trojan"]["state"], "present")
-            expect(mapped_modules(pid), set())
+            expect(mapped_modules(pid), {"nxd-socks5.so"})
         finally:
             candidate.unlink()
 
@@ -433,13 +439,16 @@ services {{ reverse "edge" {{
                 expose-host "{HOST}"; expose-port 0; }}
 }} }}
 """, port)
-    await verify(binary, "socks5", local + f"""
+    socks_outbound = local.replace("socks5", "http") + f"""
 outbounds {{
     direct
     socks5 "upstream" {{ server host="{HOST}" port=9; udp #true; }}
 }}
 routing {{ final "upstream"; }}
-""", port)
+"""
+    (root / socks.name).unlink()
+    await verify(binary, "socks5", socks_outbound, port)
+    (root / socks.name).symlink_to(socks)
 
     # Server and client adapters share one module. The host must not load
     # unrelated listeners when a single QUIC service is configured.

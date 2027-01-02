@@ -262,10 +262,12 @@ namespace relay {
     auto serve_redirect_dns(Session&, io::io_context&, std::span<std::uint8_t const>, Clock::time_point) -> capy::task<>;
     auto serve_transparent_tcp(Session&, io::io_context&, rules::RouteProgram const&, io::endpoint listener, bool tproxy,
         bool dns, TcpSetupObserver const*) -> capy::task<>;
-    enum class ProxyHandshake { socks5, mixed, http };
+    enum class ProxyHandshake { plugin, mixed, http };
+    struct ProxyTraffic { TrafficProtocol tcp, udp; };
 
     auto handshake(Session& session, io::io_context& context,
-        rules::RouteProgram const& policy, ProxyHandshake mode, std::optional<Credentials> const& credentials) -> capy::task<>;
+        rules::RouteProgram const& policy, ProxyHandshake mode, std::optional<Credentials> const& credentials,
+        plugin::ProxyRequest const* request, ProxyTraffic traffic) -> capy::task<>;
     auto relay_splice(Session&, bool) -> capy::task<std::optional<bool>>;
 
     // Preserve the infrastructure FakeIP exclusion for cached numeric hosts.

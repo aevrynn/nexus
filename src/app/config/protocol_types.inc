@@ -1,6 +1,6 @@
 // Generated from plugins/plugins.toml by scripts/generate-protocol-manifest.py.
         static constexpr std::array<std::string_view, 18> inbound_types{
-            "socks5", "mixed", "http", "fixed-tcp", "fixed-udp", "redirect", "tproxy", "tun", "snell",
+            "mixed", "http", "fixed-tcp", "fixed-udp", "redirect", "tproxy", "tun", "socks5", "snell",
             "shadowtls", "masque", "vless", "trojan", "anytls", "naive", "tuic", "hysteria2", "shadowsocks"
         };
         static constexpr std::array<std::string_view, 19> outbound_types{

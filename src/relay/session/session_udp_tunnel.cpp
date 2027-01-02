@@ -8,14 +8,14 @@ import capy;
 import corosio;
 import net.datagram_frame;
 import net.lazy_readers;
-import socks5;
-import socks5.udp_ingress;
-import socks5.udp_route;
+import net.udp_association;
+import net.associated_udp_ingress;
+import net.associated_udp_route;
 import net.packet_channel;
 import crypto;
 
 namespace relay::session_udp_detail {
-    auto uot_sender(Session& session, io::io_context& context, socks5::UdpIngress& ingress, UotState& state)
+    auto uot_sender(Session& session, io::io_context& context, net::associated_udp::UdpIngress& ingress, UotState& state)
         -> capy::task<capy::results<>> {
         try {
             std::optional<Clock::time_point> retry_deadline;
@@ -68,7 +68,7 @@ namespace relay::session_udp_detail {
                     if (!sel) { ingress.complete_tunnel(); continue; }
                     index = state.routed.soft_cap() + sel->index; evicted = sel->evicted;
                 } else {
-                    auto key = (static_cast<std::uint64_t>(outbound) << 1) | (!factory.packet_dual_family && target.address_type == 4 ? 1u : 0u);
+                    auto key = (static_cast<std::uint64_t>(outbound) << 1) | (!factory.packet_dual_family && target.family == 6 ? 1u : 0u);
                     auto sel = state.routed.select_or_evict(key, cancel_victim);
                     if (!sel) { ingress.complete_tunnel(); continue; }
                     index = sel->index; evicted = sel->evicted;
@@ -157,7 +157,7 @@ namespace relay::session_udp_detail {
                 if (!net::encode_datagram_into(tx_frame, slot.framing, packet_address(target), packet->packet.data)) {
                     ingress.complete_tunnel(); continue;
                 }
-                auto token = slot.authorization.begin(socks5::udp_endpoint(target));
+                auto token = slot.authorization.begin(target);
                 if (!token) { ingress.complete_tunnel(); continue; }
                 if (Clock::now() >= *state.active_deadline) {
                     (void)slot.authorization.finish(*token, false); session.close(); break;
@@ -177,7 +177,7 @@ namespace relay::session_udp_detail {
         } catch (...) { state.cancel(); session.close(); throw; }
     }
 
-    auto uot_reader(Session& session, socks5::UdpIngress& ingress, UotState& state, std::size_t index)
+    auto uot_reader(Session& session, net::associated_udp::UdpIngress& ingress, UotState& state, std::size_t index)
         -> capy::task<capy::results<>> {
         try {
 #ifdef NEXUS_ENABLE_FAKEIP
@@ -196,12 +196,12 @@ namespace relay::session_udp_detail {
                         auto reply = co_await slot.channel->read();
                         if (!reply) { if (!slot.rotating) session.close(); break; }
                         if (reply->address.family == net::ProxyAddressFamily::domain) { session.close(); break; }
-                        socks5::UdpPeer source{reply->address.family == net::ProxyAddressFamily::ipv4 ? std::uint8_t{1} : std::uint8_t{4}, {}, reply->address.port};
+                        net::associated_udp::UdpPeer source{reply->address.family == net::ProxyAddressFamily::ipv4 ? std::uint8_t{4} : std::uint8_t{6}, {}, reply->address.port};
                         std::copy_n(reply->address.bytes.begin(), reply->address.length, source.address.begin());
                         while (!slot.rotating && !session.closed) {
                             auto queued = ingress.queue_tunnel_reply(source, reply->payload, slot.outbound);
                             if (!queued) { session.close(); break; }
-                            if (*queued != socks5::UdpReplyStatus::busy) break;
+                            if (*queued != net::associated_udp::UdpReplyStatus::busy) break;
                             auto [error] = co_await ingress.wait_reply_space();
                             if (error) { session.close(); break; }
                         }
