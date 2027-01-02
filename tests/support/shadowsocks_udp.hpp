@@ -14,6 +14,17 @@ namespace ss_test {
     inline constexpr std::string_view aes256 = "2022-blake3-aes-256-gcm";
     inline constexpr std::string_view chacha = "2022-blake3-chacha20-poly1305";
 
+    [[nodiscard]] inline auto packet_destination(View address) -> std::optional<nx_destination> {
+        if (address.empty() || ss2022::address_size(address) != address.size() || !ss2022::port(address)) return {};
+        auto first = address.front();
+        auto host = address.subspan(first == 3 ? 2 : 1);
+        host = host.first(host.size() - 2);
+        nx_destination target{.network = NX_UDP, .family = first == 1 ? std::uint8_t{4} : first == 4 ? std::uint8_t{6} : std::uint8_t{0},
+                              .length = static_cast<std::uint8_t>(host.size()), .port = ss2022::port(address)};
+        std::ranges::copy(host, target.host);
+        return target;
+    }
+
     struct Datagram {
         Bytes address, payload;
     };
@@ -52,17 +63,13 @@ namespace ss_test {
         [[nodiscard]] auto request(View address, View payload, Time now, std::uint64_t wall, Bytes wire = {})
             -> Result<Bytes> {
             if (!session_) return std::unexpected(Error::state);
-            if (address.empty() || address.size() > ss2022::max_address ||
-                payload.size() > ss2022::max_body - 2 - address.size()) return std::unexpected(Error::length);
+            auto target = packet_destination(address);
+            if (!target || payload.size() > ss2022::max_body) return std::unexpected(Error::length);
             sample(now, wall);
-            next_ = id_ + (address.front() == 4);
-            Bytes frame(address.begin(), address.end());
-            frame.resize(address.size() + 2);
-            ss2022::write_be(frame.data() + address.size(), static_cast<std::uint16_t>(payload.size()));
-            frame.append_range(payload);
-            wire.resize(std::min(ss2022::max_body, frame.size() + ss2022::packets.overhead));
+            next_ = id_ + (target->family == 6);
+            wire.resize(std::min(ss2022::max_body, target->length + payload.size() + ss2022::packets.overhead));
             nx_buffer out{wire.data(), wire.size(), 0, 0};
-            if (ss2022::packets.encode(session_.get(), frame.data(), frame.size(), &out) != NX_READY ||
+            if (ss2022::packets.encode(session_.get(), &*target, payload.data(), payload.size(), &out) != NX_READY ||
                 !nx_buffer_valid(&out) || out.offset) return std::unexpected(Error::state);
             wire.resize(out.length);
             return wire;
@@ -73,15 +80,20 @@ namespace ss_test {
             sample(now, wall);
             Bytes wire(input.begin(), input.end());
             nx_buffer out{wire.data(), wire.size(), 0, wire.size()};
-            auto status = ss2022::packets.decode(session_.get(), &out);
+            nx_destination source{};
+            auto status = ss2022::packets.decode(session_.get(), &out, &source);
             if (status != NX_READY || !nx_buffer_valid(&out))
                 return std::unexpected(status == NX_PACKET_DROP ? Error::rejected : Error::state);
-            auto frame = View{wire}.subspan(out.offset, out.length);
-            auto size = ss2022::address_size(frame);
-            if (!size || frame.size() < size + 2 ||
-                ss2022::read_be<std::uint16_t>(frame.data() + size) != frame.size() - size - 2)
-                return std::unexpected(Error::length);
-            return Datagram{Bytes(frame.begin(), frame.begin() + size), Bytes(frame.begin() + size + 2, frame.end())};
+            if (source.network != NX_UDP || !source.port || !source.length ||
+                (source.family && !(source.family == 4 && source.length == 4) &&
+                                  !(source.family == 6 && source.length == 16))) return std::unexpected(Error::address);
+            Bytes address{source.family == 4 ? std::uint8_t{1} : source.family == 6 ? std::uint8_t{4} : std::uint8_t{3}};
+            if (!source.family) address.push_back(source.length);
+            address.insert(address.end(), source.host, source.host + source.length);
+            address.push_back(static_cast<std::uint8_t>(source.port >> 8));
+            address.push_back(static_cast<std::uint8_t>(source.port));
+            auto payload = View{wire}.subspan(out.offset, out.length);
+            return Datagram{std::move(address), Bytes(payload.begin(), payload.end())};
         }
     };
 }

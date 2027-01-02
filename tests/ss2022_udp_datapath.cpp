@@ -344,11 +344,12 @@ namespace {
         auto cfg = ss::Profile::create(crypto, NX_OUTBOUND, NX_PACKET_NATIVE, views);
         require(cfg.has_value(), "cache test profile");
         std::unique_ptr<void, decltype(&ss::destroy_packets)> client(ss::packets.open(cfg->get()), ss::destroy_packets);
-        auto start = [&](Bytes input) {
-            input.insert(input.end(), {0,0});
-            Bytes storage(input.size() + ss::packets.overhead);
+        auto start = [&](Bytes const& input) {
+            auto target = packet_destination(input);
+            require(target.has_value(), "valid packet target");
+            Bytes storage(target->length + ss::packets.overhead);
             nx_buffer buffer{storage.data(),storage.size(),0,0};
-            require(client && ss::packets.encode(client.get(), input.data(), input.size(), &buffer) == NX_READY,
+            require(client && ss::packets.encode(client.get(), &*target, nullptr, 0, &buffer) == NX_READY,
                 "start packet association");
         };
         Bytes v6(19);
@@ -366,7 +367,8 @@ namespace {
         };
         auto receive = [&](Bytes wire) {
             nx_buffer packet{wire.data(),wire.size(),0,wire.size()};
-            return ss::packets.decode(client.get(), &packet);
+            nx_destination source{};
+            return ss::packets.decode(client.get(), &packet, &source);
         };
         auto a = response(1,0);
         require(receive(a) == NX_READY && receive(response(2,0)) == NX_READY && derived == 2,
