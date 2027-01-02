@@ -98,7 +98,7 @@ namespace snell {
         auto hello = std::min<std::size_t>(record.size(), cfg.server ? 16384 : 1024);
         auto prefix = cfg.server ? 107 : 217 + host.size();
         if (out.size() < prefix + hello) return std::unexpected(Error::size);
-        auto now = cfg.services.wall_seconds();
+        auto now = nx_key_wall_seconds(&cfg.services);
         if (now < 0) return std::unexpected(Error::policy);
         auto size = cfg.server ? 91 : 212 + host.size() + hello;
         out[0] = 22;

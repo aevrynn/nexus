@@ -169,6 +169,7 @@ auto NamedHttpClient::create(config::Config const& source,std::string_view name,
     auto profile=tls::ClientProfile::load(destination.host,selected->ca_file,
         exchange==KeyExchange::x25519 ? 0x001d : 0x11ec,exchange==KeyExchange::x25519_mlkem768_only,offer);
     if (!profile) return std::unexpected(std::move(profile.error()));
+    profile->wall_clock = source.wall_clock;
     auto shaped=tls::ShapedClientProfile::create(std::move(*profile),selected->fingerprint,selected->record_size_limit);
     if (!shaped) return std::unexpected(std::move(shaped.error()));
 

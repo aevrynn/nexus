@@ -2,6 +2,7 @@ module;
 #include "../../../include/nexus/protocol_quic_profile.h"
 module relay;
 import std;
+import platform.wall_clock;
 import proxy.v5;
 import relay.quic_application_client;
 import relay.quic_application_client_profile;
@@ -360,7 +361,8 @@ namespace relay {
             }
         };
     }
-    auto make_quic_application_factory(config::QuicAppOutbound const& cfg, bool dns_available)
+    auto make_quic_application_factory(config::QuicAppOutbound const& cfg, bool dns_available,
+                                       std::shared_ptr<platform::WallClock> const& clock)
         -> std::expected<TunnelFactory, std::string> {
         auto const& options = cfg.tcp_options;
         if (cfg.host.empty() || !cfg.port || !cfg.connect_timeout_ms || cfg.connect_timeout_ms > 3600000 ||
@@ -368,7 +370,7 @@ namespace relay {
             return std::unexpected("invalid QUIC application dial options");
         auto ech = quic_ech::Profile::load(cfg.ech, cfg.server_name, dns_available);
         if (!ech) return std::unexpected(ech.error());
-        auto client = quic_app::ClientProfile::load(cfg);
+        auto client = quic_app::ClientProfile::load(cfg, clock);
         if (!client) return std::unexpected(client.error());
         auto const& binding = (*client)->binding();
         auto const& settings = binding.settings;

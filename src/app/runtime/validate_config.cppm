@@ -96,9 +96,6 @@ export namespace cli {
         -> std::expected<void, std::string> {
         auto cfg = config::parse_kdl(input);
         if (!cfg) return std::unexpected(cfg.error());
-#ifndef NEXUS_ENABLE_NTP
-        if (cfg->ntp) return std::unexpected("NTP is not available in this build");
-#endif
         route_config::RuleFileInput rule_input(path,true);
         if (cfg->dns) {
             if (auto loaded=route_config::load_dns_rules(*cfg->dns, rule_input, cfg->state); !loaded) return std::unexpected(loaded.error());
@@ -124,7 +121,7 @@ export namespace cli {
                     return std::unexpected(service.name + ": control-http-service is unavailable in this build");
 #endif
                 }
-                auto loaded = relay::plugin::load_service(service.spec);
+                auto loaded = relay::plugin::load_service(service.spec, service.clock_source);
                 if (!loaded) return std::unexpected(service.name + ": " + loaded.error());
                 auto const& profile = **loaded;
 #ifndef MCPP_FEATURE_SERVICE_CONTROL

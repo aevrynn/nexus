@@ -31,20 +31,22 @@ export namespace tls::detail {
 
     struct HandshakeTime {
         std::uint64_t now, end;
-        std::int64_t verification;
 
         static auto current(ConnectClock::time_point deadline) -> std::expected<HandshakeTime, ConnectResult> {
             using namespace std::chrono;
             auto const now = duration_cast<milliseconds>(ConnectClock::now().time_since_epoch()).count();
             auto const end = duration_cast<milliseconds>(deadline.time_since_epoch()).count();
-            auto const seconds = platform::calibrated_wall_seconds();
-            if (seconds < 0) return std::unexpected(ConnectResult::failed);
             if (now < 0 || end <= now) return std::unexpected(ConnectResult::timeout);
-            return HandshakeTime{static_cast<std::uint64_t>(now), static_cast<std::uint64_t>(end), seconds};
+            return HandshakeTime{static_cast<std::uint64_t>(now), static_cast<std::uint64_t>(end)};
         }
 
         auto begin(this HandshakeTime const& self, auto const& profile, corosio::endpoint const* ep,
                    quic::EchConfig const* ech) -> Handshake {
+            platform::WallClock const* clock = nullptr;
+            if constexpr (requires { profile.wall_clock.get(); }) clock = profile.wall_clock.get();
+            if constexpr (requires { profile.profile().wall_clock.get(); }) clock = profile.profile().wall_clock.get();
+            auto verification = platform::WallClock::seconds(clock);
+            if (verification < 0) return std::unexpected("invalid wall time");
             std::array<std::uint8_t, 19> peer{};
             if (ep) {
                 peer[0] = ep->is_v4() ? 4 : 6;
@@ -54,11 +56,10 @@ export namespace tls::detail {
                 else std::ranges::copy(ep->address().to_v6().to_bytes(), peer.begin() + 3);
             }
             using Target = std::span<std::uint8_t const>;
-            return profile.handshake(self.now, self.end, self.verification, ep ? Target(peer) : Target{}, ech);
+            return profile.handshake(self.now, self.end, verification, ep ? Target(peer) : Target{}, ech);
         }
     };
-    // DoT and DoH already have a concrete upstream. No resolve operation or
-    // transient vector is needed, even for the delayed Fast Open handshake.
+    // DoT and DoH already have a concrete upstream.
     struct FixedPeer {
         corosio::endpoint endpoint;
         auto cancel() noexcept -> void {}
@@ -71,8 +72,7 @@ export namespace tls::detail {
     };
     template<> struct Resolution<FixedPeer> {};
 
-    // Resolver owns a cancellable query slot and returns all node candidates
-    // under this one deadline. Protocol authentication starts after TLS.
+    // Resolver returns all node candidates under the same deadline.
     template<class Resolver,class Profile>
     class PhysicalConnector {
         corosio::io_context& context_;

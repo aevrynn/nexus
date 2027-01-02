@@ -2,6 +2,7 @@ module;
 #include "../../../include/nexus/protocol_secure_stream.h"
 module relay.plugin;
 import std;
+import platform.wall_clock;
 import capy;
 import relay.plugin_io;
 #ifdef NEXUS_PLUGIN_TLS
@@ -33,8 +34,7 @@ namespace relay::plugin {
             }
             auto peer = ip ? ip->view() : Input{reinterpret_cast<std::uint8_t const*>(profile.server_name.data()),
                                                profile.server_name.size()};
-            auto now = std::chrono::duration_cast<std::chrono::seconds>(
-                std::chrono::system_clock::now().time_since_epoch()).count();
+            auto now = platform::WallClock::seconds(profile.wall_clock.get());
             auto handshake = tls::ClientSessionHandshake::create(
                 std::move(shaped->hello), shaped->initial_groups(), profile.anchors,
                 ip ? tls::PeerNameKind::ip : tls::PeerNameKind::dns, peer, now);

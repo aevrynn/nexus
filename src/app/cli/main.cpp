@@ -103,9 +103,6 @@ namespace {
 #ifdef NEXUS_ENABLE_KTLS
         features.push_back("ktls");
 #endif
-#ifdef NEXUS_ENABLE_NTP
-        features.push_back("ntp");
-#endif
 #ifdef NEXUS_ENABLE_OPENVPN
         features.push_back("openvpn");
 #endif

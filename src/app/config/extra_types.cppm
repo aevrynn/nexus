@@ -13,13 +13,6 @@ export namespace config {
         bool system_store = false;
     };
 
-    struct NtpConfig {
-        std::string host;
-        std::uint16_t port = 123;
-        std::uint32_t interval_ms = 1800000;
-        std::uint32_t timeout_ms = 5000;
-    };
-
     struct PortRange {
         std::uint16_t first = 0, last = 0;
         auto operator==(PortRange const&) const -> bool = default;

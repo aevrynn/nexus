@@ -378,7 +378,7 @@ namespace cli {
         slot->detour_index = ep.detour_index();
         if (auto plugin = std::get_if<config::PluginEndpoint>(&ep.config);
             plugin && plugin->spec.host && plugin->spec.host->index) slot->detour_index = plugin->spec.host->index;
-        auto prepared = relay::prepare_ip_port(ep, true);
+        auto prepared = relay::prepare_ip_port(ep, true, nullptr, cfg.wall_clock);
         if (!prepared) return std::unexpected(ep.name + ": " + prepared.error());
         if (!*prepared) return std::unexpected("system TUN unavailable for endpoint '" + ep.name + "'");
         slot->port = std::move(*prepared);

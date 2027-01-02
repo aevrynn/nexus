@@ -1,6 +1,7 @@
 // Disabled implementation for EndpointKind::ip_listener when the ip-listener feature is disabled.
 module cli.ip_listener;
 import std;
+import platform.wall_clock;
 import config;
 import logging.cli;
 
@@ -23,7 +24,7 @@ namespace cli {
 
     auto IpListenerRuntime::configure_endpoint(std::string_view, config::IpListenerEndpoint const&,
                                                   logging::Runtime const*,
-                                                  std::shared_ptr<IpListenerPacketHooks>)
+                                                  std::shared_ptr<IpListenerPacketHooks>, std::shared_ptr<platform::WallClock> const&)
         -> std::expected<std::size_t, std::string> {
         return std::unexpected("IP listener requires the ip-listener build feature");
     }

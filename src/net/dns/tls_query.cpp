@@ -1,5 +1,6 @@
 module dns.tls_query;
 import std;
+import platform.wall_clock;
 import proxy.v5;
 import dns.corosio_query;
 import dns.input_budget;
@@ -470,10 +471,11 @@ namespace dns {
     }
 
     auto make_tls_query(std::string_view server_name,std::string_view ca_file,platform::TcpSocketOptions options,
-        std::chrono::milliseconds connect_timeout)
+        std::chrono::milliseconds connect_timeout, std::shared_ptr<platform::WallClock> const& clock)
         -> std::expected<detail::ProtectedQuery,std::string> {
         auto profile=tls::ClientProfile::load(server_name,ca_file,0x001d,false,{});
         if (!profile) return std::unexpected(std::move(profile.error()));
+        profile->wall_clock = clock;
         if (options.tcp_fast_open.value_or(false)) {
             auto factory=[profile=std::move(*profile),options=std::move(options)](dot_detail::Io& context,dot_detail::Endpoint endpoint)
                 -> TlsDnsStream {

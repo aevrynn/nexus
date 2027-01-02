@@ -24,17 +24,18 @@ namespace relay::quic_app {
         -> std::expected<void, tls::CertificateTrustError> {
         auto kind = profile_.ip_ ? tls::PeerNameKind::ip : tls::PeerNameKind::dns;
         return tls::verify_server_certificate_chain(chain, profile_.tls_.anchors, kind, profile_.identity(),
-            platform::calibrated_wall_seconds(), profile_.tls_.certificate_pins);
+            platform::WallClock::seconds(profile_.tls_.wall_clock.get()), profile_.tls_.certificate_pins);
     }
 
     auto ClientProfile::CertificatePolicy::verify_outer_dns(std::span<Bytes const> chain, std::string_view dns_name) const
         -> std::expected<void, tls::CertificateTrustError> {
         auto name = Bytes(reinterpret_cast<Byte const*>(dns_name.data()), dns_name.size());
         return tls::verify_server_certificate_chain(chain, profile_.tls_.anchors, tls::PeerNameKind::dns, name,
-            platform::calibrated_wall_seconds());
+            platform::WallClock::seconds(profile_.tls_.wall_clock.get()));
     }
 
-    auto ClientProfile::load(config::QuicAppOutbound const& cfg) -> std::expected<std::unique_ptr<ClientProfile>, std::string> {
+    auto ClientProfile::load(config::QuicAppOutbound const& cfg, std::shared_ptr<platform::WallClock> const& clock)
+        -> std::expected<std::unique_ptr<ClientProfile>, std::string> {
         auto binding = Binding::load(cfg);
         if (!binding) return std::unexpected(binding.error());
         auto group = cfg.key_exchange == config::TlsKeyExchange::x25519 ? std::uint16_t{0x001d} : std::uint16_t{0x11ec};
@@ -43,6 +44,7 @@ namespace relay::quic_app {
             cfg.key_exchange == config::TlsKeyExchange::x25519_mlkem768_only, alpn);
         if (!profile) return std::unexpected(profile.error());
         profile->certificate_pins = cfg.certificate_sha256;
+        profile->wall_clock = clock;
         return std::unique_ptr<ClientProfile>(new ClientProfile(std::move(*profile), std::move(*binding), cfg.fingerprint));
     }
 
@@ -61,7 +63,7 @@ namespace relay::quic_app {
             // including asynchronous certificate and ticket processing.
             auto kind = ip_ ? tls::PeerNameKind::ip : tls::PeerNameKind::dns;
             auto setup = quic::ClientResumptionSetup<Tickets>::create(std::move(shaped->hello),
-                shaped->initial_groups(), tls_.anchor_views(), kind, identity(), platform::calibrated_wall_seconds(),
+                shaped->initial_groups(), tls_.anchor_views(), kind, identity(), platform::WallClock::seconds(tls_.wall_clock.get()),
                 alpn.front(), tickets_, quic::ticket_peer_scope(peer), binding_->has(NX_QUIC_ZERO_RTT));
             if (!setup) return std::unexpected("cannot initialize QUIC TLS recovery");
             return std::make_unique<Tls>(std::move(*setup));

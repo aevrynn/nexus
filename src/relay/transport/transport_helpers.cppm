@@ -34,7 +34,7 @@ namespace relay::transport_detail {
         auto now = duration_cast<milliseconds>(Clock::now().time_since_epoch()).count();
         auto end = duration_cast<milliseconds>(deadline.time_since_epoch()).count();
         if (now < 0 || end <= now) return std::make_error_code(std::errc::timed_out);
-        auto wall = platform::calibrated_wall_seconds();
+        auto wall = platform::WallClock::seconds(profile.profile().wall_clock.get());
         if (wall < 0) return std::make_error_code(std::errc::invalid_argument);
         auto handshake = profile.handshake(static_cast<std::uint64_t>(now), static_cast<std::uint64_t>(end), wall, {}, ech);
         if (!handshake) return std::make_error_code(std::errc::protocol_error);

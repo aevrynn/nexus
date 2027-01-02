@@ -1,5 +1,6 @@
 module cli.dns_transports;
 import std;
+import platform.wall_clock;
 import proxy.v5;
 import cli.dns_proxy_stream;
 import dns.corosio_query;
@@ -29,12 +30,14 @@ namespace cli {
         };
     }
 
-    auto prepare_proxy_https(std::string_view server_name,std::string_view ca_file,std::string_view path,std::size_t outbound,dns::detail::TransportSnapshotRef snapshot)
+    auto prepare_proxy_https(std::string_view server_name,std::string_view ca_file,std::string_view path,std::size_t outbound,
+        dns::detail::TransportSnapshotRef snapshot, std::shared_ptr<platform::WallClock> const& clock)
         -> std::expected<dns::detail::ProtectedQuery,std::string> {
         if (!dns::doh_detail::valid_path(path)) return std::unexpected("invalid DoH request path");
         constexpr std::array<std::string_view,2> protocols{"h2","http/1.1"};
         auto profile=tls::ClientProfile::load(server_name,ca_file,0x001d,false,protocols);
         if (!profile) return std::unexpected(std::move(profile.error()));
+        profile->wall_clock = clock;
         auto factory=[profile=std::move(*profile),outbound,snapshot=std::move(snapshot)](Io& context,Endpoint peer)
             -> dns::doh_detail::NewStream {
             auto transport=snapshot ? snapshot->lock() : nullptr;

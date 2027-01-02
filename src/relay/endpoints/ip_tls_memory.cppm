@@ -8,6 +8,7 @@ import tls.mtls;
 import tls.server_handshake_io;
 import tls.client_handshake_io;
 import tls.application_io;
+import platform.wall_clock;
 
 namespace relay::endpoints::memory_tls {
     using Bytes = std::span<std::uint8_t const>;
@@ -90,8 +91,7 @@ namespace relay::endpoints::memory_tls {
         auto const& profile = *static_cast<Profile const*>(ctx);
         auto state = std::make_unique<Stream>();
         if constexpr (std::same_as<Profile, Client>) {
-            auto wall = std::chrono::duration_cast<std::chrono::seconds>(
-                std::chrono::system_clock::now().time_since_epoch()).count();
+            auto wall = platform::WallClock::seconds(profile.profile().wall_clock.get());
             auto hs = profile.handshake(now, deadline, wall);
             if (!hs) return nullptr;
             state->handshake.emplace<tls::ClientHandshakeIo>(std::move(*hs));

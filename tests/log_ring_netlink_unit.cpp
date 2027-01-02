@@ -1,7 +1,6 @@
 import std;
 import config;
 import logging;
-import ntp;
 import platform.netlink_abi;
 import platform.netlink_codec;
 import platform.network_selection;
@@ -343,7 +342,7 @@ routing {
         return rec;
     }
 
-    auto test_tls_fragment_cert_pins_and_ntp() -> void {
+    auto test_tls_fragment_cert_pins() -> void {
         auto ch = make_sample_client_hello("fragment.example.test");
         expect(tls::is_tls_client_hello_record(ch), "148D: valid ClientHello detected");
         auto frag = tls::fragment_tls_client_hello(ch, 8, 20, 42);
@@ -368,11 +367,6 @@ routing {
 
         auto cert_cfg = config::parse_kdl(R"(
 certificate { ca-file "/etc/ssl/certs/test-ca.pem"; }
-ntp {
-    server host="127.0.0.1" port=1123
-    interval-ms 60000
-    timeout-ms 1500
-}
 inbounds {
     inbound "socks" type="socks5" {
         listen host="127.0.0.1" port=1080
@@ -419,7 +413,6 @@ routing { final "pool" }
 )");
         expect(cert_cfg.has_value(), cert_cfg ? std::string_view("ok") : std::string_view(cert_cfg.error()));
         if (cert_cfg) {
-            expect(cert_cfg->ntp && cert_cfg->ntp->host == "127.0.0.1" && cert_cfg->ntp->port == 1123, "148D: ntp parsed");
             expect(cert_cfg->tcp_proxy_outbounds[0].config.tls->ca_file == "/etc/ssl/certs/test-ca.pem", "148D: vless inherited CA");
             expect(cert_cfg->tcp_proxy_outbounds[0].config.tls->certificate_sha256.size() == 1, "148D: vless pin parsed");
             expect(cert_cfg->tcp_proxy_outbounds[1].config.tls->ca_file == "/etc/ssl/certs/test-ca.pem", "148D: http inherited CA");
@@ -432,42 +425,6 @@ routing { final "pool" }
             expect(cert_cfg->http3_datagram_outbounds[0].config.certificate_sha256.size() == 1, "148D: masque pin parsed");
         }
 
-        // SNTPv4 codec verification
-        std::int64_t t1 = 1760000000000LL;
-        std::int64_t t2 = t1 + 130; // server +120ms ahead + 10ms one-way
-        std::int64_t t3 = t2 + 2;   // 2ms processing
-        std::int64_t t4 = t1 + 22;  // 22ms total RTT -> delay 20ms, offset +120ms
-        auto origin = ntp::unix_ms_to_ntp(t1);
-        auto req = ntp::encode_request(origin);
-        expect(req[0] == 0x23, "148D: SNTPv4 client request header");
-        std::array<std::uint8_t, 48> resp{};
-        resp[0] = 0x24; // LI=0, VN=4, Mode=4 (server)
-        resp[1] = 2;    // stratum 2
-        auto put32 = [&](std::size_t pos, std::uint32_t v) {
-            resp[pos] = static_cast<std::uint8_t>(v >> 24);
-            resp[pos + 1] = static_cast<std::uint8_t>(v >> 16);
-            resp[pos + 2] = static_cast<std::uint8_t>(v >> 8);
-            resp[pos + 3] = static_cast<std::uint8_t>(v);
-        };
-        auto ts2 = ntp::unix_ms_to_ntp(t2);
-        auto ts3 = ntp::unix_ms_to_ntp(t3);
-        put32(24, origin.seconds); put32(28, origin.fraction);
-        put32(32, ts2.seconds);    put32(36, ts2.fraction);
-        put32(40, ts3.seconds);    put32(44, ts3.fraction);
-        auto decoded = ntp::decode_response(resp, origin, t1, t4);
-        expect(decoded.has_value(), "148D: valid SNTPv4 response decoded");
-        if (decoded) {
-            expect(std::abs(decoded->offset_ms - 120) <= 2, "148D: SNTPv4 offset ~+120ms");
-            expect(std::abs(decoded->delay_ms - 20) <= 2, "148D: SNTPv4 delay ~20ms");
-            expect(decoded->stratum == 2, "148D: SNTPv4 stratum");
-            ntp::ClockCalibrator cal;
-            cal.apply(*decoded);
-            expect(cal.sync_count() == 1 && std::abs(cal.offset_ms() - 120) <= 2, "148D: ClockCalibrator applied");
-        }
-        auto kod = resp; kod[1] = 0;
-        expect(ntp::decode_response(kod, origin, t1, t4).error() == ntp::SntpError::kiss_of_death, "148D: KoD rejected");
-        auto bad_origin = resp; bad_origin[24] ^= 0xff;
-        expect(ntp::decode_response(bad_origin, origin, t1, t4).error() == ntp::SntpError::origin_mismatch, "148D: origin mismatch rejected");
     }
 }
 
@@ -476,11 +433,11 @@ int main() {
     test_large_route_dump();
     test_fallback_network_and_tun_config();
     test_nftables_mptcp_and_reject_guard();
-    test_tls_fragment_cert_pins_and_ntp();
+    test_tls_fragment_cert_pins();
     if (failures) {
-        std::cerr << "log-ring-ntp-netlink-unit failed: " << failures << " error(s)\n";
+        std::cerr << "log-ring-netlink-unit failed: " << failures << " error(s)\n";
         return 1;
     }
-    std::cout << "log-ring-ntp-netlink-unit PASSED\n";
+    std::cout << "log-ring-netlink-unit PASSED\n";
     return 0;
 }

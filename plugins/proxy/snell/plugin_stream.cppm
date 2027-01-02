@@ -62,7 +62,7 @@ export namespace snell {
                 if (!plain) return std::unexpected(plain.error());
                 data = *plain;
             }
-            auto now = self.cfg_.shape ? self.cfg_.services.wall_seconds() : 0;
+            auto now = self.cfg_.shape ? nx_key_wall_seconds(&self.cfg_.services) : 0;
             if (now < 0) return std::unexpected(Error::policy);
             auto before = out.size();
             do {

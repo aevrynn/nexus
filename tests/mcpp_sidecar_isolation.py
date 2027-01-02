@@ -19,7 +19,7 @@ REQUIRED_SIDECAR = (REQUIRED_EMBEDDED - {"profile-embedded"}) | {
 FORBIDDEN_SIDECAR = {
     "io-uring", "ktls", "log-journald", "tproxy-udp", "tun-host-dns",
     "acme", "sni-demux", "dns-dhcp", "dns-mdns", "derp-server", "ssmapi",
-    "openvpn", "openconnect", "reverse-tunnel", "bridge", "tor", "masque-ip-server", "ntp",
+    "openvpn", "openconnect", "reverse-tunnel", "bridge", "tor", "masque-ip-server", "sntp",
 }
 FORBIDDEN_EMBEDDED = FORBIDDEN_SIDECAR | {
     "tls-certificate-compression", "masque-ip-endpoint", "xhttp-vless", "grpc-vless",
@@ -29,7 +29,7 @@ FORBIDDEN_EMBEDDED = FORBIDDEN_SIDECAR | {
 REQUIRED_DISTRIBUTION = REQUIRED_SIDECAR | {
     "profile-distribution", "profile-forwarding", "management",
     "masque-cli", "masque-ip-server", "openvpn", "openconnect", "tailscale", "derp-server",
-    "tor", "ssmapi", "sni-demux", "reverse-tunnel", "memory-budget", "tun-inbound",
+    "tor", "ssmapi", "sni-demux", "reverse-tunnel", "sntp", "memory-budget", "tun-inbound",
 }
 PLATFORM_ONLY = {"io-uring", "ktls", "log-journald", "tproxy-udp", "tun-host-dns", "mesh-system-tun", "bridge", "dns-dhcp", "dns-mdns"}
 
@@ -63,7 +63,7 @@ def check_sidecar_features() -> None:
         ("runtime-only", {"runtime-only"}, {"management"}),
         ("profile-sidecar", REQUIRED_SIDECAR, FORBIDDEN_SIDECAR),
         ("profile-embedded", REQUIRED_EMBEDDED, FORBIDDEN_EMBEDDED),
-        ("profile-distribution", REQUIRED_DISTRIBUTION, PLATFORM_ONLY | {"ntp", "runtime-only"}),
+        ("profile-distribution", REQUIRED_DISTRIBUTION, PLATFORM_ONLY | {"runtime-only"}),
     ):
         root_pkg = resolve_features(profile)["nexus"]
         by_name = {item["name"]: item for item in root_pkg["features"]["list"]}

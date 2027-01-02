@@ -1,5 +1,6 @@
 module dns.quic_query;
 import std;
+import platform.wall_clock;
 import crypto;
 import dns.corosio_query;
 import dns.input_budget;
@@ -39,8 +40,7 @@ namespace dns::doq_detail {
 
             auto operator()(std::span<std::span<std::uint8_t const> const> certificates) const
                 -> std::expected<void, tls::CertificateTrustError> {
-                auto now = std::chrono::duration_cast<std::chrono::seconds>(
-                    std::chrono::system_clock::now().time_since_epoch()).count();
+                auto now = platform::WallClock::seconds(profile.wall_clock.get());
                 auto const& server = profile.server_name;
                 if (auto ip = platform::parse_ip_address(server)) {
                     return tls::verify_server_certificate_chain(certificates, profile.anchor_views(), tls::PeerNameKind::ip, ip->view(), now);
@@ -74,9 +74,10 @@ namespace dns {
         doq_detail::resume_quic_queries_with<doq_detail::NoResumptionPolicy>(context);
     }
     auto make_quic_query(std::string_view server_name, std::string_view ca_file, platform::SocketBinding binding,
-        std::chrono::milliseconds connect_timeout, bool early_data, QuicDnsDatagramFactory datagram)
+        std::chrono::milliseconds connect_timeout, bool early_data, QuicDnsDatagramFactory datagram,
+        std::shared_ptr<platform::WallClock> const& clock)
         -> std::expected<detail::ProtectedQuery, std::string> {
         return doq_detail::make_quic_query_with<doq_detail::NoResumptionPolicy>(
-            server_name, ca_file, std::move(binding), connect_timeout, early_data, std::move(datagram));
+            server_name, ca_file, std::move(binding), connect_timeout, early_data, std::move(datagram), clock);
     }
 }

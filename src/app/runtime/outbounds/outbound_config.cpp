@@ -40,6 +40,7 @@ namespace cli {
         auto configure_server_base(relay::Server& server, config::Config const& config,
             std::span<DnsProtection const> protection, std::uint64_t config_generation) -> std::expected<void, std::string> {
             cli::ensure_vpn_dns_bridge_registered();
+            server.set_wall_clock(config.wall_clock);
             if (config.dns) {
                 auto routing = build_relay_dns_routing(*config.dns, protection, config_generation);
                 auto result=server.set_dns_routing(std::move(routing));
@@ -175,7 +176,7 @@ namespace cli {
             case config::EndpointKind::datagram_ip:
             case config::EndpointKind::tls_ip:
             case config::EndpointKind::plugin: {
-                auto port = relay::prepare_ip_port(ep, false, &profiles);
+                auto port = relay::prepare_ip_port(ep, false, &profiles, config.wall_clock);
                 if (!port) return configuration_error(ep.name + " endpoint: ", port.error());
                 // Shared identities use host-stream from their lifecycle task scope.
                 auto plugin = std::get_if<config::PluginEndpoint>(&ep.config);

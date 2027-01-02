@@ -6,6 +6,7 @@ module relay;
 import std;
 import relay.session_quota;
 import corosio;
+import platform.wall_clock;
 import :plugin_scope;
 #ifdef NEXUS_PLUGIN_QUIC
 import :plugin_quic;
@@ -26,6 +27,16 @@ namespace relay {
         using namespace plugin_worker;
         static auto owns(nx_task_scope* scope) noexcept -> bool {
             return active_scope && active_scope->opaque() == scope;
+        }
+
+        auto publish_wall_offset(nx_task_scope* s, std::uint64_t generation, std::int32_t offset,
+                                 std::uint32_t valid_ms) noexcept -> int {
+            static_assert(NX_WALL_OFFSET_MAX_MS == platform::WallClock::max_offset_ms);
+            static_assert(NX_WALL_OFFSET_MAX_VALID_MS == platform::WallClock::max_valid_ms);
+            if (!owns(s) || !active_scope->clock_source) return 0;
+            auto& scope = *active_scope;
+            if (scope.staged && !scope.stopping && scope.generation == generation && !offset && !valid_ms) return 1;
+            return scope.accepts(generation) && scope.clock_source->publish(offset, valid_ms);
         }
 
 #ifdef NEXUS_PLUGIN_QUIC
@@ -230,10 +241,11 @@ namespace relay {
         resolve_task, schedule_task, cancel_task, &udp_services, &pool_services, &tcp_services,
         scope_stats,
 #ifdef NEXUS_PLUGIN_QUIC
-        &quic_services
+        &quic_services,
 #else
-        nullptr
+        nullptr,
 #endif
+        publish_wall_offset,
     };
 
     struct PluginTasks {
@@ -317,7 +329,8 @@ namespace relay {
         }
     };
 
-    auto bind_service_tasks(io::io_context& io, plugin::Handle profile, TcpSocketOptions const& options)
+    auto bind_service_tasks(io::io_context& io, plugin::Handle profile, TcpSocketOptions const& options,
+                            std::shared_ptr<platform::WallClock> clock)
         -> std::expected<std::shared_ptr<ServiceTasks>, std::string> {
         auto* active = nx_service_active(profile->api->service);
         auto tasks = std::make_shared<ServiceTasks>(io, std::move(profile));
@@ -327,6 +340,7 @@ namespace relay {
             return std::unexpected("cannot activate service executor: " + result.error().message());
         tasks->bound = true;
         auto& scope = tasks->scope;
+        scope.clock_source = std::move(clock);
         if (scope.invoke(active->bind, scope.profile->configuration, scope.opaque(), scope.generation) != NX_READY)
             return std::unexpected("cannot bind plugin service resources");
         return tasks;

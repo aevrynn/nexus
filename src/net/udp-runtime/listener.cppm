@@ -106,8 +106,8 @@ export namespace net::udp_flow::detail {
             if constexpr (std::same_as<Cache,dns::AddressCache>) return owned.emplace(256);
             else throw std::invalid_argument("shared UDP cache required");
         }
-        static auto wall() -> std::optional<std::uint64_t> {
-            auto value=platform::calibrated_wall_seconds();
+        auto wall(Clock::time_point now) const noexcept -> std::optional<std::uint64_t> {
+            auto value = ingress_ ? ingress_->wall_seconds(now) : platform::WallClock::seconds();
             if (value<0) return {};
             return static_cast<std::uint64_t>(value);
         }
@@ -238,8 +238,9 @@ export namespace net::udp_flow::detail {
             -> UdpTunnelReplyResult {
             if(stopped_)return UdpTunnelReplyResult::error;
             if(send_pending_>=16)return UdpTunnelReplyResult::busy;
-            auto seconds=wall();if(!seconds)return UdpTunnelReplyResult::error;
-            auto response=state_.dispatcher().tunnel_response(session,source,payload,Clock::now(),*seconds);
+            auto now=Clock::now();
+            auto seconds=wall(now);if(!seconds)return UdpTunnelReplyResult::error;
+            auto response=state_.dispatcher().tunnel_response(session,source,payload,now,*seconds);
             if(!response)return UdpTunnelReplyResult::error;
             if(!*response)return UdpTunnelReplyResult::dropped;
             (**response).outbound=outbound;
@@ -394,7 +395,7 @@ export namespace net::udp_flow::detail {
             return !stopped_;
         }
         [[nodiscard]] auto drain_session(std::uint64_t key) -> bool {
-            auto now=Clock::now(); auto seconds=wall(); if (!seconds) { stop(); return false; }
+            auto now=Clock::now(); auto seconds=wall(now); if (!seconds) { stop(); return false; }
             return drain_replies(key,now,*seconds,16);
         }
         auto relay_loop() -> udp_capy::task<> {
@@ -418,7 +419,7 @@ export namespace net::udp_flow::detail {
         // At most 16 responses are being sent or waiting across all sockets.
         [[nodiscard]] auto tick() -> bool {
             if (!started_ || stopped_) return false;
-            auto now=Clock::now(); auto seconds=wall(); if (!seconds) { stop(); return false; }
+            auto now=Clock::now(); auto seconds=wall(now); if (!seconds) { stop(); return false; }
             resolver_.cancel_expired(now);
             if (!state_.dispatcher().expire(now,*seconds)) { stop(); return false; }
             if (traffic_ && !traffic_->maintain(now)) { stop(); return false; }

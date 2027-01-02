@@ -13,12 +13,9 @@ import dns.dhcp_upstream;
 import dns.input_budget;
 import dns.message;
 import cli.dns_transports;
-import cli.proxy_ntp;
 import logging.cli;
-import ntp;
 import packet;
 import platform.ip_address;
-import platform.wall_clock;
 import tcp.connection;
 import tcp.send;
 import utility;
@@ -267,153 +264,12 @@ namespace {
             "P2-3: PassiveConnection 3 genuine dup-ACKs trigger immediate fast retransmit");
     }
 
-    struct SlowResolveCtx {
-        std::mutex mu;
-        std::condition_variable cv;
-        std::atomic<bool> entered{false};
-        bool release{false};
-        std::vector<corosio::endpoint> result;
-    };
-
-    auto slow_resolve_cb(std::string_view, std::uint16_t, void* raw) -> std::vector<corosio::endpoint> {
-        auto* ctx = static_cast<SlowResolveCtx*>(raw);
-        ctx->entered.store(true, std::memory_order_release);
-        std::unique_lock lk(ctx->mu);
-        ctx->cv.wait_for(lk, std::chrono::seconds(3), [&] { return ctx->release; });
-        return ctx->result;
-    }
-
-    auto test_r7_p2_4_and_5_async_ntp_and_reset() -> void {
-        utility::scope_exit reset_hook([]() noexcept { ntp::set_host_resolve_callback(nullptr, nullptr); });
-        utility::scope_exit reset_cal([]() noexcept { ntp::reset_offset(); });
-
-        // 1. Live async loopback SNTP server + custom hostname resolution path.
-        corosio::io_context srv_io;
-        corosio::udp_socket srv_sock(srv_io), silent_sock(srv_io);
-        auto lo = corosio::endpoint(corosio::ipv4_address::loopback(), 0);
-        require(!srv_sock.open(lo.address().family()) && !srv_sock.bind(lo), "P2-4: mock ntp bind");
-        require(!silent_sock.open(lo.address().family()) && !silent_sock.bind(lo), "P2-4: silent ntp bind");
-        auto srv_port = srv_sock.local_endpoint().port();
-        auto silent_port = silent_sock.local_endpoint().port();
-
-        std::stop_source srv_stop;
-        auto run_mock_ntp = [&]() -> capy::task<void> {
-            std::array<std::uint8_t, 64> req{};
-            std::stop_callback cb(srv_stop.get_token(), [&]() noexcept { srv_sock.cancel(); });
-            while (!srv_stop.stop_requested()) {
-                corosio::endpoint peer{};
-                auto [ec, n] = co_await srv_sock.recv_from(capy::mutable_buffer(req.data(), req.size()), peer);
-                if (ec) break;
-                if (n < ntp::packet_size) continue;
-                auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                    std::chrono::system_clock::now().time_since_epoch()).count() + 15000;
-                auto ts = ntp::unix_ms_to_ntp(now_ms);
-                std::array<std::uint8_t, ntp::packet_size> rep{};
-                rep[0] = 0x24; rep[1] = 2;
-                std::ranges::copy_n(req.data() + 40, 8, rep.data() + 24);
-                auto put32 = [&](std::size_t off, std::uint32_t v) {
-                    rep[off] = static_cast<std::uint8_t>(v >> 24); rep[off + 1] = static_cast<std::uint8_t>(v >> 16);
-                    rep[off + 2] = static_cast<std::uint8_t>(v >> 8); rep[off + 3] = static_cast<std::uint8_t>(v);
-                };
-                put32(32, ts.seconds); put32(36, ts.fraction);
-                put32(40, ts.seconds); put32(44, ts.fraction);
-                (void)co_await srv_sock.send_to(capy::const_buffer(rep.data(), rep.size()), peer);
-            }
-        };
-        std::jthread srv_thr([&] {
-            capy::run_async(srv_io.get_executor(), []() noexcept {}, [](std::exception_ptr) noexcept {})(run_mock_ntp());
-            srv_io.run();
-        });
-        utility::scope_exit stop_srv([&] {
-            srv_stop.request_stop();
-            srv_sock.close();
-            silent_sock.close();
-            if (srv_thr.joinable()) srv_thr.join();
-        });
-
-        // Fast hostname lookup via hook succeeds through async path.
-        struct FastCtx { std::uint16_t port; } fctx{srv_port};
-        ntp::set_host_resolve_callback([](std::string_view, std::uint16_t port, void*) -> std::vector<corosio::endpoint> {
-            return {corosio::endpoint(corosio::ipv4_address::loopback(), port)};
-        }, &fctx);
-        auto sample = ntp::sync_once("mock-ntp.local", srv_port, 1500);
-        require(sample.has_value() && sample->offset_ms > 12000 && sample->offset_ms < 18000,
-            "P2-4: async hostname resolve + UDP SNTP exchange succeeds");
-
-        // 2. Hanging hostname resolution respects unified timeout_ms (does NOT block 3s).
-        auto slow_timeout = std::make_shared<SlowResolveCtx>();
-        utility::scope_exit release_slow_timeout([slow_timeout] {
-            { std::lock_guard lk(slow_timeout->mu); slow_timeout->release = true; }
-            slow_timeout->cv.notify_all();
-        });
-        ntp::set_host_resolve_callback(&slow_resolve_cb, slow_timeout.get());
-        auto t0 = std::chrono::steady_clock::now();
-        auto timed_out = ntp::sync_once("hanging-dns.test.invalid", srv_port, 160);
-        auto dt0 = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
-        require(!timed_out.has_value() && timed_out.error() == ntp::SntpError::timeout,
-            "P2-4: hanging DNS returns SntpError::timeout");
-        require(dt0 < 600, "P2-4: unified timeout bounds hostname resolution (did not wait 3s)");
-
-        // 3. Hanging hostname resolution inside NtpRuntime does NOT block core shutdown (stop()).
-        auto slow_stop = std::make_shared<SlowResolveCtx>();
-        utility::scope_exit release_slow_stop([slow_stop] {
-            { std::lock_guard lk(slow_stop->mu); slow_stop->release = true; }
-            slow_stop->cv.notify_all();
-        });
-        ntp::set_host_resolve_callback(&slow_resolve_cb, slow_stop.get());
-        logging::Runtime logs;
-        cli::NtpRuntime ntp_rt;
-        config::NtpConfig hang_cfg{.host = "hanging-shutdown.test.invalid", .port = srv_port,
-            .interval_ms = 60000, .timeout_ms = 5000};
-        require(ntp_rt.start(hang_cfg, logs).has_value(), "P2-4: NtpRuntime start");
-        auto wait_enter = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
-        while (!slow_stop->entered.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < wait_enter) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(5));
-        }
-        require(slow_stop->entered.load(std::memory_order_acquire), "P2-4: worker entered hanging resolver");
-        auto t1 = std::chrono::steady_clock::now();
-        ntp_rt.stop();
-        auto dt1 = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t1).count();
-        require(dt1 < 400, "P2-4: NtpRuntime::stop returns promptly even while DNS resolver is hung");
-
-        // 4. Silent UDP blackhole cancels immediately on stop_token.
-        ntp::set_host_resolve_callback(nullptr, nullptr);
-        std::stop_source udp_stop;
-        std::jthread stopper([&] {
-            std::this_thread::sleep_for(std::chrono::milliseconds(70));
-            udp_stop.request_stop();
-        });
-        auto t2 = std::chrono::steady_clock::now();
-        auto canceled_udp = ntp::sync_once("127.0.0.1", silent_port, 5000, udp_stop.get_token());
-        auto dt2 = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t2).count();
-        require(!canceled_udp.has_value() && canceled_udp.error() == ntp::SntpError::timeout && dt2 < 500,
-            "P2-4: stop_token cancels in-flight async UDP SNTP query promptly");
-
-        // 5. R7 P2-5: NTP global offset resets cleanly to 0 on stop() AND on disabled startup!
-        ntp::global_calibrator().apply({45000, 10, 2});
-        require(ntp::global_calibrator().offset_ms() == 45000 && platform::wall_clock_offset_ms() == 45000,
-            "P2-5: published non-zero offset visible globally");
-        ntp_rt.stop();
-        require(ntp::global_calibrator().offset_ms() == 0 && platform::wall_clock_offset_ms() == 0,
-            "P2-5: NtpRuntime::stop resets global NTP and wall-clock offset to 0");
-
-        ntp::global_calibrator().apply({-30000, 8, 2});
-        require(platform::wall_clock_offset_ms() == -30000, "P2-5: stale offset simulated before restart");
-        require(ntp_rt.start(std::nullopt, logs).has_value(), "P2-5: restart with NTP disabled");
-        require(ntp::global_calibrator().offset_ms() == 0 && platform::wall_clock_offset_ms() == 0,
-            "P2-5: starting NtpRuntime with NTP disabled clears stale offset to 0");
-        auto raw_s = std::chrono::duration_cast<std::chrono::seconds>(
-            std::chrono::system_clock::now().time_since_epoch()).count();
-        auto cal_s = platform::calibrated_wall_seconds();
-        require(std::llabs(cal_s - raw_s) <= 2, "P2-5: calibrated wall clock matches system clock after reset");
-    }
 }
 
 int main() {
     test_r7_p2_1_dhcp_ipv6_scope();
     test_r7_p2_2_dhcp_async_staggered_fallback();
     test_r7_p2_3_tcp_rfc5681_dupack();
-    test_r7_p2_4_and_5_async_ntp_and_reset();
-    std::println("dhcp_tcp_ntp_async_audit_unit passed");
+    std::println("dhcp_tcp_async_audit_unit passed");
     return 0;
 }

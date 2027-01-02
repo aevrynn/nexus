@@ -33,6 +33,9 @@
 #if defined(MCPP_FEATURE_REVERSE_TUNNEL)
         {"reverse-tunnel", "reversetunnel", NX_SERVICE},
 #endif
+#if defined(MCPP_FEATURE_SNTP)
+        {"sntp", "sntp", NX_SERVICE},
+#endif
 #if defined(MCPP_FEATURE_SSMAPI)
         {"ssmapi", "ssmapi", NX_SERVICE},
 #endif

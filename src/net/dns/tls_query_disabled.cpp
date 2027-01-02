@@ -1,11 +1,13 @@
 module dns.tls_query;
 import std;
+import platform.wall_clock;
 import corosio;
 import platform.socket_options;
 import dns.corosio_query;
 
 namespace dns {
-    auto make_tls_query(std::string_view,std::string_view,platform::TcpSocketOptions,std::chrono::milliseconds)
+    auto make_tls_query(std::string_view,std::string_view,platform::TcpSocketOptions,std::chrono::milliseconds,
+        std::shared_ptr<platform::WallClock> const&)
         -> std::expected<detail::ProtectedQuery,std::string> {
         return std::unexpected("DNS over TLS is unavailable in this build");
     }

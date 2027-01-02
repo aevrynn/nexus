@@ -72,6 +72,7 @@ export namespace config {
         PluginSpec spec;
         std::vector<std::string> control_http{};
         bool users = false;
+        bool clock_source = false;
 
         // Mounts own an exact path and descendants at a segment boundary.
         static constexpr auto matches(std::string_view prefix, std::string_view path) noexcept -> bool {

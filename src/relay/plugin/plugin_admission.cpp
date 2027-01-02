@@ -4,6 +4,7 @@ module;
 #include "../../../include/nexus/protocol_multiplex.h"
 module relay.plugin;
 import std;
+import platform.wall_clock;
 import config;
 import containers.flat_hash_set;
 import crypto;
@@ -27,7 +28,8 @@ namespace relay::plugin {
     }
 
     [[gnu::cold]] auto load_admission(config::PluginSpec const& spec,
-                        config::StreamInbound const& settings, ListenerResources* shared)
+                        config::StreamInbound const& settings, ListenerResources* shared,
+                        std::shared_ptr<platform::WallClock> const& clock)
         -> std::expected<Admission, std::string> {
 #ifndef MCPP_FEATURE_STREAM_ADMISSION
         return std::unexpected("TLS stream admission is unavailable in this build");
@@ -43,6 +45,7 @@ namespace relay::plugin {
                 return std::unexpected("filter listener credentials belong in plugin options");
             auto bound = new_profile(root);
             if (!bound) return std::unexpected(std::move(bound.error()));
+            if (clock) (*bound)->key_clock = std::make_unique<KeyClock>(clock);
             auto mode = keyed->modes & NX_PACKET_STREAM;
             auto ok = prepare_filter(**bound, NX_INBOUND, mode, spec, shared, nullptr);
             if (!ok) return std::unexpected(std::move(ok.error()));

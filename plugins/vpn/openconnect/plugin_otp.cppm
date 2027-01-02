@@ -172,7 +172,7 @@ export namespace openconnect {
                 if (status == 1) return std::string_view{};
                 if (status != 0) return std::unexpected(Error::secret);
             } else {
-                auto const now = self.keys_.wall_seconds();
+                auto const now = nx_key_wall_seconds(&self.keys_);
                 if (now < 0) return std::unexpected(Error::secret);
                 counter = static_cast<std::uint64_t>(now) / self.period_;
             }

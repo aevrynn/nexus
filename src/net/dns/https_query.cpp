@@ -1,5 +1,6 @@
 module dns.https_query;
 import std;
+import platform.wall_clock;
 import proxy.v5;
 import dns.corosio_query;
 import dns.doh_exchange;
@@ -47,12 +48,14 @@ namespace dns {
     }
 
     auto make_https_query(std::string_view server_name,std::string_view ca_file,std::string_view path,
-        platform::TcpSocketOptions options,std::optional<std::chrono::milliseconds> connect_timeout)
+        platform::TcpSocketOptions options,std::optional<std::chrono::milliseconds> connect_timeout,
+        std::shared_ptr<platform::WallClock> const& clock)
         -> std::expected<dns::detail::ProtectedQuery,std::string> {
         if (!doh_detail::valid_path(path)) return std::unexpected("invalid DoH request path");
         constexpr std::array<std::string_view,2> protocols{"h2","http/1.1"};
         auto profile=tls::ClientProfile::load(server_name,ca_file,0x001d,false,protocols);
         if (!profile) return std::unexpected(std::move(profile.error()));
+        profile->wall_clock = clock;
         auto factory=[profile=std::move(*profile),options=std::move(options)](Io& context,Endpoint peer)
             -> doh_detail::NewStream {
             if (options.tcp_fast_open.value_or(false))

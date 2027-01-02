@@ -10,6 +10,7 @@ import functional;
 import logging;
 import logging.cli;
 import platform.ip_address;
+import platform.wall_clock;
 import relay;
 import relay.plugin;
 import utility;
@@ -87,6 +88,7 @@ export namespace cli {
         corosio::io_context* executor{};
         bool defer_admission{};
         relay::TcpSocketOptions direct;
+        std::shared_ptr<platform::WallClock> clock;
     };
 
     // On hosts without a retained generation, keep the parsed service
@@ -230,6 +232,7 @@ namespace cli::svc_detail {
     };
 
     [[nodiscard]] auto start_plugin_service(relay::plugin::Handle, logging::Runtime&, std::string name,
-                                           corosio::io_context*, relay::TcpSocketOptions const&)
+                                           corosio::io_context*, relay::TcpSocketOptions const&,
+                                           std::shared_ptr<platform::WallClock>)
         -> std::expected<ServiceHandle, std::string>;
 }

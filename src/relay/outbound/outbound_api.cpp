@@ -46,7 +46,7 @@ namespace relay {
         auto resolver = cfg.authentication ? cfg.authentication->fallback_resolver_index : std::nullopt;
         if (resolver && (!dns_routing || *resolver >= dns_routing->resolver_count()))
             return std::unexpected("invalid TLS authentication fallback resolver");
-        auto policy = plugin::load_admission(spec, cfg, shared);
+        auto policy = plugin::load_admission(spec, cfg, shared, wall_clock);
         if (!policy) return std::unexpected(std::move(policy.error()));
 #ifdef MCPP_FEATURE_HTTP_CHANNEL
         if (cfg.http_channel && cfg.http_channel->endpoint.version == http::channel::HttpVersion::http3) {
@@ -79,7 +79,7 @@ namespace relay {
         if (!can_mutate_outbounds()) return std::unexpected("stop the server before changing the outbound");
 #ifdef NEXUS_QUIC_APPLICATION_OUTBOUND
         return register_outbound(outbounds, dns_routing, max_bootstrap_index, cfg.bootstrap_index, [&] {
-            return make_quic_application_factory(cfg, dns_routing.has_value());
+            return make_quic_application_factory(cfg, dns_routing.has_value(), wall_clock);
         });
 #else
         (void)cfg;
@@ -92,7 +92,7 @@ namespace relay {
         if (!can_mutate_outbounds()) return std::unexpected("stop the server before changing the outbound");
 #ifdef NEXUS_ENABLE_MASQUE_OUTBOUND
         return register_outbound(outbounds, dns_routing, max_bootstrap_index, plan.bootstrap_index, [&] {
-            return make_quic_tunnel_factory(plan, endpoint, dns_routing.has_value());
+            return make_quic_tunnel_factory(plan, endpoint, dns_routing.has_value(), wall_clock);
         });
 #else
         (void)plan;

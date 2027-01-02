@@ -1,5 +1,6 @@
 module relay;
 import std;
+import platform.wall_clock;
 import config;
 import relay.plugin;
 import corosio;
@@ -25,7 +26,7 @@ namespace relay {
 
 
 #ifndef MCPP_FEATURE_PLUGIN_IP
-    auto prepare_ip_port(config::NamedEndpoint const&, bool, plugin::EndpointProfiles*)
+    auto prepare_ip_port(config::NamedEndpoint const&, bool, plugin::EndpointProfiles*, std::shared_ptr<platform::WallClock> const&)
         -> std::expected<IpPortHandle, std::string> {
         return std::unexpected("IP ports are unavailable in this build");
     }

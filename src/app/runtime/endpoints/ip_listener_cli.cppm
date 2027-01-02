@@ -2,6 +2,7 @@
 export module cli.ip_listener;
 export import cli.ip_listener_detail;
 import std;
+import platform.wall_clock;
 import config;
 import functional;
 import logging.cli;
@@ -55,7 +56,8 @@ export namespace cli {
 
         [[nodiscard]] auto configure_endpoint(std::string_view name, config::IpListenerEndpoint const& ep,
             logging::Runtime const* logs = nullptr,
-            std::shared_ptr<IpListenerPacketHooks> hooks = {}) -> std::expected<std::size_t, std::string>;
+            std::shared_ptr<IpListenerPacketHooks> hooks = {}, std::shared_ptr<platform::WallClock> const& clock = {})
+            -> std::expected<std::size_t, std::string>;
         [[nodiscard]] auto configure_all(config::Config const& cfg, logging::Runtime const* logs = nullptr)
             -> std::expected<void, std::string>;
         [[nodiscard]] auto start() -> std::expected<std::vector<std::uint16_t>, std::string>;

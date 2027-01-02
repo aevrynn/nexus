@@ -81,7 +81,7 @@ profile-sidecar = [
 ]
 profile-forwarding = [
     "profile-sidecar", "masque-ip-server", "memory-budget", "derp-server",
-    "sni-demux", "ssmapi", "reverse-tunnel", "tor", "openvpn", "openconnect", "tailscale", "netbird", "mesh-quic",
+    "sni-demux", "ssmapi", "reverse-tunnel", "sntp", "tor", "openvpn", "openconnect", "tailscale", "netbird", "mesh-quic",
 ]
 profile-distribution = ["profile-forwarding", "management"]
 profile-linux = ["profile-linux-base", "io-uring"]
@@ -101,10 +101,6 @@ runtime-only = { defines = ["NEXUS_RUNTIME_ONLY"], sources = [
     "!src/app/tools/fetch/tools_fetch*.cpp*",
 ] }
 log-journald = ["net-core/log-journald"]
-ntp = { implies = ["protocols/ntp"], defines = ["NEXUS_ENABLE_NTP"], sources = [
-    "src/app/runtime/services/proxy_ntp.cppm", "src/app/runtime/services/proxy_ntp_enabled.cpp",
-    "!src/app/runtime/services/proxy_ntp_disabled.cppm",
-] }
 control-http-json = { implies = ["crypto", "net-core/websocket-frame", "protocols/websocket"], defines = ["NEXUS_ENABLE_CONTROL_HTTP"], sources = ["src/app/control_api/http_socket.cppm", "src/app/control_api/http_socket_posix.cpp", "src/app/control_api/http_socket_windows.cpp", "src/app/control_api/http_connection_json.cppm", "src/app/control_api/http_format.cppm", "src/app/control_api/http_capabilities.cppm", "src/app/control_api/http_security.cppm", "src/app/control_api/http_stream.cppm", "src/app/control_api/http_extra_routes.cppm", "src/app/control_api/dashboard_static_disabled.cppm", "src/app/control_api/http_ws.cppm", "src/app/control_api/http_ws_frames.cpp", "src/app/control_api/http_connections.cppm", "src/app/control_api/http_plugin_routes.cppm", "src/app/control_api/http_server.cppm", "src/app/control_api/http_server.cpp", "!src/app/control_api/control_api_disabled.cppm"] }
 control-http = { implies = ["control-http-json"], sources = ["src/app/control_api/dashboard_static.cppm", "!src/app/control_api/dashboard_static_disabled.cppm"] }
 metrics-openmetrics = { implies = ["control-http-json"], sources = ["src/app/control_api/openmetrics.cppm", "!src/app/control_api/openmetrics_disabled.cppm"] }
@@ -314,6 +310,7 @@ ip-listener = { implies = ["ip-tls-memory", "endpoint-system-tun", "relay-runtim
 ] }
 openconnect = { implies = ["tls", "endpoint-system-tun", "protocols/openconnect", "relay-runtime/openconnect"], defines = ["NEXUS_ENABLE_OPENCONNECT"] }
 reverse-tunnel = ["protocols/reverse-tunnel"]
+sntp = ["protocols/sntp"]
 bridge = { sources = [
     "src/app/runtime/services/svc_bridge_posix_core.cppm", "src/app/runtime/services/svc_bridge_linux.cpp",
     "src/app/runtime/services/svc_bridge_posix.cpp", "src/app/runtime/services/svc_bridge_windows.cpp",
@@ -401,7 +398,7 @@ sources = [
     "src/app/runtime/mesh/mesh_endpoint_disabled.cpp",
     "src/app/runtime/mesh/mesh_outbound.cppm",
     "src/app/runtime/mesh/mesh_outbound_disabled.cpp",
-    "src/app/runtime/services/proxy_ntp_disabled.cppm", "src/app/runtime/services/proxy_services.cppm",
+    "src/app/runtime/services/proxy_services.cppm",
     "src/app/runtime/services/proxy_services.cpp", "src/app/runtime/services/proxy_services_disabled.cpp",
     "src/app/runtime/services/cert_reloader_disabled.cppm",
     "src/app/runtime/routes/route_files.cppm", "src/app/runtime/routes/route_files.cpp",

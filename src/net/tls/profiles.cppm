@@ -11,6 +11,7 @@ import tls.fingerprint;
 import tls.server_handshake_io;
 import platform.ip_address;
 import platform.os_fs;
+import platform.wall_clock;
 import net.stream_transform;
 export import quic.ech_config;
 
@@ -39,6 +40,7 @@ export namespace tls {
         OutboundFragmentOptions tls_fragment{};
         SharedClientCredential client_credential{};
         net::StreamTransformProfile transform;
+        std::shared_ptr<platform::WallClock> wall_clock;
 
         [[nodiscard]] auto anchor_views() const noexcept -> std::span<std::span<std::uint8_t const> const> {
             return trust_anchor_views(anchors);
@@ -74,6 +76,7 @@ export namespace tls {
             -> std::expected<ShapedClientProfile,std::string>;
         auto require_tls13(this ShapedClientProfile& self) noexcept -> void { self.tls13_only_ = true; }
         auto set_client_credential(SharedClientCredential credential) noexcept -> void { profile_.client_credential=std::move(credential); }
+        auto set_wall_clock(std::shared_ptr<platform::WallClock> clock) noexcept -> void { profile_.wall_clock = std::move(clock); }
         [[nodiscard]] auto client_credential() const noexcept -> SharedClientCredential const& { return profile_.client_credential; }
         [[nodiscard]] auto profile() const noexcept -> ClientProfile const& { return profile_; }
         [[nodiscard]] auto stream_transform() const noexcept -> net::StreamTransformProfile const& { return profile_.transform; }

@@ -90,7 +90,7 @@ namespace relay::endpoints::ip_detail {
             return std::unexpected("plugin endpoint failed or returned an invalid network");
         if (profiles && ep.exit_parent.empty()) profiles->emplace(name, identity->profile);
         return std::make_shared<IpPort>(IpPort{
-            IpBinding{.mtu = ep.l3.mtu}, 0, 0, *port, {nullptr, descriptor->release}, {}, {}, std::move(identity)});
+            IpBinding{.mtu = ep.l3.mtu}, 0, 0, *port, {}, {nullptr, descriptor->release}, {}, {}, std::move(identity)});
     }
 
     auto emit_exit(void* context, char const* id, std::size_t size, int selected) noexcept -> int {

@@ -6,6 +6,7 @@ import logging.options;
 import platform.socket_options;
 import platform.network_state;
 import platform.ip_address;
+import platform.wall_clock;
 import rules;
 export import dns.policy;
 export import quic.receive_windows;
@@ -214,6 +215,9 @@ export namespace config {
         ProtocolRole role;
     };
     struct Config {
+        // Filled by the forwarding runtime after parsing. Reloads share the
+        // runtime owner across all staged and draining generations.
+        std::shared_ptr<platform::WallClock> wall_clock;
         std::vector<ProtocolUse> protocols;
         std::optional<StateOptions> state;
         std::optional<logging::Config> log;
@@ -279,7 +283,6 @@ export namespace config {
         }
         std::optional<DnsRouting> dns;
         std::optional<CertificateConfig> certificate;
-        std::optional<NtpConfig> ntp;
         ServicesConfig services;
         RoutingDefaults defaults{};
         // Source provenance only. Native spellings can produce identical

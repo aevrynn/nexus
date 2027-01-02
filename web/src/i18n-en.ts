@@ -129,7 +129,6 @@ export const EN = {
   'restart.reason.workers': 'Workers',
   'restart.reason.control': 'Control Plane',
   'restart.reason.state': 'State Storage',
-  'restart.reason.ntp': 'NTP Clock',
   'restart.reason.services': 'Services',
   'restart.reason.directNetwork': 'Direct Network',
   'restart.reason.processOptions': 'Process Limits',

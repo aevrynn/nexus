@@ -1,4 +1,4 @@
-# Nexus `services`、`http-clients`、`log`、`state`、`control`、`certificate` 与 `ntp` 配置详表
+# Nexus `services`、`http-clients`、`log`、`state`、`control` 与 `certificate` 配置详表
 
 本文档完整列出主配置中除入站/出站/DNS/路由/端点外的全部 7 个顶层基础设施块及其精确 KDL 2.0 键名、默认值与校验约束，与 `src/app/config/{services,service_types,http_clients,logging,state_options,extra_parse,config}.*` 源码严格一致。
 
@@ -142,15 +142,32 @@ services {
 
 ---
 
-## 2. `certificate` 与 `ntp`
+## 2. `certificate` 与时钟服务
 
 - **`certificate {}`**：全局 TLS 根证书库回退源（自动填充所有未显式配置 `ca-file` 的 TLS 出站、端点、`http-clients` 与策略组 HTTPS 探活）。
   - `ca-file "<abs-path>"`：显式 PEM 根证书路径。
   - `store "system"|"custom"`（默认 `"custom"`）：设为 `"system"` 且未设 `ca-file` 时自动探测 `/etc/ssl/certs/ca-certificates.crt`、`/etc/pki/tls/certs/ca-bundle.crt`、`/etc/ssl/cert.pem`。最终必须解析出非空 CA 文件。
-- **`ntp {}`**：仅显式启用 `ntp` 构建功能时提供进程内 SNTPv4 校准。默认发行版使用系统时钟。
-  - `server host="<host>" [port=<1..65535, def 123>]`（**必填**，不支持单串简写）
-  - `interval-ms`（`1000..86400000`，默认 `1800000` / 30m）
-  - `timeout-ms`（`100..30000`，默认 `5000` / 5s）
+
+转发默认读取系统时钟。需要 SNTP 校准时，通过 `libraries` 选择 `sntp` 模块，并为一个服务授予 `clock-source` 权限。
+
+```kdl
+libraries {
+    - "time-sync" module="sntp"
+}
+services {
+    time-sync "clock" {
+        clock-source
+        options {
+            server "time.cloudflare.com"
+            port 123
+            interval-ms 3600000
+            timeout-ms 3000
+        }
+    }
+}
+```
+
+`server` 必填，接受域名或 IP 地址。`port` 范围为 `1..65535`，默认 `123`。`interval-ms` 范围为 `10000..86400000`，默认一小时。`timeout-ms` 范围为 `50..30000`，默认三秒，涵盖解析在内的一轮采样。采样复用受宿主管理的直连 UDP。每个转发实例最多授权一个校时服务，切网、停服或样本到期后恢复系统时间。操作系统的时钟由系统时间服务独立管理。
 
 ---
 

@@ -13,6 +13,7 @@ import net.datagram_frame;
 import net.tcp_fast_open_stream;
 import net.udp_connect;
 import platform.socket_options;
+import platform.wall_clock;
 import relay.dns_routing;
 import proxy.v5;
 import rulefile;
@@ -303,7 +304,8 @@ namespace relay::tcp_proxy_detail {
     }
 
     [[gnu::cold]] auto make_tcp_proxy_factory(config::TcpProxyOutbound const& config, bool dns_available,
-                                plugin::ConfigurationBatch* batch) -> std::expected<TunnelFactory, std::string> {
+                                plugin::ConfigurationBatch* batch, std::shared_ptr<platform::WallClock> const& clock = {})
+        -> std::expected<TunnelFactory, std::string> {
         using Protocol = config::TcpProxyProtocol;
         if (config.tls) {
             using Key = config::TlsKeyExchange;
@@ -317,7 +319,7 @@ namespace relay::tcp_proxy_detail {
             return std::unexpected("custom transports require a plugin outbound");
         if (config.protocol == Protocol::http_connect && config.http_version != config::HttpProxyVersion::h1) {
 #ifdef NEXUS_HTTP_STREAM
-            return make_http_modern_factory(config, dns_available);
+            return make_http_modern_factory(config, dns_available, clock);
 #else
             return std::unexpected("HTTP/2 and HTTP/3 proxy outbounds are unavailable in this build");
 #endif
@@ -346,7 +348,7 @@ namespace relay::tcp_proxy_detail {
         if (config.plugin) {
             auto const& tls = config.tls;
             auto loaded = plugin::load(*config.plugin, false, config.udp, tls.has_value(),
-                                       tls ? &*tls : nullptr, nullptr, batch, &config);
+                                       tls ? &*tls : nullptr, nullptr, batch, &config, clock);
             if (!loaded) return std::unexpected(std::move(loaded.error()));
             handle = std::move(*loaded);
             if (handle->datagram_socket && (tls || config.detour_index.value_or(0) || config.transport ||
@@ -373,7 +375,7 @@ namespace relay::tcp_proxy_detail {
 #ifdef MCPP_FEATURE_HTTP_CHANNEL_OUTBOUND
                 if (handle->multiplex || handle->setup || handle->pool)
                     return std::unexpected("HTTP channel requires a stream filter");
-                return make_http_channel_factory(std::move(handle), config, dns_available);
+                return make_http_channel_factory(std::move(handle), config, dns_available, clock);
 #else
                 return std::unexpected("HTTP channels are unavailable in this build");
 #endif
@@ -406,7 +408,7 @@ namespace relay::tcp_proxy_detail {
         auto make = [&]() -> std::expected<TunnelFactory, std::string> {
 #ifdef NEXUS_PLUGIN_TLS
             if (config.tls && !(profile->plugin_profile && profile->plugin_profile->exchange))
-                return prepare_secure(std::move(profile), config, std::move(transport), dns_available);
+                return prepare_secure(std::move(profile), config, std::move(transport), dns_available, clock);
             if (config.transport || config.finalmask) {
                 profile->plain = std::make_unique<PlainTransport>();
                 if (config.finalmask) {

@@ -341,7 +341,7 @@ dns {{ servers {{ udp "up" host="127.0.0.1" port={}; }}
             std::vector<std::uint8_t> addr{3, static_cast<std::uint8_t>(dom.size())};
             addr.insert(addr.end(), dom.begin(), dom.end());
             addr.push_back(static_cast<std::uint8_t>(echo1.port >> 8)); addr.push_back(static_cast<std::uint8_t>(echo1.port & 0xff));
-            auto wall = static_cast<std::uint64_t>(platform::calibrated_wall_seconds());
+            auto wall = static_cast<std::uint64_t>(platform::WallClock::seconds());
             std::array<std::uint8_t, 4> pay{'p','i','n','g'};
             auto req = cli.request(addr, pay, Clock::now(), wall); if (!req) return {};
             auto dst = addr4({127, 0, 0, 1}, ss_port);

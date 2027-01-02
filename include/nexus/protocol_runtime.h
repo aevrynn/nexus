@@ -14,6 +14,8 @@ extern "C" {
 #define NX_TASK_STALE 2
 #define NX_TASK_TIMEOUT 3
 #define NX_TASK_FAILED 4
+#define NX_WALL_OFFSET_MAX_MS 3600000
+#define NX_WALL_OFFSET_MAX_VALID_MS 172800000u
 
 typedef struct nx_task_scope nx_task_scope;
 typedef struct nx_ip_address {
@@ -360,6 +362,12 @@ typedef struct nx_runtime_v1 {
     const nx_tcp_v1 *tcp;
     int (*snapshot)(nx_task_scope *, nx_scope_stats_v1 *out);
     const nx_quic_v1 *quic; /* optional, check size and NX_QUIC_ABI */
+    /* A service with the host's clock-source grant may publish a correction
+       relative to the system wall clock of its own runtime. The correction
+       expires on the monotonic clock and is withdrawn on network change or
+       stop. Returns 1 on success. A zero offset withdraws the correction;
+       passing two zeros during bind checks the grant. Check size first. */
+    int (*publish_wall_offset)(nx_task_scope *, uint64_t generation, int32_t offset_ms, uint32_t valid_ms);
 } nx_runtime_v1;
 
 /* One scope per configured identity and active relay worker. Different

@@ -24,6 +24,7 @@ import logging.options;
 import platform.network_state;
 import platform.network_selection;
 import platform.socket_options;
+import platform.wall_clock;
 import relay;
 import relay.host;
 
@@ -175,7 +176,7 @@ export namespace cli::run_detail {
                     return std::unexpected("MASQUE TUN endpoint configuration: " + ok.error());
             } else if (ep.kind() == config::EndpointKind::ip_listener) {
                 auto const& srv = std::get<config::IpListenerEndpoint>(ep.config);
-                if (auto ok = ip_listeners.configure_endpoint(ep.name, srv, logs); !ok)
+                if (auto ok = ip_listeners.configure_endpoint(ep.name, srv, logs, {}, cfg.wall_clock); !ok)
                     return std::unexpected("IP listener configuration: " + ok.error());
             } else if (ep.is_system()) {
                 if (auto ok = system_endpoints.configure_endpoint(ep, cfg, 1); !ok)
@@ -239,7 +240,7 @@ export namespace cli::run_detail {
             for (auto& listener : listeners) listener.server->set_memory_shed(memory_shed);
             if (endpoint_server) endpoint_server->set_memory_shed(memory_shed);
         }
-        auto make_watchdog_hooks(relay::TcpSocketOptions direct) -> ServiceHooks {
+        auto make_service_hooks(relay::TcpSocketOptions direct, std::shared_ptr<platform::WallClock> clock) -> ServiceHooks {
             auto shed = std::make_shared<std::atomic_bool>(false);
             attach_memory_shed(shed);
             return {
@@ -248,7 +249,7 @@ export namespace cli::run_detail {
                     tun.request_memory_reclaim(lvl);
                     dns.reclaim_memory(lvl >= 2);
                 }},
-                .executor = shared_io, .defer_admission = true, .direct = std::move(direct),
+                .executor = shared_io, .defer_admission = true, .direct = std::move(direct), .clock = std::move(clock),
             };
         }
 

@@ -1,5 +1,6 @@
 module relay.http3_datagrams.profile;
 import std;
+import platform.wall_clock;
 import relay.http3_datagrams.binding;
 import quic.http3_client_profile;
 import quic.transport_options;
@@ -19,7 +20,8 @@ namespace relay::http3_datagrams {
         quic::TransportOptions options,
         tls::Fingerprint fingerprint,
         std::span<std::array<std::uint8_t,32> const> pins,
-        std::span<std::uint8_t const> remote_public_key_spki) -> std::expected<std::unique_ptr<ClientProfile>, std::string> {
+        std::span<std::uint8_t const> remote_public_key_spki, std::shared_ptr<platform::WallClock> const& clock)
+        -> std::expected<std::unique_ptr<ClientProfile>, std::string> {
         options.enable_datagrams = true;
         if (binding.settings.max_payload) options.max_udp_payload_size = binding.settings.max_payload;
         if (!options.valid() || authority.empty() || authority.size() > 255 ||
@@ -58,6 +60,7 @@ namespace relay::http3_datagrams {
             tls_profile = std::move(*tls);
         }
         std::shared_ptr<quic::Http3TicketCache> tickets;
+        tls_profile.wall_clock = clock;
         if constexpr (quic::http3_ticket_recovery)
             if (pins.empty() && !spki_pin) tickets = std::make_shared<quic::Http3TicketCache>();
         auto profile = quic::Http3ClientProfile::create(tls_profile, authority, std::move(options), fingerprint,

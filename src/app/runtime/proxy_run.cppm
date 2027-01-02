@@ -14,6 +14,7 @@ import relay.host;
 import relay.principal_limits;
 import platform.network_state;
 import platform.socket_options;
+import platform.wall_clock;
 import rules;
 import state.maintenance;
 import config;
@@ -31,7 +32,6 @@ import cli.mesh_outbound;
 import cli.ip_listener;
 import cli.vpn_dns_bridge;
 import cli.route_files;
-import cli.proxy_ntp;
 import cli.proxy_services;
 import cli.cert_reloader;
 import cli.ruleset_watcher;
@@ -81,10 +81,11 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
     std::optional<OutboundGroupHealth> group_health; std::optional<route_config::RouteFiles> group_route_files;
     std::string_view reload_unavailable="no traffic rule files configured"; cli::DnsMessageRuntime dns_messages(logs);
     cli::LocalControl control; control_api::HttpControlServer http_control; std::optional<config::ControlHttpConfig> control_http_config;
-    std::optional<config::NtpConfig> ntp_config; std::optional<cli::StartupServices> startup_services;
+    std::optional<cli::StartupServices> startup_services;
     relay::TcpSocketOptions service_direct;
+    std::shared_ptr<platform::WallClock> runtime_clock;
     std::vector<config::CertificateProviderConfig> cert_provider_configs; cli::CertificateProviderScope cert_providers;
-    cli::NtpRuntime ntp_runtime; cli::CertReloaderHub cert_reloaders;
+    cli::CertReloaderHub cert_reloaders;
     std::shared_ptr<relay::ListenerUserDirectory> listener_users; cli::SelectorState selector_state;
     std::vector<cli::mesh_outbound::ActivityPin> selected_mesh;
     std::shared_ptr<::platform::network::Monitor> network; std::shared_ptr<relay::GroupRuntimeHooks> group_hooks;
@@ -131,11 +132,12 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
             listener_users=std::move(*mounted);
             if (listener_users) udp->set_dynamic_users(listener_users);
         }
-        ntp_config=config->ntp;
-        if (!config->services.plugins.empty()) service_direct = config->direct_tcp_options;
+        if (std::ranges::any_of(config->services.plugins, &config::PluginService::clock_source))
+            config->wall_clock = runtime_clock = std::make_shared<platform::WallClock>();
         cert_provider_configs=config->certificate_providers;
         if (auto ok=cert_providers.prepare(cert_provider_configs); !ok) return log_failure(logs,logging::Domain::core,"certificate-provider",ok.error());
         network = configure_network_monitor(*config);
+        if (!config->services.plugins.empty()) service_direct = config->direct_tcp_options;
         if (!config->selectors.empty() || listener_reload.tcp_admission) group_hooks=std::make_shared<relay::GroupRuntimeHooks>(&notify_proxy_control_wakeup);
         need_interrupt_traffic = config->defaults.find_process || std::ranges::any_of(config->selectors, [](auto const& g) { return g.interrupt_exist_connections; });
         shutdown_grace=std::chrono::milliseconds(config->shutdown_grace_ms.value_or(0));
@@ -283,8 +285,7 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
             http_control, control_http_config, control_wake, shared_io.get(), logs); status) return status;
     {
         auto const& services_config = reload_config ? reload_config->services : startup_services->settings;
-        if (auto started=ntp_runtime.start(ntp_config,logs); !started) return log_failure(logs,logging::Domain::core,"ntp startup failed",started.error());
-        if (auto started=services_runtime.start(services_config,logs,host.make_watchdog_hooks(std::move(service_direct))); !started) return log_failure(logs,logging::Domain::core,"optional services startup failed",started.error());
+        if (auto started=services_runtime.start(services_config,logs,host.make_service_hooks(std::move(service_direct),runtime_clock)); !started) return log_failure(logs,logging::Domain::core,"optional services startup failed",started.error());
     }
     startup_services.reset();
     host.service_io = services_runtime.listener_executor();
@@ -308,6 +309,7 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
     auto reload_routes=[&](std::string_view input, config::Config&& requested, config::ReloadIdentities&& ids)
         -> std::expected<void,std::string> {
         if (stop.stop_requested()) return std::unexpected("configuration reload canceled");
+        requested.wall_clock = runtime_clock;
         // The credential set spans all physical outbounds, independent of selector state.
         auto next_sec = cli::outbound_secrets_fingerprint(requested);
         if (!next_sec) return std::unexpected(std::move(next_sec.error()));
@@ -480,7 +482,7 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
     control_wake.detach();
     remote_rulesets.stop(); local_rulesets.stop();
     host.service_io = nullptr;
-    services_runtime.stop(); cert_reloaders.stop(); ntp_runtime.stop();
+    services_runtime.stop(); cert_reloaders.stop();
     http_control.stop_accepting(); control.stop();
     logs.emit(logging::Level::info,logging::Domain::core,104,{.generation=listener_reload.listener_generation},"proxy draining");
     auto failed=!host.healthy(), udp_failed=udp->failed();

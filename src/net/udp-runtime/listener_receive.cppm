@@ -21,7 +21,7 @@ export namespace net::udp_flow::detail {
             using Clock = std::chrono::steady_clock;
             if (owner.stopped_) return false;
             auto now = Clock::now();
-            auto timestamp = Listener::wall();
+            auto timestamp = owner.wall(now);
             if (!timestamp) return true;
             auto seconds = *timestamp;
             remote.ingress = index;

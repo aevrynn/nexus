@@ -94,10 +94,8 @@ namespace {
                 "R5 P2-2 selector-state-directory change requires restart");
             check(!cli::run_detail::reload_process_options_match(*c_base, *c_st),
                 "R5 P2-2 state.directory change requires restart");
-            auto c_ntp = *c_base; c_ntp.ntp = config::NtpConfig{.host = "127.0.0.1"};
             auto c_svc = *c_base; c_svc.services.memory_watchdog = config::MemoryWatchdogConfig{};
             auto c_net = *c_base; c_net.direct_network = platform::network::Policy{};
-            check(!cli::run_detail::reload_process_options_match(*c_base, c_ntp), "R5 P2-2 ntp change requires restart");
             check(!cli::run_detail::reload_process_options_match(*c_base, c_svc), "R5 P2-2 services change requires restart");
             check(!cli::run_detail::reload_process_options_match(*c_base, c_net), "R5 P2-2 direct_network change requires restart");
         }

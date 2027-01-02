@@ -4,6 +4,7 @@ import quic.ech_config;
 import quic.optional_client_resumption;
 import quic.transport_options;
 import platform.ip_address;
+import platform.wall_clock;
 import tls.fingerprint;
 import tls.profiles;
 import tls.certificate_trust;
@@ -28,8 +29,7 @@ namespace quic {
     auto Http3ClientProfile::CertificatePolicy::operator()(std::span<std::span<std::uint8_t const> const> chain) const
         -> std::expected<void, tls::CertificateTrustError> {
         if (profile_.pinned_spki_) return tls::verify_server_certificate_spki(chain, *profile_.pinned_spki_);
-        auto now = std::chrono::duration_cast<std::chrono::seconds>(
-            std::chrono::system_clock::now().time_since_epoch()).count();
+        auto now = platform::WallClock::seconds(profile_.tls_.wall_clock.get());
         auto const& name = profile_.tls_.server_name;
         auto ip = platform::parse_ip_address(name);
         auto identity = ip ? ip->view() : std::span(reinterpret_cast<std::uint8_t const*>(name.data()), name.size());
@@ -42,8 +42,7 @@ namespace quic {
         std::span<std::span<std::uint8_t const> const> chain, std::string_view dns_name) const
         -> std::expected<void, tls::CertificateTrustError> {
         if (profile_.pinned_spki_) return std::unexpected(tls::CertificateTrustError::verification_failed);
-        auto now = std::chrono::duration_cast<std::chrono::seconds>(
-            std::chrono::system_clock::now().time_since_epoch()).count();
+        auto now = platform::WallClock::seconds(profile_.tls_.wall_clock.get());
         auto identity = std::span(reinterpret_cast<std::uint8_t const*>(dns_name.data()), dns_name.size());
         return tls::verify_server_certificate_chain(
             chain, profile_.tls_.anchor_views(), tls::PeerNameKind::dns, identity, now);
@@ -71,8 +70,7 @@ namespace quic {
             auto const& name = tls_.server_name;
             auto identity = ip_identity_ ? ip_identity_->view() :
                 std::span(reinterpret_cast<std::uint8_t const*>(name.data()), name.size());
-            auto now = std::chrono::duration_cast<std::chrono::seconds>(
-                std::chrono::system_clock::now().time_since_epoch()).count();
+            auto now = platform::WallClock::seconds(tls_.wall_clock.get());
             auto setup = ClientResumptionSetup<Http3TicketCache>::create(std::move(shaped->hello),
                 shaped->initial_groups(), tls_.anchor_views(),
                 ip_identity_ ? tls::PeerNameKind::ip : tls::PeerNameKind::dns,

@@ -2,6 +2,7 @@ module;
 #include "../../../include/nexus/protocol_quic_tunnel.h"
 module relay;
 import std;
+import platform.wall_clock;
 import proxy.v5;
 import config;
 import relay.http3_datagrams.client;
@@ -307,7 +308,8 @@ namespace relay {
     }
 
     auto make_quic_tunnel_factory(config::Http3TunnelPlan const& plan, config::EndpointL3Options const* endpoint,
-                                  bool dns_available) -> std::expected<TunnelFactory, std::string> {
+                                  bool dns_available, std::shared_ptr<platform::WallClock> const& clock)
+        -> std::expected<TunnelFactory, std::string> {
         using namespace h3_tunnel;
         auto const& options = plan.tcp_options;
         auto timeout_ms = plan.connect_timeout_ms;
@@ -326,7 +328,7 @@ namespace relay {
         auto client = http3_datagrams::ClientProfile::load(std::move(*binding), plan.server_name, plan.ca_file,
             plan.server_name, plan.key_exchange == config::TlsKeyExchange::x25519 ? 0x001d : 0x11ec,
             plan.key_exchange == config::TlsKeyExchange::x25519_mlkem768_only, opts, plan.fingerprint,
-            plan.certificate_sha256, plan.remote_public_key_spki);
+            plan.certificate_sha256, plan.remote_public_key_spki, clock);
         if (!client) return std::unexpected(std::move(client.error()));
         auto profile = std::make_shared<Outbound>(plan.host, plan.port, plan.bootstrap_index,
             timeout_ms, std::move(*client), options, endpoint ? endpoint->mtu : std::uint16_t{},

@@ -102,7 +102,8 @@ typedef struct nx_key_services_v1 {
     /* Process-wide base services. Use the original configuration host for
        instance-specific capabilities such as runtime and auth. */
     const nx_host_v1 *host;
-    /* Unix time in seconds, negative on failure. Monotonic time is used for
+    /* System Unix time in seconds, negative on failure. For the runtime's
+       corrected time use nx_key_wall_seconds. Monotonic time is used for
        expiration only. unique_id produces distinct values within a process. */
     int64_t (*wall_seconds)(void);
     int64_t (*monotonic_ns)(void);
@@ -182,7 +183,14 @@ typedef struct nx_key_services_v1 {
     void (*reserved_chacha20)(void);
     const nx_signing_v1 *signing;
     const nx_openssh_chacha20_poly1305_v1 *openssh_chacha20_poly1305;
+    const void *wall_context;
+    int64_t (*read_wall_seconds)(const void *wall_context);
 } nx_key_services_v1;
+
+NX_SDK_INLINE int64_t nx_key_wall_seconds(const nx_key_services_v1 *s) {
+    return s->size >= offsetof(nx_key_services_v1, read_wall_seconds) + sizeof(s->read_wall_seconds) && s->read_wall_seconds
+        ? s->read_wall_seconds(s->wall_context) : s->wall_seconds();
+}
 
 NX_SDK_INLINE int nx_key_services_base_valid(const nx_key_services_v1 *s) {
     return s && s->version == NX_KEY_SERVICES_ABI &&

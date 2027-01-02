@@ -12,12 +12,6 @@ export namespace cli::run_detail {
                 x->ruleset_cache_max_bytes == y->ruleset_cache_max_bytes &&
                 x->fakeip_per_mapping == y->fakeip_per_mapping;
         };
-        auto same_ntp = [](std::optional<config::NtpConfig> const& x, std::optional<config::NtpConfig> const& y) noexcept {
-            if (x.has_value() != y.has_value()) return false;
-            if (!x) return true;
-            return x->host == y->host && x->port == y->port &&
-                x->interval_ms == y->interval_ms && x->timeout_ms == y->timeout_ms;
-        };
         return a.workers == b.workers &&
             a.control_socket == b.control_socket &&
             a.control_read_uid == b.control_read_uid &&
@@ -27,7 +21,6 @@ export namespace cli::run_detail {
             a.sessions_per_listener == b.sessions_per_listener &&
             a.tcp_splice_pipes == b.tcp_splice_pipes &&
             same_state(a.state, b.state) &&
-            same_ntp(a.ntp, b.ntp) &&
             a.services == b.services &&
             std::ranges::is_permutation(a.certificate_providers, b.certificate_providers) &&
             a.direct_network == b.direct_network;

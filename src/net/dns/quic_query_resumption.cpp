@@ -1,5 +1,6 @@
 module dns.quic_query;
 import std;
+import platform.wall_clock;
 import crypto;
 import dns.corosio_query;
 import dns.input_budget;
@@ -73,8 +74,7 @@ namespace dns::doq_detail {
 
         static auto initialize_tls(std::optional<Tls>& session, tls::FingerprintHello hello, Profile const& profile,
             corosio::endpoint const& peer, TicketCache const& tickets, bool replayable) -> bool {
-            auto now = std::chrono::duration_cast<std::chrono::seconds>(
-                std::chrono::system_clock::now().time_since_epoch()).count();
+            auto now = platform::WallClock::seconds(profile.tls.wall_clock.get());
             auto const& server = profile.tls.server_name;
             auto kind = profile.server_ip ? tls::PeerNameKind::ip : tls::PeerNameKind::dns;
             auto name = profile.server_ip ? profile.server_ip->view() : std::span(reinterpret_cast<std::uint8_t const*>(server.data()), server.size());
@@ -95,9 +95,10 @@ namespace dns {
         doq_detail::resume_quic_queries_with<doq_detail::ResumptionPolicy>(context);
     }
     auto make_quic_query(std::string_view server_name, std::string_view ca_file, platform::SocketBinding binding,
-        std::chrono::milliseconds connect_timeout, bool early_data, QuicDnsDatagramFactory datagram)
+        std::chrono::milliseconds connect_timeout, bool early_data, QuicDnsDatagramFactory datagram,
+        std::shared_ptr<platform::WallClock> const& clock)
         -> std::expected<detail::ProtectedQuery, std::string> {
         return doq_detail::make_quic_query_with<doq_detail::ResumptionPolicy>(
-            server_name, ca_file, std::move(binding), connect_timeout, early_data, std::move(datagram));
+            server_name, ca_file, std::move(binding), connect_timeout, early_data, std::move(datagram), clock);
     }
 }

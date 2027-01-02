@@ -33,7 +33,6 @@ profile-linux = ["nexus/profile-linux", "profile-sidecar", "io-uring", "masque-i
 network-bins = []
 test-bins = ["network-bins"]
 workspace-c-api = { sources = ["../../src/app/client/workspace_c_api.cpp"] }
-ntp = ["nexus/ntp"]
 control-http = ["nexus/control-http", "control-http-json"]
 srs = ["nexus/srs"]
 tproxy-udp = ["nexus/tproxy-udp"]
@@ -826,10 +825,10 @@ kind = "bin"
 main = "../config_reverse_rulesets_unit.cpp"
 required_features = ["dns-response", "test-bins"]
 
-[targets.log-ring-ntp-netlink-unit]
+[targets.log-ring-netlink-unit]
 kind = "bin"
-main = "../log_ring_ntp_netlink_unit.cpp"
-required_features = ["ntp", "tun-inbound", "test-bins"]
+main = "../log_ring_netlink_unit.cpp"
+required_features = ["tun-inbound", "test-bins"]
 
 [targets.hopping-adaptive-udp-dashboard-kdl-unit]
 kind = "bin"
@@ -914,7 +913,7 @@ required_features = ["control-http", "quic-tls", "memory-budget", "sni-demux", "
 [targets.services-ssmapi-runtime-unit]
 kind = "bin"
 main = "../services_ssmapi_runtime_unit.cpp"
-required_features = ["control-http", "memory-budget", "ntp", "ssmapi", "ss2022", "vless", "sni-demux", "reverse-tunnel", "bridge", "tor", "derp-server", "test-bins"]
+required_features = ["control-http", "memory-budget", "ssmapi", "ss2022", "vless", "sni-demux", "reverse-tunnel", "bridge", "tor", "derp-server", "test-bins"]
 
 [targets.control-event-loop-unit]
 kind = "bin"
@@ -1081,10 +1080,10 @@ kind = "bin"
 main = "../ssh_rekey_xhttp_log_audit_unit.cpp"
 required_features = ["ssh", "xhttp-vless", "test-bins"]
 
-[targets.dhcp-tcp-ntp-async-audit-unit]
+[targets.dhcp-tcp-async-audit-unit]
 kind = "bin"
-main = "../dhcp_tcp_ntp_async_audit_unit.cpp"
-required_features = ["ntp", "dns-dhcp", "tun-inbound", "dns-fakeip", "test-bins"]
+main = "../dhcp_tcp_async_audit_unit.cpp"
+required_features = ["dns-dhcp", "tun-inbound", "dns-fakeip", "test-bins"]
 
 [targets.scale-datagram-lru-unit]
 kind = "bin"

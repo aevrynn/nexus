@@ -106,7 +106,7 @@ namespace reverse_tunnel {
             NX_SERVICE_ACTIVE_ABI, sizeof(nx_service_active_v1),
             [](void* ptr, nx_task_scope* scope, std::uint64_t generation) noexcept {
                 return static_cast<State*>(ptr)->bind(scope, generation);
-            }
+            }, 0,
         };
 
         constexpr nx_service_v1 service{

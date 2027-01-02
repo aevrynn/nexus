@@ -61,7 +61,6 @@ namespace config {
     auto parse_state_options(kdl::Node const&) -> std::expected<StateOptions, std::string>;
     auto apply_state_options(Config&) -> std::expected<void, std::string>;
     auto parse_certificate_block(kdl::Node const&) -> std::expected<CertificateConfig, std::string>;
-    auto parse_ntp_block(kdl::Node const&) -> std::expected<NtpConfig, std::string>;
     auto apply_certificate_defaults(Config&) -> std::expected<void, std::string>;
     auto normalize_groups(g::KdlDocument&, FlatNameMap<std::string>*) -> std::expected<void, std::string>;
     auto parse_outbound_selector(g::KdlNode const&, std::string_view, std::string_view) -> std::expected<OutboundSelector, std::string>;
@@ -149,11 +148,6 @@ namespace config {
                 auto parsed=parse_certificate_block(node);
                 if (!parsed) return std::unexpected(std::move(parsed.error()));
                 result.certificate=std::move(*parsed);
-            } else if (node.name == "ntp") {
-                if (result.ntp) return error("duplicate ntp block");
-                auto parsed=parse_ntp_block(node);
-                if (!parsed) return std::unexpected(std::move(parsed.error()));
-                result.ntp=std::move(*parsed);
             } else if (node.name == "services") {
                 if (auto ok=parse_services_node(node,result.services); !ok) return ok;
             } else if (node.name == "certificate-providers") {

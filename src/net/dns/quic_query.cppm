@@ -3,6 +3,7 @@ module;
 
 export module dns.quic_query;
 import std;
+import platform.wall_clock;
 export import functional;
 import proxy.v5;
 import dns.corosio_query;
@@ -35,6 +36,8 @@ export namespace dns {
         resume_quic_queries(context);
     }
 
-    [[nodiscard]] auto make_quic_query(std::string_view server_name,std::string_view ca_file,platform::SocketBinding, std::chrono::milliseconds connect_timeout=std::chrono::seconds(5),bool early_data=false,QuicDnsDatagramFactory={})
+    [[nodiscard]] auto make_quic_query(std::string_view server_name,std::string_view ca_file,platform::SocketBinding,
+        std::chrono::milliseconds connect_timeout=std::chrono::seconds(5),bool early_data=false,QuicDnsDatagramFactory={},
+        std::shared_ptr<platform::WallClock> const& clock = {})
         -> std::expected<detail::ProtectedQuery,std::string>;
 }

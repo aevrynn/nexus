@@ -442,7 +442,7 @@ namespace relay {
 #ifdef MCPP_FEATURE_KEYED_LISTENER
         if (running || (listener && listener->is_open()) || !sessions.empty() || !workers.empty() || inbound_plugin)
             return std::unexpected("credential listener is already configured or running");
-        auto prepared = plugin::prepare_listener(spec, settings);
+        auto prepared = plugin::prepare_listener(spec, settings, wall_clock);
         if (!prepared) return std::unexpected(std::move(prepared.error()));
         auto directory = make_listener_directory(*prepared->profile);
         if (settings.multiplex && settings.multiplex->enabled) {

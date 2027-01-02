@@ -26,7 +26,7 @@ namespace relay {
         auto resolver = config.bootstrap_index;
         if (resolver && (!dns_routing || *resolver >= dns_routing->resolver_count()))
             return std::unexpected("invalid TCP proxy bootstrap resolver");
-        auto factory = tcp_proxy_detail::make_tcp_proxy_factory(config, dns_routing.has_value(), batch);
+        auto factory = tcp_proxy_detail::make_tcp_proxy_factory(config, dns_routing.has_value(), batch, wall_clock);
         if (!factory) return std::unexpected(std::move(factory.error()));
         auto index = outbounds.size() + 2;
         outbounds.push_back(std::move(*factory));

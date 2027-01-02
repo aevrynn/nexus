@@ -197,6 +197,7 @@ export namespace cli::mesh_endpoint::prepare_detail {
             constexpr std::array<std::string_view,1> alpn{"http/1.1"};
             auto profile=tls::ClientProfile::load(sni,ca,0x001d,false,alpn);
             if (!profile) return std::unexpected(profile.error());
+            profile->wall_clock = cfg.wall_clock;
             out.profiles.emplace_back(std::move(*profile));
         }
         auto keys=mesh_identity::load(cfg.state_dir,cfg.ephemeral || cfg.state_dir.empty(),check);

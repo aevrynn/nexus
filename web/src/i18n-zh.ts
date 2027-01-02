@@ -131,7 +131,6 @@ export const ZH: Record<I18nKey, string> = {
   'restart.reason.workers': '工作线程',
   'restart.reason.control': '控制面',
   'restart.reason.state': '状态存储',
-  'restart.reason.ntp': 'NTP 时钟',
   'restart.reason.services': '附加服务',
   'restart.reason.directNetwork': '直连网络',
   'restart.reason.processOptions': '进程参数',

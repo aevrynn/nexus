@@ -68,7 +68,7 @@ namespace cli {
                 rules::SourceMetadata::provided, entry.name, rules::AuthMetadata::provided);
             if (!policy) return std::unexpected("UDP routing: " + policy.error().message);
             if (i >= keys_.size() || !keys_[i]) return std::unexpected("UDP listener credential is unavailable");
-            auto binding = relay::plugin::ListenerBinding::load(*entry.plugin);
+            auto binding = relay::plugin::ListenerBinding::load(*entry.plugin, config.wall_clock);
             if (!binding) return std::unexpected(entry.name + " UDP listener: " + binding.error());
             auto* traffic_listener = i < traffic.size() ? traffic[i] : nullptr;
             auto listen = relay::udp_runtime::make_udp_listen_endpoint(entry.port, entry.listen_ipv6, entry.listen_address);
@@ -86,7 +86,7 @@ namespace cli {
             auto& shard = shards_[w];
             if (need_ingress) {
                 if (staged_ingresses_.size() == shard_count && staged_ingresses_[w]) shard.ingress = staged_ingresses_[w];
-                else shard.ingress = std::make_shared<net::udp_flow::detail::UdpListenerIngress>();
+                else shard.ingress = std::make_shared<net::udp_flow::detail::UdpListenerIngress>(0, config.wall_clock);
             }
             if (shared_pool_) {
                 auto& worker_io = shared_pool_->context(w);

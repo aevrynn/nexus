@@ -10,6 +10,7 @@ import relay.plugin;
 import functional;
 import logging;
 import logging.cli;
+import platform.wall_clock;
 
 namespace cli {
     namespace svc_detail {
@@ -45,7 +46,8 @@ namespace cli {
         }
 
         auto start_plugin_service(relay::plugin::Handle profile, logging::Runtime& logs, std::string name,
-                                  corosio::io_context* io, relay::TcpSocketOptions const& direct)
+                                  corosio::io_context* io, relay::TcpSocketOptions const& direct,
+                                  std::shared_ptr<platform::WallClock> clock)
             -> std::expected<ServiceHandle, std::string> {
             auto state = std::make_unique<PluginServiceState>(std::move(profile), logs, std::move(name));
             state->control = nx_protocol_control(state->profile->api);
@@ -68,7 +70,7 @@ namespace cli {
             }
             if (nx_service_active(&api)) {
                 if (!io) return std::unexpected("missing service task executor: " + state->name);
-                auto tasks = relay::bind_service_tasks(*io, state->profile, direct);
+                auto tasks = relay::bind_service_tasks(*io, state->profile, direct, std::move(clock));
                 if (!tasks) return std::unexpected(state->name + ": " + tasks.error());
                 state->tasks = std::move(*tasks);
             }
@@ -309,7 +311,7 @@ namespace cli {
             // Mounted handlers belong to the HTTP control executor. Their
             // directory and cache outlive the ordinary service stop phase.
             if (!service.control_http.empty()) continue;
-            auto profile = relay::plugin::load_service(service.spec);
+            auto profile = relay::plugin::load_service(service.spec, service.clock_source);
             if (!profile) { stop(); return std::unexpected(service.name + ": " + profile.error()); }
             auto const* api = (*profile)->api->service;
             if (nx_service_listener(api) || nx_service_active(api)) {
@@ -319,7 +321,12 @@ namespace cli {
                 }
                 executor_ = hooks.executor;
             }
-            auto handle = svc_detail::start_plugin_service(std::move(*profile), logs, service.name, hooks.executor, hooks.direct);
+            if (service.clock_source && !hooks.clock) {
+                stop();
+                return std::unexpected(service.name + ": missing runtime clock owner");
+            }
+            auto handle = svc_detail::start_plugin_service(std::move(*profile), logs, service.name, hooks.executor,
+                hooks.direct, service.clock_source ? std::move(hooks.clock) : nullptr);
             if (!handle) { stop(); return std::unexpected(std::move(handle.error())); }
             services_.push_back(std::move(*handle));
         }

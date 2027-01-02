@@ -1,6 +1,7 @@
 // Enabled CLI runtime for EndpointKind::ip_listener backed by relay::endpoints::IpListener.
 module cli.ip_listener;
 import std;
+import platform.wall_clock;
 import capy;
 import config;
 import cli.ip_listener_tun;
@@ -29,6 +30,7 @@ namespace cli {
         config::IpListenerEndpoint cfg;
         logging::Runtime const* logs = nullptr;
         std::shared_ptr<IpListenerPacketHooks> hooks;
+        std::shared_ptr<platform::WallClock> clock;
         std::vector<std::array<std::uint8_t, 4>> server_v4;
         std::unique_ptr<corosio::io_context> io;
         relay::endpoints::IpListener host;
@@ -81,13 +83,15 @@ namespace cli {
 
     namespace {
         auto make_entry(std::string_view name, config::IpListenerEndpoint const& ep,
-                        logging::Runtime const* logs, std::shared_ptr<IpListenerPacketHooks> hooks)
+                        logging::Runtime const* logs, std::shared_ptr<IpListenerPacketHooks> hooks,
+                        std::shared_ptr<platform::WallClock> const& clock)
             -> std::shared_ptr<IpListenerEntry> {
             auto entry = std::make_shared<IpListenerEntry>();
             entry->name.assign(name);
             entry->cfg = ep;
             entry->logs = logs;
             entry->hooks = std::move(hooks);
+            entry->clock = clock;
             return entry;
         }
 
@@ -140,7 +144,7 @@ namespace cli {
                     entry.hooks->packets_icmp_replied.fetch_add(1, std::memory_order_relaxed);
                 }
             };
-            auto created = relay::endpoints::make_ip_listener(entry.cfg, *entry.io, std::move(cbs));
+            auto created = relay::endpoints::make_ip_listener(entry.cfg, *entry.io, std::move(cbs), entry.clock);
             if (!created) { entry.stop(); return std::unexpected("IP listener '" + entry.name + "': " + created.error()); }
             entry.host = std::move(*created);
             entry.server_v4.clear();
@@ -247,12 +251,13 @@ namespace cli {
 
     auto IpListenerRuntime::configure_endpoint(std::string_view name, config::IpListenerEndpoint const& ep,
                                                   logging::Runtime const* logs,
-                                                  std::shared_ptr<IpListenerPacketHooks> hooks)
+                                                  std::shared_ptr<IpListenerPacketHooks> hooks,
+                                                  std::shared_ptr<platform::WallClock> const& clock)
         -> std::expected<std::size_t, std::string> {
         if (started_) return std::unexpected("stop IP listeners before reconfiguring");
         if (auto ok = validate_endpoint_spec(name, ep); !ok) return std::unexpected(std::move(ok.error()));
         auto idx = entries_.size();
-        entries_.push_back(make_entry(name, ep, logs, std::move(hooks)));
+        entries_.push_back(make_entry(name, ep, logs, std::move(hooks), clock));
         return idx;
     }
 
@@ -261,7 +266,7 @@ namespace cli {
         for (auto const& ep : cfg.endpoints) {
             if (ep.kind() != config::EndpointKind::ip_listener) continue;
             auto const& srv = std::get<config::IpListenerEndpoint>(ep.config);
-            if (auto ok = configure_endpoint(ep.name, srv, logs); !ok) return std::unexpected(std::move(ok.error()));
+            if (auto ok = configure_endpoint(ep.name, srv, logs, {}, cfg.wall_clock); !ok) return std::unexpected(std::move(ok.error()));
         }
         return {};
     }
@@ -347,7 +352,7 @@ namespace cli {
                 }
             }
             if (reused_entry) { staged.entries_.push_back(std::move(reused_entry)); continue; }
-            auto entry = make_entry(next[i].first, next[i].second, logs, {});
+            auto entry = make_entry(next[i].first, next[i].second, logs, {}, cfg.wall_clock);
             if (auto ok = prepare_entry(*entry, true); !ok) return std::unexpected(std::move(ok.error()));
             bool collides = false;
             if (started_) {

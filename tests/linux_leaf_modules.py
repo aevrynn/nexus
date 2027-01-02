@@ -1,4 +1,4 @@
-"""Exercise credential-backed Linux modules with real TCP and UDP pairs."""
+"""Exercise Linux stream and service modules."""
 import asyncio
 import socket
 import subprocess
@@ -109,3 +109,24 @@ async def verify_transport(binary, root, reject, running, loaded, kind, options,
             loaded(owner, carrier, "nxd-vless.so")
         await check_tcp(proxy)
         await check_udp(proxy)
+
+
+async def verify_active_services(binary, verify, local, port, host):
+    await verify(binary, "reversetunnel", local + f"""
+outbounds {{ direct; }}
+routing {{ final "direct"; }}
+libraries {{ - "reverse" module="reversetunnel"; }}
+services {{ reverse "edge" {{
+    options {{ mode "server"; token "test-only"; control-host "{host}"; control-port 0;
+                expose-host "{host}"; expose-port 0; }}
+}} }}
+""", port)
+    await verify(binary, "sntp", local + f"""
+outbounds {{ direct; }}
+routing {{ final "direct"; }}
+libraries {{ - "time-sync" module="sntp"; }}
+services {{ time-sync "clock" {{
+    clock-source
+    options {{ server "{host}"; port 9; timeout-ms 200; }}
+}} }}
+""", port)

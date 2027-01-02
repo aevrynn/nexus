@@ -13,6 +13,7 @@ import capy;
 import corosio;
 import net.operation_token;
 import config;
+import platform.wall_clock;
 import rules;
 #ifdef NEXUS_PLUGIN_QUIC
 import quic.transport_options;
@@ -109,6 +110,7 @@ export namespace relay::plugin {
         auto acquire(Descriptor api) -> std::expected<void*, std::string>;
     };
     struct Profile {
+        std::unique_ptr<KeyClock> key_clock;
         std::shared_ptr<Credential const> credential;
         std::shared_ptr<void> resource;
         std::unique_ptr<rules::RouteProgram> carrier;
@@ -175,16 +177,18 @@ export namespace relay::plugin {
     using Handle = std::shared_ptr<Profile const>;
     auto load(config::PluginSpec const&, bool inbound, bool udp, bool tls = false,
               config::TcpProxyTls const* tls_options = nullptr, ListenerResources* resources = nullptr,
-              ConfigurationBatch* batch = nullptr, config::TcpProxyOutbound const* server = nullptr)
+              ConfigurationBatch* batch = nullptr, config::TcpProxyOutbound const* server = nullptr,
+              std::shared_ptr<platform::WallClock> const& clock = {})
         -> std::expected<Handle, std::string>;
     auto read_key(std::string_view path, std::span<std::uint8_t> output)
         -> std::expected<std::size_t, std::string>;
     auto bind_keyed(Descriptor, bool inbound, std::string_view method,
-                    std::span<KeyView const> keys, std::uint32_t mode) -> std::expected<Handle, std::string>;
+                    std::span<KeyView const> keys, std::uint32_t mode,
+                    std::shared_ptr<platform::WallClock> const& clock = {}) -> std::expected<Handle, std::string>;
     auto run_exchange(Profile const&, void*, StreamIo&, Deadline, std::stop_token) -> capy::task<bool>;
 
     inline constexpr auto log_info = NX_LOG_INFO, log_warn = NX_LOG_WARN, log_error = NX_LOG_ERROR;
-    auto load_service(config::PluginSpec const&) -> std::expected<Handle, std::string>;
+    auto load_service(config::PluginSpec const&, bool clock_source = false) -> std::expected<Handle, std::string>;
     auto load_endpoint(Descriptor, config::PluginSpec const&) -> std::expected<Handle, std::string>;
 
     using Text = nx_text_view;
@@ -203,7 +207,8 @@ export namespace relay::plugin {
         bool datagrams = false;
     };
     auto load_admission(config::PluginSpec const& spec,
-                        config::StreamInbound const& settings, ListenerResources* shared)
+                        config::StreamInbound const& settings, ListenerResources* shared,
+                        std::shared_ptr<platform::WallClock> const& clock = {})
         -> std::expected<Admission, std::string>;
 
     // Scoped to one configuration build. Views retain their parent even if

@@ -1,5 +1,6 @@
 module cli.dns_transports;
 import std;
+import platform.wall_clock;
 import proxy.v5;
 import dns.corosio_query;
 import dns.quic_query;
@@ -68,8 +69,10 @@ namespace cli {
         };
     }
 
-    auto prepare_proxy_quic(std::string_view server_name,std::string_view ca_file,std::size_t outbound,bool early_data,dns::detail::TransportSnapshotRef snapshot)
+    auto prepare_proxy_quic(std::string_view server_name,std::string_view ca_file,std::size_t outbound,bool early_data,
+        dns::detail::TransportSnapshotRef snapshot, std::shared_ptr<platform::WallClock> const& clock)
         -> std::expected<dns::detail::ProtectedQuery,std::string> {
-        return dns::make_quic_query(server_name,ca_file,{},std::chrono::seconds(5),early_data,make_proxy_quic_datagram(outbound,std::move(snapshot)));
+        return dns::make_quic_query(server_name,ca_file,{},std::chrono::seconds(5),early_data,
+            make_proxy_quic_datagram(outbound,std::move(snapshot)),clock);
     }
 }

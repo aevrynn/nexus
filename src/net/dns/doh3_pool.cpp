@@ -1,5 +1,6 @@
 module dns.doh3_pool;
 import std;
+import platform.wall_clock;
 import dns.corosio_query;
 import dns.doh_exchange;
 import dns.input_budget;
@@ -357,11 +358,13 @@ namespace dns {
     }
 
     auto make_https3_query(std::string_view server_name,std::string_view ca_file,std::string_view path,
-        platform::SocketBinding binding,std::optional<std::chrono::milliseconds> timeout,QuicDnsDatagramFactory route)
+        platform::SocketBinding binding,std::optional<std::chrono::milliseconds> timeout,QuicDnsDatagramFactory route,
+        std::shared_ptr<platform::WallClock> const& clock)
         -> std::expected<detail::ProtectedQuery,std::string> {
         if (!doh::valid_path(path)) return std::unexpected("invalid DoH request path");
         auto profile=tls::ClientProfile::load(server_name,ca_file);
         if (!profile) return std::unexpected(std::move(profile.error()));
+        profile->wall_clock = clock;
         return detail::ProtectedQuery{Https3Query{std::make_shared<Https3Profile const>(
             Https3Profile{std::move(*profile),std::string(path),std::move(binding),
                 timeout.value_or(std::chrono::seconds(5)),std::move(route)})}};

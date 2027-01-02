@@ -118,9 +118,13 @@ namespace config {
     // Resolve these references after parsing so block order is immaterial.
     [[gnu::cold]] auto validate_service_mounts(ServicesConfig const& services, bool http_listener)
         -> std::expected<void, std::string> {
-        bool users = false;
+        bool users = false, clock_source = false;
         std::vector<std::string_view> prefixes;
         for (auto const& service : services.plugins) {
+            if (service.clock_source) {
+                if (!service.control_http.empty()) return error("clock-source requires an active service");
+                if (std::exchange(clock_source, true)) return error("only one service may be the clock-source");
+            }
             if (service.control_http.empty()) continue;
             if (!http_listener) return error("control-http requires control http-listen");
             users |= service.users;
@@ -150,6 +154,9 @@ namespace config {
                 for (auto const& field : child.children) {
                     if (field.name == "control-http") {
                         if (auto ok = parse_service_http(field, service); !ok) return ok;
+                    } else if (field.name == "clock-source") {
+                        if (std::exchange(service.clock_source, true) || field.tag || !field.arguments.empty() ||
+                            !field.properties.empty() || !field.children.empty()) return error("invalid clock-source grant");
                     } else if (!PluginSpec::is_field(field.name)) {
                         return error("unsupported service plugin field: ", field.name);
                     }

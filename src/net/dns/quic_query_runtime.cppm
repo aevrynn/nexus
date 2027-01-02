@@ -1,6 +1,6 @@
-// QUIC DoQ pooled connection & query driver module.
 export module dns.quic_query_runtime;
 import std;
+import platform.wall_clock;
 import containers.flat_hash_map;
 import crypto;
 import dns.corosio_query;
@@ -224,7 +224,6 @@ export namespace dns::doq_detail {
             n::ngtcp2_settings settings{};
             n::ngtcp2_transport_params params{};
             n::ngtcp2_settings_default_versioned(n::settings_version, &settings);
-            // Keep the DoQ pool on the same congestion controller as DoH3.
             settings.cc_algo = n::NGTCP2_CC_ALGO_BBR;
             settings.handshake_timeout = std::chrono::duration_cast<std::chrono::nanoseconds>(connect_by - now).count();
             n::ngtcp2_transport_params_default_versioned(n::transport_params_version, &params);
@@ -488,10 +487,12 @@ export namespace dns::doq_detail {
     template<class Policy> auto resume_quic_queries_with(corosio::io_context& c) noexcept -> void { if (auto* p = c.find_service<Pool<Policy>>()) p->resume(); }
     template<class Policy>
     auto make_quic_query_with(std::string_view server_name, std::string_view ca_file, platform::SocketBinding binding,
-        std::chrono::milliseconds connect_timeout, bool early_data, QuicDnsDatagramFactory datagram)
+        std::chrono::milliseconds connect_timeout, bool early_data, QuicDnsDatagramFactory datagram,
+        std::shared_ptr<platform::WallClock> const& clock)
         -> std::expected<dns::detail::ProtectedQuery, std::string> {
         auto profile = tls::ClientProfile::load(server_name, ca_file, 0x001d, false, alpn);
         if (!profile) return std::unexpected(std::move(profile.error()));
+        profile->wall_clock = clock;
         auto snapshot = Policy::make_profile(std::move(*profile), std::move(binding), connect_timeout, early_data, std::move(datagram));
         if (!snapshot) return std::unexpected(std::move(snapshot.error()));
         return dns::detail::ProtectedQuery{QuicQuery<Policy>{std::move(*snapshot)}};

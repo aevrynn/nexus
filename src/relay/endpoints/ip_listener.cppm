@@ -3,6 +3,8 @@ module;
 #include "../../../include/nexus/protocol_tls_memory.h"
 export module relay.endpoints.ip_listener;
 import std;
+import platform.wall_clock;
+import relay.plugin_keys;
 import containers.flat_hash_map;
 import config.endpoint_types;
 import functional;
@@ -40,6 +42,7 @@ export namespace relay::endpoints {
         std::uint16_t mtu;
         nx_ip_port_v1 const& port;
         nx_ip_listener_v1 const& listener;
+        std::unique_ptr<plugin::KeyClock> key_clock;
         std::unique_ptr<void, void(*)(void*)> configuration;
         std::shared_ptr<nx_tls_memory_v1 const> tls;
     };
@@ -163,6 +166,6 @@ export namespace relay::endpoints {
         -> std::expected<void, std::string>;
 
     [[nodiscard]] auto make_ip_listener(config::IpListenerEndpoint const& cfg, corosio::io_context& context,
-                                         IpListenerCallbacks callbacks = {})
+                                         IpListenerCallbacks callbacks = {}, std::shared_ptr<platform::WallClock> const& clock = {})
         -> std::expected<IpListener, std::string>;
 }

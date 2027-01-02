@@ -132,7 +132,8 @@ NX_SDK_INLINE int nx_service_listener_valid(const nx_service_listener_v2 *api) {
 }
 
 /* A single scope on the service executor. Requires the descriptor lifecycle.
-   bind runs after service start and can only acquire TCP listeners. It returns
+   bind runs after service start, can acquire TCP listeners and check the
+   clock-source grant. It returns
    NX_READY to stage those listeners or a negative status to roll them all back.
    Lifecycle start runs when the host publishes admission. All task operations
    use the existing runtime tables. The scope provides direct dialing,
@@ -144,11 +145,20 @@ NX_SDK_INLINE int nx_service_listener_valid(const nx_service_listener_v2 *api) {
 typedef struct nx_service_active_v1 {
     uint32_t version, size;
     int (*bind)(void *configuration, nx_task_scope *scope, uint64_t generation);
+    uint32_t requirements; /* optional; NX_SERVICE_NEEDS_CLOCK_SOURCE */
 } nx_service_active_v1;
+
+#define NX_SERVICE_NEEDS_CLOCK_SOURCE 1u
+
+NX_SDK_INLINE uint32_t nx_service_requirements(const nx_service_active_v1 *api) {
+    return api && api->size >= offsetof(nx_service_active_v1, requirements) + sizeof(api->requirements)
+        ? api->requirements : 0;
+}
 
 NX_SDK_INLINE int nx_service_active_valid(const nx_service_active_v1 *api) {
     return api && api->version == NX_SERVICE_ACTIVE_ABI &&
-           api->size >= sizeof(nx_service_active_v1) && api->bind;
+           api->size >= offsetof(nx_service_active_v1, bind) + sizeof(api->bind) && api->bind &&
+           !(nx_service_requirements(api) & ~NX_SERVICE_NEEDS_CLOCK_SOURCE);
 }
 
 #ifdef __cplusplus

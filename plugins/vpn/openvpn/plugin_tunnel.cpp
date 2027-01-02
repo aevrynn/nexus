@@ -1,4 +1,5 @@
 module;
+#include <nexus/protocol_keyed.h>
 #include <nexus/protocol_tls_memory.h>
 module plugin.openvpn.tunnel;
 import std;
@@ -11,7 +12,7 @@ namespace ovpn {
         : cfg_(profile), tls_(tls), transport_(transport), mtu_(mtu ? mtu : profile.handshake.tun_mtu),
           pool_(pool), attempt_(attempt),
           control_(sid, pool != nullptr), data_(profile.api),
-          epoch_(static_cast<std::uint32_t>(profile.api.wall_seconds())),
+          epoch_(static_cast<std::uint32_t>(nx_key_wall_seconds(&profile.api))),
           restart_s_(profile.restart_s), ping_s_(profile.ping_s),
           exit_count_(profile.client ? profile.client->exit_count : 0), deadline_(deadline),
           last_tx_(now), last_rx_(now) {

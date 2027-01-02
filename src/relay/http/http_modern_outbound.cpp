@@ -2,6 +2,7 @@ module;
 #include "../../../include/nexus/protocol_http.h"
 module relay;
 import std;
+import platform.wall_clock;
 import proxy.v5;
 import config;
 import :http_stream;
@@ -65,7 +66,8 @@ namespace relay::http_outbound {
 
 namespace relay {
 
-    auto make_http_modern_factory(config::TcpProxyOutbound const& cfg, bool dns_available) -> std::expected<TunnelFactory, std::string> {
+    auto make_http_modern_factory(config::TcpProxyOutbound const& cfg, bool dns_available,
+                                  std::shared_ptr<platform::WallClock> const& clock) -> std::expected<TunnelFactory, std::string> {
         using namespace http_outbound;
         if (!cfg.tls) return std::unexpected("HTTP/2 and HTTP/3 proxy outbounds require TLS");
         if ((cfg.tls->ech.dns || !cfg.tls->ech.config_file.empty()) && cfg.tls->fingerprint == config::TlsFingerprint::tls12)
@@ -85,6 +87,7 @@ namespace relay {
             cfg.tls->key_exchange == config::TlsKeyExchange::x25519 ? std::uint16_t{0x001d} : std::uint16_t{0x11ec},
             cfg.tls->key_exchange == config::TlsKeyExchange::x25519_mlkem768_only, alpn);
         if (!tls_id) return std::unexpected(tls_id.error());
+        tls_id->wall_clock = clock;
         tls_id->certificate_pins = cfg.tls->certificate_sha256;
         tls_id->tls_fragment = {
             .enabled = cfg.tls->tls_fragment.enabled,

@@ -1,5 +1,6 @@
 module cli.dns_transports;
 import std;
+import platform.wall_clock;
 import logging.cli;
 import corosio;
 import config;
@@ -14,7 +15,8 @@ namespace cli {
 #ifndef MCPP_FEATURE_DNS_TLS
     auto prepare_encrypted_dns_transport(config::DnsTls const& profile, config::TcpSocketOptions const&,
         std::optional<std::chrono::milliseconds>, std::optional<std::size_t>, dns::detail::TransportSnapshotRef,
-        std::optional<std::string>* trust_identity_out, PinnedTrustAnchors const*, PinnedTrustAnchors* trust_anchors_out)
+        std::optional<std::string>* trust_identity_out, PinnedTrustAnchors const*, PinnedTrustAnchors* trust_anchors_out,
+        std::shared_ptr<platform::WallClock> const&)
         -> std::expected<dns::detail::ProtectedQuery, std::string> {
         if (trust_identity_out) trust_identity_out->reset();
         if (trust_anchors_out) trust_anchors_out->reset();
@@ -63,7 +65,7 @@ namespace cli {
 
 #ifndef MCPP_FEATURE_DNS_HTTPS
     auto prepare_proxy_https(std::string_view, std::string_view, std::string_view, std::size_t,
-        dns::detail::TransportSnapshotRef)
+        dns::detail::TransportSnapshotRef, std::shared_ptr<platform::WallClock> const&)
         -> std::expected<dns::detail::ProtectedQuery, std::string> {
         return std::unexpected("DNS over HTTPS is unavailable in this build");
     }
@@ -71,7 +73,7 @@ namespace cli {
 
 #ifndef MCPP_FEATURE_DNS_QUIC
     auto prepare_proxy_quic(std::string_view, std::string_view, std::size_t, bool,
-        dns::detail::TransportSnapshotRef)
+        dns::detail::TransportSnapshotRef, std::shared_ptr<platform::WallClock> const&)
         -> std::expected<dns::detail::ProtectedQuery, std::string> {
         return std::unexpected("DNS over QUIC is unavailable in this build");
     }
@@ -79,7 +81,8 @@ namespace cli {
 
 #ifndef MCPP_FEATURE_DNS_HTTPS3
     auto prepare_dns_https3(std::string_view, std::string_view, std::string_view, platform::SocketBinding,
-        std::optional<std::chrono::milliseconds>, std::optional<std::size_t>, dns::detail::TransportSnapshotRef)
+        std::optional<std::chrono::milliseconds>, std::optional<std::size_t>, dns::detail::TransportSnapshotRef,
+        std::shared_ptr<platform::WallClock> const&)
         -> std::expected<dns::detail::ProtectedQuery, std::string> {
         return std::unexpected("DNS over HTTP/3 is unavailable in this build");
     }

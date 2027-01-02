@@ -11,7 +11,7 @@ import subprocess
 from control_ws_probe_e2e import wait_operation
 from core_control_e2e import http_req
 from framed_udp import check_udp, vless_pair
-from linux_leaf_modules import verify_leaf_modules
+from linux_leaf_modules import verify_active_services, verify_leaf_modules
 from linux_module_loader import (mapped_modules, require_mappings, verify_control_service, verify_listener, verify_loader,
                                  verify_mesh, verify_module_abi, verify_quic_application)
 from linux_setup_module import verify_setup_module
@@ -430,15 +430,7 @@ workers 1
 log {{ privacy "verbose"; }}
 inbounds {{ socks5 "local" {{ listen host="{HOST}" port={port}; authentication "none"; }} }}
 """
-    await verify(binary, "reversetunnel", local + f"""
-outbounds {{ direct; }}
-routing {{ final "direct"; }}
-libraries {{ - "reverse" module="reversetunnel"; }}
-services {{ reverse "edge" {{
-    options {{ mode "server"; token "test-only"; control-host "{HOST}"; control-port 0;
-                expose-host "{HOST}"; expose-port 0; }}
-}} }}
-""", port)
+    await verify_active_services(binary, verify, local, port, HOST)
     socks_outbound = local.replace("socks5", "http") + f"""
 outbounds {{
     direct

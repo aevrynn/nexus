@@ -207,6 +207,7 @@ export namespace cli::run_detail {
         relay::PrincipalRegistry& principals,
         cli::CertReloaderHub* cert_reloaders = nullptr, logging::Runtime const* logs = nullptr,
         relay::SharedOutboundsHandle shared_outbounds = {}, std::uint64_t config_generation = 0) -> std::expected<void, std::string> {
+        server.set_wall_clock(config.wall_clock);
         if (!entry.user_limits.empty()) {
             constexpr auto unlimited = std::numeric_limits<std::size_t>::max();
             std::vector<relay::PrincipalLimits> limits;

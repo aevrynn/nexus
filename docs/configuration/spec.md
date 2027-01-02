@@ -52,8 +52,7 @@ Nexus 主配置使用 KDL 2.0。`nxd check`、`nxd run` 和重载只接受原生
 | `shutdown-grace-ms` | 否 | `0..1` | 整数 `0..30000`（未设置时常规停机默认 `0`，热换代监听器内部默认 `5000` ms）。 | 本文 §2 |
 | `sessions-per-listener` | 否 | `0..1` | 无符号整数 `0..4294967295`（默认 `0` = 不限；低内存环境可按需设置每监听器活跃会话预算）。 | 本文 §2 |
 | `tcp-splice-pipes` | 否 | `0..1` | 整数 `0..65535`（Linux `splice(2)` 管道池大小；Linux 运行期默认 `64`，`0` 禁用）。 | 本文 §2 |
-| `certificate` | 否 | `0..1` | 全局回退 TLS 根证书库：`ca-file` / `store "system"\|"custom"`。 | [services.md](services.md#2-certificate-与-ntp) |
-| `ntp` | 否 | `0..1` | 显式启用 `ntp` 构建功能时可配置 SNTPv4 时间校准。 | [services.md](services.md#2-certificate-与-ntp) |
+| `certificate` | 否 | `0..1` | 全局回退 TLS 根证书库：`ca-file` / `store "system"\|"custom"`。 | [services.md](services.md#2-certificate-与时钟服务) |
 | `log` | 否 | `0..1` | 结构化日志级别、格式、隐私脱敏、环形缓冲、分域级别与 `sink`（最多 4 路）。 | [services.md](services.md#3-log-结构化日志与环形缓冲) |
 | `state` | 否 | `0..1` | 持久状态目录 `directory`、可清理缓存目录 `cache-directory`、FakeIP 落盘模式与缓存字节预算。 | [services.md](services.md#4-state-持久化状态与缓存预算) |
 | `control` | 否 | `0..1` | 本地 IPC `socket` + `read-uid`、策略组状态目录、HTTP 控制面 `http-listen`、Bearer Token、`/metrics`、Web 控制台与流控上限。 | [services.md](services.md#5-control-本地-ipc-与-http-控制面) |
@@ -90,7 +89,7 @@ Nexus 主配置使用 KDL 2.0。`nxd check`、`nxd run` 和重载只接受原生
 | --- | --- | --- | --- |
 | 1 | `inbounds` / `outbounds` / `endpoints` | `<type> ["<tag>"] { ... }` | 展开为 `inbound\|outbound\|endpoint "<tag>" type="<type>" { ... }`（不可再重复写 `type=` 属性）。`inbounds` 省略 `<tag>` 时自动以 `<type>` 作标签（如 `tun { ... }` → `inbound "tun" type="tun"`）；`outbounds` 中 `direct` / `block` 省略 `<tag>` 默认取 `"direct"` / `"block"`（允许带 `display-name`）。 |
 | 2 | `outbounds` / `endpoints` | `display-name="香港 01"` 或子节点 `display-name "香港 01"` | 提取至 `Config::outbound_display_names` 并从 AST 剥离。UTF-8 `<= 512` 字节，禁止 ASCII 控制字符（`< 0x20` 或 `0x7f`），不允许重复声明。 |
-| 3 | `inbounds` / `outbounds` / `endpoints` 内任意深度 | `listen "127.0.0.1:7890"`、`server "[::1]:443"`、`fallback "1.1.1.1:443"`、`target "10.0.0.1:80"` | 仅当节点为 `listen`/`server`/`fallback`/`target` 且恰好 1 个字符串参数、无属性、无子节点时，展开为 `host="<host>" port=<u16>`。**注意**：不作用于顶层 `ntp`/`dns` 及 ShadowTLS 的 `handshake`（`handshake` 必须写 `host="..." port=...`）。 |
+| 3 | `inbounds` / `outbounds` / `endpoints` 内任意深度 | `listen "127.0.0.1:7890"`、`server "[::1]:443"`、`fallback "1.1.1.1:443"`、`target "10.0.0.1:80"` | 仅当节点为 `listen`/`server`/`fallback`/`target` 且恰好 1 个字符串参数、无属性、无子节点时，展开为 `host="<host>" port=<u16>`。**注意**：不作用于顶层 `dns` 及 ShadowTLS 的 `handshake`（`handshake` 必须写 `host="..." port=...`）。 |
 | 4 | `outbounds {}` 顶层 | 直接书写 `auto-detect-interface`、`interface`、`mark`、`network-type`、`network-strategy` | 自动提升为全局出站默认拨号参数并下发给未显式覆盖的 `direct`、DNS、非 detour 出站与端点。**禁止**加上 `default-` 前缀或写进 `routing {}`。 |
 | 5 | `outbounds` 中 `vless` | 直接写子节点 `uuid-file "/abs/path"` | 展开为 `authentication { uuid-file "/abs/path"; }`（不可与 `authentication` 共存）。**仅 `vless` 出站支持**，`trojan`/`anytls`/`hysteria2`/`shadowtls`/`tuic`/`naive` 必须显式写 `authentication`。 |
 | 6 | 策略组（4 类） | `members "a" "b" "c"` | 展开为多条 `member`，每条引用一个成员。 |
@@ -129,7 +128,7 @@ Nexus 主配置使用 KDL 2.0。`nxd check`、`nxd run` 和重载只接受原生
 | 运行模式 / 变更级别 | 可热重载范围（`restart_required: false`） | 必须重启进程范围（`restart_required: true`） |
 | --- | --- | --- |
 | **全模式始终可热重载** | • `log` 级别、`ring-level`、`ring-capacity`、`format`、`timestamp`、`privacy`、`domain-levels`（在不触发非法 sink 变更前提下）与日志重开<br>• 任意出站/端点 `display-name`<br>• `selector { selected }` 变更（前提是不改变正在运行的 `detour` 目标，且不为 `final`/`global-outbound` 选中 `block`） | • 更改不兼容的日志 `sink` 组合<br>• 在非 TCP 可换代模式修改策略组 `members` / 组类型 / `probe-*` |
-| **TCP / DNS 可换代模式**（纯可换代 TCP/SS-UDP/DNS 监听器，无 TUN） | • 增删或修改可换代 `inbounds`（预建绑定新代监听器 → 原子切换接入 → 旧连接在 `shutdown-grace-ms` [重载默认 `5000` ms] 内排空）<br>• `outbounds`、叶节点凭据、展开后的订阅节点和策略组变更<br>• `routing` 规则/规则集/默认出站与 `dns` 规则/服务器/策略变更 | • `workers`、`control`（`socket`/`read-uid`/`http-listen` 等）、`state`、`ntp`、`services`、`direct { network }`、`shutdown-grace-ms`、`sessions-per-listener`、`tcp-splice-pipes`<br>• `system #true` 端点及其凭据、Snell 重放密钥变更<br>• 增删不可热换代监听器（如 `tun`、QUIC 监听器）或非兼容 `dns { listen }` 变更 |
+| **TCP / DNS 可换代模式**（纯可换代 TCP/SS-UDP/DNS 监听器，无 TUN） | • 增删或修改可换代 `inbounds`（预建绑定新代监听器 → 原子切换接入 → 旧连接在 `shutdown-grace-ms` [重载默认 `5000` ms] 内排空）<br>• `outbounds`、叶节点凭据、展开后的订阅节点和策略组变更<br>• `routing` 规则/规则集/默认出站与 `dns` 规则/服务器/策略变更 | • `workers`、`control`（`socket`/`read-uid`/`http-listen` 等）、`state`、`services`、`direct { network }`、`shutdown-grace-ms`、`sessions-per-listener`、`tcp-splice-pipes`<br>• `system #true` 端点及其凭据、Snell 重放密钥变更<br>• 增删不可热换代监听器（如 `tun`、QUIC 监听器）或非兼容 `dns { listen }` 变更 |
 | **Routed TUN 模式**（含 `tun` 入站） | • `routing` 规则、内联/本地/远程规则集与 `global-outbound`（不含涉及内核路由的 `route-address-set` / `strict-route` DNS 劫持元组变更）<br>• 已有 `dns` 时的 `dns` 规则、服务器、策略、`edns`、`disable-cache`、`optimistic-cache-seconds` | • 从无到有新增 `dns`、`dns { listen }`、`dns { fake-ip }`、`dns { reverse-mapping }`、`dns { cache-capacity / cache-max-bytes }`<br>• `tun` 设备参数、`tun-strict-route-dns-hijack`、`tun-route-sets`、`outbounds` 顶层拨号默认值、出站凭据及任何 `inbounds`/`outbounds`/`endpoints` 结构变更 |
 | **其他模式**（如纯 UDP/QUIC 入站） | • 仅 `log`、`display-name`、`selector { selected }` | • 其他任意配置或出站凭据变更 |
 

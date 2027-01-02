@@ -4,6 +4,7 @@ module;
 #include "../../../include/nexus/protocol_endpoint.h"
 module relay;
 import std;
+import platform.wall_clock;
 import config;
 import corosio;
 import proxy.v5;
@@ -71,7 +72,7 @@ namespace relay::endpoints::ip_detail {
     };
 
     auto prepare(nx_protocol_v4 const* api, nx_ip_port_v1 const* port, config::PluginSpec const& spec,
-                 IpBinding binding, bool system, bool system_options) -> Prepared {
+                 IpBinding binding, bool system, bool system_options, std::shared_ptr<platform::WallClock> const& clock) -> Prepared {
         if (!nx_ip_port_valid(port) || !api->release || !(api->capabilities & NX_ENDPOINT))
             return std::unexpected("invalid IP port ABI");
         if (!binding.options.valid() || !binding.timeout_ms || binding.timeout_ms > 3600000)
@@ -96,7 +97,9 @@ namespace relay::endpoints::ip_detail {
 #endif
         // A system interface may also be exposed as a userspace outbound.
         // Its profile still accepts system route hints on both attachments.
-        auto* cfg = port->prepare(plugin::key_services(), options.get(), flags | (system_options ? NX_IP_SYSTEM : 0u));
+        auto key_clock = clock ? std::make_unique<plugin::KeyClock>(clock) : nullptr;
+        auto* keys = key_clock ? key_clock->table() : plugin::key_services();
+        auto* cfg = port->prepare(keys, options.get(), flags | (system_options ? NX_IP_SYSTEM : 0u));
         if (!cfg) {
             auto field = options.error();
             return std::unexpected(field.empty() ? "IP port rejected configuration" : "invalid IP port option " + field);
@@ -115,15 +118,17 @@ namespace relay::endpoints::ip_detail {
         }
         auto generation = system ? kSystemVpnDnsGeneration : current_vpn_dns_config_generation();
         return std::make_shared<IpPort>(IpPort{
-            std::move(binding), generation, flags, *port, std::move(object), peers, certificate, {}});
+            std::move(binding), generation, flags, *port, std::move(key_clock), std::move(object), peers, certificate, {}});
     }
 
 #ifdef MCPP_FEATURE_TLS_DIAL
     auto bind_tls(IpBinding& binding, plugin::TlsSettings const& settings, std::optional<std::string> const& cert,
-                  std::optional<std::string> const& key) -> std::expected<void, std::string> {
+                  std::optional<std::string> const& key, std::shared_ptr<platform::WallClock> const& clock)
+        -> std::expected<void, std::string> {
         if (bool(cert) != bool(key)) return std::unexpected("client-cert-file and client-key-file must be supplied together");
         auto profile = plugin::load_tls(settings);
         if (!profile) return std::unexpected(std::move(profile.error()));
+        profile->set_wall_clock(clock);
         if (cert) {
             auto credential = tls::load_client_credential(*cert, *key);
             if (!credential) return std::unexpected(std::move(credential.error()));
@@ -141,7 +146,7 @@ namespace relay::endpoints::ip_detail {
     // protocol selection after binding. The module consumes its own KDL.
     template<class Endpoint>
     auto bind_ip_endpoint(Endpoint const& ep, std::string const& name, bool system,
-                          plugin::EndpointProfiles* identities = nullptr) -> Prepared {
+                          plugin::EndpointProfiles* identities, std::shared_ptr<platform::WallClock> const& clock) -> Prepared {
         constexpr bool external = std::same_as<Endpoint, config::PluginEndpoint>;
         if constexpr (external) {
             if (!ep.exit_parent.empty()) return prepare_identity(ep, name, identities);
@@ -177,7 +182,7 @@ namespace relay::endpoints::ip_detail {
             if (ep.explicit_mtu) binding.mtu = ep.l3.mtu;
             if (spec.host && spec.host->tls) {
 #ifdef MCPP_FEATURE_TLS_DIAL
-                auto r = bind_tls(binding, plugin::TlsSettings{*spec.host->tls}, ep.client_cert_file, ep.client_key_file);
+                auto r = bind_tls(binding, plugin::TlsSettings{*spec.host->tls}, ep.client_cert_file, ep.client_key_file, clock);
                 if (!r) return std::unexpected("host-tls: " + r.error());
 #else
                 return std::unexpected("host-tls unavailable for IP ports in this build");
@@ -187,28 +192,29 @@ namespace relay::endpoints::ip_detail {
 #ifdef MCPP_FEATURE_TLS_DIAL
             plugin::TlsSettings settings(ep);
             if (settings.server_name.empty()) settings.server_name = ep.host;
-            if (auto r = bind_tls(binding, settings, ep.client_cert_file, ep.client_key_file); !r)
+            if (auto r = bind_tls(binding, settings, ep.client_cert_file, ep.client_key_file, clock); !r)
                 return std::unexpected("tls: " + r.error());
 #else
             return std::unexpected("TLS unavailable for IP ports in this build");
 #endif
         } else binding.mtu = ep.l3.mtu;
-        return prepare(api, port, spec, std::move(binding), system, ep.l3.system);
+        return prepare(api, port, spec, std::move(binding), system, ep.l3.system, clock);
     }
 }
 
 namespace relay {
-    auto prepare_ip_port(config::NamedEndpoint const& ep, bool system, plugin::EndpointProfiles* identities)
+    auto prepare_ip_port(config::NamedEndpoint const& ep, bool system, plugin::EndpointProfiles* identities,
+                         std::shared_ptr<platform::WallClock> const& clock)
         -> std::expected<IpPortHandle, std::string> {
         using endpoints::ip_detail::bind_ip_endpoint;
         if (system && !ep.is_system()) return std::unexpected("expected a system IP endpoint");
         switch (ep.kind()) {
         case config::EndpointKind::plugin:
-            return bind_ip_endpoint(std::get<config::PluginEndpoint>(ep.config), ep.name, system, identities);
+            return bind_ip_endpoint(std::get<config::PluginEndpoint>(ep.config), ep.name, system, identities, clock);
         case config::EndpointKind::datagram_ip:
-            return bind_ip_endpoint(std::get<config::WireGuardEndpoint>(ep.config), ep.name, system);
+            return bind_ip_endpoint(std::get<config::WireGuardEndpoint>(ep.config), ep.name, system, nullptr, clock);
         case config::EndpointKind::tls_ip:
-            return bind_ip_endpoint(std::get<config::TlsIpEndpoint>(ep.config), ep.name, system);
+            return bind_ip_endpoint(std::get<config::TlsIpEndpoint>(ep.config), ep.name, system, nullptr, clock);
         default: return std::unexpected("IP endpoint unavailable in this build");
         }
     }

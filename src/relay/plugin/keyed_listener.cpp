@@ -3,13 +3,15 @@ module;
 #include "../../../include/nexus/protocol_packet_stream.h"
 module relay.keyed_listener;
 import std;
+import platform.wall_clock;
 import config;
 import relay;
 import relay.plugin;
 import relay.module_loader;
 
 namespace relay::plugin {
-    auto ListenerBinding::load(config::PluginSpec const& spec) -> std::expected<ListenerBinding, std::string> {
+    auto ListenerBinding::load(config::PluginSpec const& spec, std::shared_ptr<platform::WallClock> clock)
+        -> std::expected<ListenerBinding, std::string> {
         auto method = spec.listener_method();
         if (!spec.host || spec.host->key_files.size() != 1 || method.empty() ||
             !spec.host->outbound.empty() || !spec.host->password_file.empty() || spec.host->tls ||
@@ -24,7 +26,7 @@ namespace relay::plugin {
         if (spec.native_datagrams && (!(keyed->modes & NX_PACKET_NATIVE) || !listener || !listener->packets ||
                 listener->packets->framing != NX_SOCKS_ADDRESS || !((*descriptor)->capabilities & NX_DATAGRAMS)))
             return std::unexpected("credential listener does not support native UDP");
-        return ListenerBinding{*descriptor, listener, std::string(method), keyed->modes};
+        return ListenerBinding{*descriptor, listener, std::string(method), keyed->modes, std::move(clock)};
     }
 
     auto ListenerBinding::prepare(std::span<std::uint8_t const> key,
@@ -35,7 +37,7 @@ namespace relay::plugin {
             return std::unexpected("listener does not support credential directories");
         auto mode = native ? NX_PACKET_NATIVE : (modes & NX_PACKET_STREAM);
         nx_key_view credential{key.data(), key.size()};
-        auto handle = bind_keyed(api, true, method, {&credential, 1}, mode);
+        auto handle = bind_keyed(api, true, method, {&credential, 1}, mode, clock);
         if (!handle) return std::unexpected(std::move(handle.error()));
         auto const& profile = **handle;
         if (profile.listener != listener) return std::unexpected("credential listener binding mismatch");
@@ -61,9 +63,10 @@ namespace relay::plugin {
         return profile.listener->users(profile.configuration, users.data(), users.size(), 1) == NX_READY;
     }
 
-    auto prepare_listener(config::PluginSpec const& spec, config::KeyedInbound const& settings)
+    auto prepare_listener(config::PluginSpec const& spec, config::KeyedInbound const& settings,
+                          std::shared_ptr<platform::WallClock> const& clock)
         -> std::expected<PreparedListener, std::string> {
-        auto binding = ListenerBinding::load(spec);
+        auto binding = ListenerBinding::load(spec, clock);
         if (!binding) return std::unexpected(std::move(binding.error()));
         auto keys = std::make_unique<ListenerKeys>(settings.users.size());
         auto read = [&](std::size_t index, std::string_view path)

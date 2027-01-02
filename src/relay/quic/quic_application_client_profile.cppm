@@ -1,5 +1,6 @@
 export module relay.quic_application_client_profile;
 import std;
+import platform.wall_clock;
 import config;
 import relay.quic_application_profile;
 import quic.transport_options;
@@ -49,7 +50,8 @@ export namespace relay::quic_app {
         using Tls=quic::TlsClient<CertificatePolicy>;
 #endif
 
-        static auto load(config::QuicAppOutbound const&) -> std::expected<std::unique_ptr<ClientProfile>, std::string>;
+        static auto load(config::QuicAppOutbound const&, std::shared_ptr<platform::WallClock> const& clock = {})
+            -> std::expected<std::unique_ptr<ClientProfile>, std::string>;
         [[nodiscard]] auto tls_client(corosio::endpoint const&, quic::EchConfig const*) const
             -> std::expected<std::unique_ptr<Tls>, std::string>;
         auto binding(this ClientProfile const& self) noexcept -> Binding const& { return *self.binding_; }

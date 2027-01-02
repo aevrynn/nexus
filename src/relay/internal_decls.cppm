@@ -22,6 +22,7 @@ import relay.tun_tcp_resets;
 import platform.ip_address;
 import platform.socket_options;
 import platform.network_state;
+import platform.wall_clock;
 import sniff.tcp;
 import sniff.tcp_io;
 import sniff.route_tcp;
@@ -34,7 +35,8 @@ import :session_interface;
 
 namespace relay {
     export struct ServiceTasks;
-    export auto bind_service_tasks(io::io_context&, plugin::Handle, TcpSocketOptions const&)
+    export auto bind_service_tasks(io::io_context&, plugin::Handle, TcpSocketOptions const&,
+                                   std::shared_ptr<platform::WallClock> clock = {})
         -> std::expected<std::shared_ptr<ServiceTasks>, std::string>;
     export auto publish_service_tasks(ServiceTasks&) noexcept -> void;
     export auto change_service_network(ServiceTasks&) noexcept -> void;
@@ -51,7 +53,8 @@ namespace relay {
     auto plugin_tasks_drained(PluginTasks const&) noexcept -> bool;
 
 #if defined(MCPP_FEATURE_HTTP_CHANNEL_OUTBOUND) || defined(MCPP_FEATURE_HTTP_CHANNEL)
-    auto make_http_channel_factory(plugin::Handle, config::TcpProxyOutbound const&, bool dns_available)
+    auto make_http_channel_factory(plugin::Handle, config::TcpProxyOutbound const&, bool dns_available,
+                                   std::shared_ptr<platform::WallClock> const& clock = {})
         -> std::expected<TunnelFactory, std::string>;
 #endif
 #ifdef MCPP_FEATURE_HTTP_CHANNEL
@@ -69,15 +72,18 @@ namespace relay {
         -> std::expected<InboundFactory, std::string>;
 #endif
 #ifdef NEXUS_QUIC_APPLICATION_OUTBOUND
-    auto make_quic_application_factory(config::QuicAppOutbound const&, bool dns_available)
+    auto make_quic_application_factory(config::QuicAppOutbound const&, bool dns_available,
+                                       std::shared_ptr<platform::WallClock> const& clock = {})
         -> std::expected<TunnelFactory, std::string>;
 #endif
 #ifdef NEXUS_ENABLE_MASQUE_OUTBOUND
-    auto make_quic_tunnel_factory(config::Http3TunnelPlan const&, config::EndpointL3Options const*, bool dns_available)
+    auto make_quic_tunnel_factory(config::Http3TunnelPlan const&, config::EndpointL3Options const*, bool dns_available,
+                                  std::shared_ptr<platform::WallClock> const& clock = {})
         -> std::expected<TunnelFactory, std::string>;
 #endif
 #ifdef NEXUS_HTTP_STREAM
-    auto make_http_modern_factory(config::TcpProxyOutbound const&, bool dns_available = false) -> std::expected<TunnelFactory, std::string>;
+    auto make_http_modern_factory(config::TcpProxyOutbound const&, bool dns_available = false,
+                                  std::shared_ptr<platform::WallClock> const& clock = {}) -> std::expected<TunnelFactory, std::string>;
 #endif
 
     struct ResolveOverride {

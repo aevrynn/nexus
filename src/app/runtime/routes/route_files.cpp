@@ -51,7 +51,7 @@ namespace cli {
             auto is_singleton = [](std::string_view name) noexcept -> bool {
                 return name == "workers" || name == "state" ||
                        name == "control" || name == "log" || name == "certificate" || name == "services" ||
-                       name == "shutdown-grace-ms" || name == "sessions-per-listener" || name == "tcp-splice-pipes" || name == "ntp";
+                       name == "shutdown-grace-ms" || name == "sessions-per-listener" || name == "tcp-splice-pipes";
             };
             bool strip_tun = false, ov_has_tun = false, strip_inbounds = false;
             std::vector<glaze::KdlNode> ov_singletons, ov_inbounds, ov_others;

@@ -41,41 +41,6 @@ namespace config {
         return cfg;
     }
 
-    auto parse_ntp_block(Node const& node) -> std::expected<NtpConfig, std::string> {
-        if (node.tag || !node.arguments.empty() || !node.properties.empty())
-            return error("ntp takes only child nodes");
-        NtpConfig cfg{};
-        bool server_seen = false, interval_seen = false, timeout_seen = false;
-        for (auto const& child : node.children) {
-            if (child.name == "server") {
-                auto host = text_property(child, "host");
-                auto pv = property(child, "port");
-                auto port = pv ? integer(*pv) : std::optional<std::uint64_t>{123};
-                if (server_seen || child.tag || !child.arguments.empty() || !child.children.empty() ||
-                    child.properties.size() != 1u + bool(pv) || !host || !endpoint_name(*host) ||
-                    !port || !*port || *port > 65535)
-                    return error("invalid ntp server");
-                cfg.host = *host;
-                cfg.port = static_cast<std::uint16_t>(*port);
-                server_seen = true;
-            } else if (child.name == "interval-ms") {
-                auto v = integer(child);
-                if (interval_seen || !v || *v < 1000 || *v > 86400000) return error("ntp interval-ms must be 1000..86400000");
-                cfg.interval_ms = static_cast<std::uint32_t>(*v);
-                interval_seen = true;
-            } else if (child.name == "timeout-ms") {
-                auto v = integer(child);
-                if (timeout_seen || !v || *v < 100 || *v > 30000) return error("ntp timeout-ms must be 100..30000");
-                cfg.timeout_ms = static_cast<std::uint32_t>(*v);
-                timeout_seen = true;
-            } else {
-                return error("unsupported ntp field: ", child.name);
-            }
-        }
-        if (!server_seen) return error("ntp requires a server");
-        return cfg;
-    }
-
     auto apply_certificate_defaults(Config& config) -> std::expected<void, std::string> {
         std::string_view fallback = config.certificate ? std::string_view(config.certificate->ca_file) : std::string_view{};
         utility::SharedString shared_fallback(fallback);

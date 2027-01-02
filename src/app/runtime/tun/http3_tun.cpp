@@ -13,6 +13,7 @@ import packet.endpoint_tun;
 import packet.tun_network_plan;
 import platform.ip_address;
 import platform.socket_options;
+import platform.wall_clock;
 import tls.fingerprint;
 import capy;
 import corosio;
@@ -174,7 +175,7 @@ namespace cli::tun_enabled {
         stop_cv_.notify_all();
     }
 
-    auto Http3TunHost::prepare() -> std::expected<void, std::string> {
+    auto Http3TunHost::prepare(std::shared_ptr<platform::WallClock> const& clock) -> std::expected<void, std::string> {
         if (config_error_) return std::unexpected(*config_error_);
         if (outbound_.detour_index && *outbound_.detour_index == 1)
             return std::unexpected("CONNECT-IP TUN cannot detour via block");
@@ -219,7 +220,7 @@ namespace cli::tun_enabled {
         if (!binding) return std::unexpected(std::move(binding.error()));
         auto loaded = h3::ClientProfile::load(std::move(*binding), outbound_.server_name, outbound_.ca_file, outbound_.server_name,
             group, outbound_.key_exchange == config::TlsKeyExchange::x25519_mlkem768_only, transport, outbound_.fingerprint,
-            outbound_.certificate_sha256, outbound_.remote_public_key_spki);
+            outbound_.certificate_sha256, outbound_.remote_public_key_spki, clock);
         if (!loaded) return std::unexpected(loaded.error());
         profile_ = std::move(*loaded);
         return {};
@@ -357,7 +358,7 @@ namespace cli::tun_enabled {
     Http3TunHost::~Http3TunHost() { stop(); }
 
     auto Http3TunHost::start(std::shared_ptr<relay::Server> accounting) -> std::expected<std::string, std::string> {
-        auto ready = prepare();
+        auto ready = prepare(accounting ? accounting->runtime_wall_clock() : nullptr);
         if (!ready) return std::unexpected(ready.error());
         if (!accounting) {
             auto created = relay::Server::create_routing_only();

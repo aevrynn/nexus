@@ -13,6 +13,7 @@ import :plugin_tcp;
 import :plugin_quic;
 #endif
 import platform.socket_options;
+import platform.wall_clock;
 import relay.session_quota;
 import :types;
 import :route_interface;
@@ -118,6 +119,7 @@ namespace relay::plugin_worker {
         auto opaque() noexcept -> nx_task_scope* { return reinterpret_cast<nx_task_scope*>(this); }
         Server& owner;
         plugin::Handle profile;
+        std::shared_ptr<platform::WallClock> clock_source;
         plugin::udp::Pool buffers;
         plugin::tcp::Registry streams;
         Tasks tasks;
@@ -454,6 +456,7 @@ namespace relay::plugin_worker {
         }
         auto changed() noexcept -> void {
             if (stopping || draining) return;
+            if (clock_source) clock_source->clear();
             ++generation;
             draining = true;
             cancel_all(service);
@@ -467,6 +470,7 @@ namespace relay::plugin_worker {
         }
         auto stop() noexcept -> void {
             if (std::exchange(stopping, true)) return;
+            if (clock_source) clock_source->clear();
             restarting = false;
             draining = true;
             invoke(profile->lifecycle->stop, profile->configuration, opaque());

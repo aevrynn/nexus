@@ -56,7 +56,6 @@ const RESTART_REASON_KEYS: Record<string, I18nKey> = {
   workers: 'restart.reason.workers',
   control: 'restart.reason.control',
   state: 'restart.reason.state',
-  ntp: 'restart.reason.ntp',
   services: 'restart.reason.services',
   'direct-network': 'restart.reason.directNetwork',
   'process-options': 'restart.reason.processOptions',

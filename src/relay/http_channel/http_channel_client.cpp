@@ -2,6 +2,7 @@ module;
 #include "../../../include/nexus/protocol_plugin.h"
 module relay;
 import std;
+import platform.wall_clock;
 import config;
 import relay.plugin;
 import relay.module_loader;
@@ -172,7 +173,8 @@ namespace relay {
         }
     }
 
-    auto make_http_channel_factory(plugin::Handle filter, config::TcpProxyOutbound const& cfg, bool dns_available)
+    auto make_http_channel_factory(plugin::Handle filter, config::TcpProxyOutbound const& cfg, bool dns_available,
+                                   std::shared_ptr<platform::WallClock> const& clock)
         -> std::expected<TunnelFactory, std::string> {
         using namespace http_channel;
         if (!cfg.http_channel || !filter) return std::unexpected("missing HTTP channel configuration");
@@ -191,7 +193,7 @@ namespace relay {
             return std::unexpected("HTTP/3 requires TLS and UDP socket options");
         auto channel = http_channel::prepare(*api, transport, false, cfg.tls && cfg.tls->authentication);
         if (!channel) return std::unexpected(std::move(channel.error()));
-        auto up = make_peer(cfg.host, cfg.port, transport.endpoint, cfg.tls ? &*cfg.tls : nullptr, dns_available);
+        auto up = make_peer(cfg.host, cfg.port, transport.endpoint, cfg.tls ? &*cfg.tls : nullptr, dns_available, clock);
         if (!up) return std::unexpected(std::move(up.error()));
         std::optional<Peer> down;
         if (auto const& download = transport.download) {
@@ -208,7 +210,7 @@ namespace relay {
                     tls.record_size_limit = cfg.tls->record_size_limit;
             }
             auto peer = make_peer(download->host, download->port, download->endpoint,
-                                  tls.server_name.empty() ? nullptr : &tls, dns_available);
+                                  tls.server_name.empty() ? nullptr : &tls, dns_available, clock);
             if (!peer) return std::unexpected(std::move(peer.error()));
             down.emplace(std::move(*peer));
         }

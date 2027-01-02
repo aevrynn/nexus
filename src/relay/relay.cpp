@@ -33,7 +33,7 @@ namespace relay {
                             TrafficProtocol tcp, TrafficProtocol udp) -> std::expected<void, std::string> {
         if (running || !sessions.empty() || !workers.empty()) return std::unexpected("drain the listener before changing plugins");
         if (inbound_plugin) return std::unexpected("listener plugin already configured");
-        auto profile = plugin::load(spec, true, false, false, nullptr, resources);
+        auto profile = plugin::load(spec, true, false, false, nullptr, resources, nullptr, nullptr, wall_clock);
         if (!profile) return std::unexpected(profile.error());
         if ((*profile)->local_accept && principal_policy())
             return std::unexpected("local stream factory does not support user limits");

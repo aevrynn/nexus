@@ -16,6 +16,7 @@ proxy/shadowsocks ss2022-client plugin.sdk.uot_preface
 proxy/shadowtls shadowtls
 transport/smux smux plugin.sdk.sing_mux plugin.sdk.flat_hash_map plugin.sdk.swiss_group
 proxy/snell snell argon2
+service/sntp sntp
 proxy/socks5 socks5
 proxy/ssh ssh plugin.sdk.bytes
 service/ssmapi ssmapi plugin.sdk.bytes

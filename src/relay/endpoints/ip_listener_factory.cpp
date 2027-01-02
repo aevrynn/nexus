@@ -3,6 +3,7 @@ module;
 #include "../../../include/nexus/protocol_tls_memory.h"
 module relay.endpoints.ip_listener;
 import std;
+import platform.wall_clock;
 import config.endpoint_types;
 import platform.ip_address;
 import corosio;
@@ -51,7 +52,7 @@ namespace relay::endpoints {
         }
     }
 
-    static auto bind_listener(config::IpListenerEndpoint const& cfg)
+    static auto bind_listener(config::IpListenerEndpoint const& cfg, std::shared_ptr<platform::WallClock> const& clock = {})
         -> std::expected<IpListenerBinding, std::string> {
         auto const& spec = cfg.application;
         auto module = plugin_descriptor(spec.library, spec.protocol, NX_ENDPOINT);
@@ -70,13 +71,15 @@ namespace relay::endpoints {
         if (auto ok = options.assign(spec); !ok) return std::unexpected(ok.error());
         auto flags = NX_IP_SERVER | (*transport ? NX_IP_HAS_MEMORY_TLS : 0u) | (cfg.l3.system ? NX_IP_SYSTEM : 0u) |
                      (cfg.stream ? NX_IP_LISTENER_STREAM : 0u);
-        auto* state = port->prepare(plugin::key_services(), options.get(), flags);
+        auto key_clock = clock ? std::make_unique<plugin::KeyClock>(clock) : nullptr;
+        auto* keys = key_clock ? key_clock->table() : plugin::key_services();
+        auto* state = port->prepare(keys, options.get(), flags);
         if (!state) {
             auto field = options.error();
             return std::unexpected(field.empty() ? "IP listener configuration failed" : "invalid IP listener option " + field);
         }
         return IpListenerBinding{*local, cfg.stream, flags, cfg.l3.mtu, *port, *listener,
-            std::unique_ptr<void, void(*)(void*)>(state, api->release), std::move(*transport)};
+            std::move(key_clock), std::unique_ptr<void, void(*)(void*)>(state, api->release), std::move(*transport)};
     }
 
     auto validate_ip_listener(config::IpListenerEndpoint const& cfg) -> std::expected<void, std::string> {
@@ -86,8 +89,9 @@ namespace relay::endpoints {
     }
 
     auto make_ip_listener(config::IpListenerEndpoint const& cfg, corosio::io_context& context,
-                             IpListenerCallbacks callbacks) -> std::expected<IpListener, std::string> {
-        auto binding = bind_listener(cfg);
+                             IpListenerCallbacks callbacks, std::shared_ptr<platform::WallClock> const& clock)
+        -> std::expected<IpListener, std::string> {
+        auto binding = bind_listener(cfg, clock);
         if (!binding) return std::unexpected(binding.error());
         return IpListener{std::make_shared<IpListenerHost>(context, std::move(*binding), std::move(callbacks))};
     }

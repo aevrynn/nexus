@@ -73,7 +73,7 @@ export namespace ss2022 {
             return result;
         }
         [[nodiscard]] auto time(this Crypto self) noexcept -> Result<Id> {
-            auto wall = self.api.wall_seconds();
+            auto wall = nx_key_wall_seconds(&self.api);
             if (wall < 0) return std::unexpected(Error::reversed);
             return static_cast<Id>(wall);
         }

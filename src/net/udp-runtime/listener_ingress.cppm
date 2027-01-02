@@ -96,6 +96,7 @@ export namespace net::udp_flow::detail {
         containers::FlatHashMap<EndpointKey, EndpointRouteIndex, EndpointKeyHash> route_index_;
         bool route_index_dirty_ = false;
         std::uint64_t generation_ = 0;
+        std::shared_ptr<platform::WallClock> clock_;
         capy::async_event generation_event_;
 
         auto rebuild_route_index() -> void {
@@ -205,17 +206,22 @@ export namespace net::udp_flow::detail {
             }
         }
     public:
-        explicit UdpListenerIngress(std::size_t max_replay_keys = 0) : max_replay_keys_(max_replay_keys) { init_replay_key(); }
+        explicit UdpListenerIngress(std::size_t max_replay_keys = 0, std::shared_ptr<platform::WallClock> clock = {})
+            : max_replay_keys_(max_replay_keys), clock_(std::move(clock)) { init_replay_key(); }
         ~UdpListenerIngress() { crypto::cleanse(replay_hash_key_); }
         UdpListenerIngress(UdpListenerIngress const&) = delete;
         auto operator=(UdpListenerIngress const&) -> UdpListenerIngress& = delete;
         [[nodiscard]] auto generation() const noexcept -> std::uint64_t { return generation_; }
         [[nodiscard]] auto generation_event() noexcept -> capy::async_event& { return generation_event_; }
+        [[nodiscard]] auto wall_seconds(std::chrono::steady_clock::time_point now) const noexcept -> std::int64_t {
+            return platform::WallClock::seconds(clock_.get(), now);
+        }
         auto collect_retired(std::uint64_t generation) noexcept -> void {
             if (generation != generation_ || keys_.empty()) return;
-            auto wall = platform::calibrated_wall_seconds();
+            auto now = std::chrono::steady_clock::now();
+            auto wall = wall_seconds(now);
             if (wall < 0) return;
-            Sample sample{std::chrono::steady_clock::now(), static_cast<std::uint64_t>(wall)};
+            Sample sample{now, static_cast<std::uint64_t>(wall)};
             sweep_dead(std::min<std::size_t>(keys_.size(), 256), &sample);
         }
 

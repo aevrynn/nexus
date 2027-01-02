@@ -2,6 +2,7 @@ module;
 #include "../../../include/nexus/protocol_tls_auth.h"
 module relay:tls_auth_client;
 import std;
+import platform.wall_clock;
 import config;
 import net.stream_transform;
 import crypto;
@@ -133,6 +134,7 @@ namespace relay::tls_dial {
         [[nodiscard]] auto profile(this AuthenticatedProfile const& self) noexcept -> tls::ClientProfile const& {
             return self.profile_;
         }
+        auto set_wall_clock(std::shared_ptr<platform::WallClock> clock) noexcept -> void { profile_.wall_clock = std::move(clock); }
 
         auto cover_request(tls_auth::Input alpn, std::span<std::uint8_t> output) const -> std::size_t {
             auto* request = auth_.table().cover_request;

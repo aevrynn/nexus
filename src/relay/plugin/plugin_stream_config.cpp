@@ -8,6 +8,7 @@ module;
 #include "../../../include/nexus/protocol_secure_stream.h"
 module relay.plugin;
 import std;
+import platform.wall_clock;
 import utility;
 import encoding.base64;
 import rulefile;
@@ -182,7 +183,8 @@ namespace relay::plugin {
                 }
                 keys = views;
             }
-            profile.configuration = keyed->configure(key_services(), role, mode, options.get(), resource,
+            auto* services = profile.key_clock ? profile.key_clock->table() : key_services();
+            profile.configuration = keyed->configure(services, role, mode, options.get(), resource,
                                                      keys.data(), keys.size());
         }
         if (!profile.configuration) {
@@ -203,10 +205,12 @@ namespace relay::plugin {
     }
 
     auto bind_keyed(Descriptor api, bool inbound, std::string_view method, std::span<KeyView const> keys,
-                    std::uint32_t mode) -> std::expected<Handle, std::string> {
+                    std::uint32_t mode, std::shared_ptr<platform::WallClock> const& clock)
+        -> std::expected<Handle, std::string> {
         if (!api || keys.empty() || !nx_protocol_keyed(api)) return std::unexpected("missing keyed stream factory");
         auto profile = new_profile(api);
         if (!profile) return std::unexpected(std::move(profile.error()));
+        if (clock) (*profile)->key_clock = std::make_unique<KeyClock>(clock);
         Options options;
         options.assign_scalar(method);
         auto ok = prepare_with_options(**profile, inbound ? NX_INBOUND : NX_OUTBOUND, mode, options,

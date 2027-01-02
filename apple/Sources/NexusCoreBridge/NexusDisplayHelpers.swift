@@ -213,7 +213,6 @@ public enum NexusDisplayCopy {
         case "control", "control_api": return "控制接口"
         case "state": return "状态存储"
         case "log": return "日志"
-        case "ntp": return "NTP"
         case "services": return "本地服务"
         case "routing": return "路由"
         case "outbounds": return "出站"

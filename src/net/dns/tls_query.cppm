@@ -3,6 +3,7 @@ module;
 
 export module dns.tls_query;
 import std;
+import platform.wall_clock;
 export import functional;
 import proxy.v5;
 import dns.corosio_query;
@@ -27,7 +28,7 @@ export namespace dns {
 
     [[nodiscard]] auto make_routed_tls_query(TlsDnsStreamFactory,std::chrono::milliseconds connect_timeout)
         -> std::expected<detail::ProtectedQuery,std::string>;
-    [[nodiscard]] auto make_tls_query(std::string_view server_name,std::string_view ca_file,platform::TcpSocketOptions, std::chrono::milliseconds connect_timeout=std::chrono::seconds(5))
+    [[nodiscard]] auto make_tls_query(std::string_view server_name,std::string_view ca_file,platform::TcpSocketOptions, std::chrono::milliseconds connect_timeout=std::chrono::seconds(5), std::shared_ptr<platform::WallClock> const& clock = {})
         -> std::expected<detail::ProtectedQuery,std::string>;
     auto reap_idle_tls_queries(corosio::io_context&,std::chrono::steady_clock::time_point) noexcept -> void;
 

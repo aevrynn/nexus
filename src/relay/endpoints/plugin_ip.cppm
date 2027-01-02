@@ -49,6 +49,7 @@ namespace relay {
         std::uint64_t dns_generation;
         std::uint32_t flags;
         nx_ip_port_v1 const& port;
+        std::unique_ptr<plugin::KeyClock> key_clock;
         std::unique_ptr<void, void (*)(void*)> object;
         std::span<nx_destination const> peers;
         std::optional<std::array<std::uint8_t, 32>> certificate;

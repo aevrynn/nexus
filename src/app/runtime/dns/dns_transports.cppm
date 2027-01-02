@@ -1,5 +1,6 @@
 export module cli.dns_transports;
 import std;
+import platform.wall_clock;
 import capy;
 import corosio;
 import config;
@@ -24,7 +25,7 @@ namespace cli {
         std::optional<std::chrono::milliseconds> connect_timeout,std::optional<std::size_t> proxy_outbound,
         dns::detail::TransportSnapshotRef,std::optional<std::string>* trust_identity_out=nullptr,
         PinnedTrustAnchors const* pinned_anchors=nullptr,
-        PinnedTrustAnchors* trust_anchors_out=nullptr)
+        PinnedTrustAnchors* trust_anchors_out=nullptr, std::shared_ptr<platform::WallClock> const& clock = {})
         -> std::expected<dns::detail::ProtectedQuery,std::string>;
     auto prepare_extra_dns_transport(config::DnsServer const&, EndpointDnsBinding binding = {},
         std::optional<std::string>* hosts_hash_out = nullptr)
@@ -38,16 +39,16 @@ namespace cli {
         std::weak_ptr<relay::SharedOutbounds const> outbounds = {},bool require_outbounds = false)
         -> std::expected<dns::detail::ProtectedQuery,std::string>;
     auto prepare_proxy_https(std::string_view server_name,std::string_view ca_file,std::string_view path,
-        std::size_t outbound,dns::detail::TransportSnapshotRef)
+        std::size_t outbound,dns::detail::TransportSnapshotRef, std::shared_ptr<platform::WallClock> const&)
         -> std::expected<dns::detail::ProtectedQuery,std::string>;
     auto make_proxy_quic_datagram(std::size_t outbound,dns::detail::TransportSnapshotRef)
         -> dns::QuicDnsDatagramFactory;
     auto prepare_proxy_quic(std::string_view server_name,std::string_view ca_file,std::size_t outbound,
-        bool early_data,dns::detail::TransportSnapshotRef)
+        bool early_data,dns::detail::TransportSnapshotRef, std::shared_ptr<platform::WallClock> const&)
         -> std::expected<dns::detail::ProtectedQuery,std::string>;
     auto prepare_dns_https3(std::string_view server_name,std::string_view ca_file,std::string_view path,
         platform::SocketBinding,std::optional<std::chrono::milliseconds>,std::optional<std::size_t> outbound,
-        dns::detail::TransportSnapshotRef)
+        dns::detail::TransportSnapshotRef, std::shared_ptr<platform::WallClock> const&)
         -> std::expected<dns::detail::ProtectedQuery,std::string>;
 
     namespace dhcp_binding_detail {
@@ -182,6 +183,7 @@ export namespace cli {
     [[nodiscard]] inline auto http_fetch_config(config::Config const& source,
         std::vector<config::NamedHttpClient> clients) -> config::Config {
         config::Config result;
+        result.wall_clock = source.wall_clock;
         result.state = source.state;
         result.http_clients = std::move(clients);
         result.default_http_client = source.default_http_client;
@@ -358,7 +360,7 @@ export namespace cli {
                     ? dns_protection_trust_anchors(pinned_protections[result.size()].get(), upstream->tls->ca_file)
                     : PinnedTrustAnchors{};
                 auto loaded=prepare_encrypted_dns_transport(*upstream->tls,options,connect_timeout,upstream->detour_index,
-                    snapshot,&trust_id,pinned ? &pinned : nullptr,&trust_anchors);
+                    snapshot,&trust_id,pinned ? &pinned : nullptr,&trust_anchors,config.wall_clock);
                 if (!loaded) return std::unexpected("DNS "+server.name+": "+loaded.error());
                 if (trust_id) {
                     auto owned=std::make_shared<dns_transport_trust_detail::OwnedProtection>(

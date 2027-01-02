@@ -42,7 +42,7 @@ namespace relay::plugin::quic_host {
             auto identity = ip ? ip->view() : Bytes(reinterpret_cast<std::uint8_t const*>(name.data()), name.size());
             return tls::verify_server_certificate_chain(chain, profile.anchors,
                 ip ? tls::PeerNameKind::ip : tls::PeerNameKind::dns, identity,
-                platform::calibrated_wall_seconds(), profile.certificate_pins);
+                platform::WallClock::seconds(profile.wall_clock.get()), profile.certificate_pins);
         }
     };
 

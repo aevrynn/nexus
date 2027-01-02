@@ -28,7 +28,6 @@ plugin-signing = { implies = ["plugin-keys"], sources = ["plugin_signing.cppm"] 
 plugin-chacha20-packets = { implies = ["plugin-keys"], sources = ["plugin_chacha20.cppm"] }
 packet-stream-socket = { implies = ["net-core/unified-datagram"], sources = ["../net/socket/packet_stream_socket.cppm"] }
 stream-datagrams = { implies = ["net-core/stream-datagram-base"], sources = ["../net/socket/stream_datagram_route.cppm", "../net/socket/stream_datagrams.cppm"] }
-ntp = { sources = ["service/ntp/sntp.cppm", "service/ntp/sntp.cpp", "service/ntp/sntp_posix.cpp", "service/ntp/sntp_windows.cpp"] }
 
 # These features select the installed descriptor (or its static entry).
 # The transport owner in relay-runtime declares its own network dependencies.
@@ -52,6 +51,7 @@ tailscale = ["wireguard"]
 netbird = ["wireguard", "plugin-signing"]
 tor = []
 reverse-tunnel = []
+sntp = ["plugin-keys"]
 derp-server = []
 ssmapi = []
 
@@ -91,9 +91,3 @@ cflags = ["-fstack-protector-all"]
 sources = [
     "module_bindings.cppm", "module_contract.cppm", "module_loader.cppm",
 ]
-
-[target.'cfg(not(os = "windows"))'.build]
-sources = ["!service/ntp/sntp_windows.cpp"]
-
-[target.'cfg(os = "windows")'.build]
-sources = ["!service/ntp/sntp_posix.cpp"]

@@ -13,6 +13,7 @@ import :http_tunnel_profile;
 import :multiplex_client;
 #endif
 import std;
+import platform.wall_clock;
 import config;
 import relay.plugin;
 import relay.stream_transform;
@@ -24,7 +25,7 @@ import tls.fingerprint;
 namespace relay::tcp_proxy_detail {
     auto prepare_secure(std::unique_ptr<BasicTcpProxyProfile<SecureProfile>> p,
                         config::TcpProxyOutbound const& cfg, std::unique_ptr<httpupgrade::Profile> transport,
-                        bool dns_available)
+                        bool dns_available, std::shared_ptr<platform::WallClock> const& clock)
         -> std::expected<TunnelFactory, std::string> {
         auto const& source = *cfg.tls;
         auto const* tunnel = cfg.http_tunnel ? &*cfg.http_tunnel : nullptr;
@@ -45,10 +46,12 @@ namespace relay::tcp_proxy_detail {
         if (source.authentication) {
             auto authenticated = tls_dial::AuthenticatedProfile::load(source, alpn, std::move(transform));
             if (!authenticated) return std::unexpected(std::move(authenticated.error()));
+            authenticated->set_wall_clock(clock);
             p->tls_profile.emplace(std::move(*authenticated), std::move(*ech), std::move(transport));
         } else {
             auto shaped = plugin::load_tls(plugin::TlsSettings{source}, alpn, source.record_size_limit, std::move(transform));
             if (!shaped) return std::unexpected(std::move(shaped.error()));
+            shaped->set_wall_clock(clock);
             p->tls_profile.emplace(std::move(*shaped), std::move(*ech), std::move(transport));
         }
         if (p->plugin_profile && (p->plugin_profile->requirements & NX_REQUIRE_TLS13))

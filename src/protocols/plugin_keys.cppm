@@ -383,7 +383,7 @@ namespace relay::plugin::key_detail {
             .version = NX_KEY_SERVICES_ABI,
             .size = sizeof(nx_key_services_v1),
             .host = &host,
-            .wall_seconds = platform::calibrated_wall_seconds,
+            .wall_seconds = +[]() noexcept { return platform::WallClock::seconds(); },
             .monotonic_ns = monotonic_ns,
             .unique_id = unique_id,
             .equal = equal,
@@ -423,6 +423,8 @@ namespace relay::plugin::key_detail {
 #ifdef MCPP_FEATURE_PLUGIN_CHACHA20_PACKETS
             .openssh_chacha20_poly1305 = &chacha20_packets,
 #endif
+            .wall_context = nullptr,
+            .read_wall_seconds = nullptr,
         };
     };
 
@@ -441,4 +443,19 @@ export namespace relay::plugin {
     [[nodiscard]] constexpr auto key_services() noexcept -> nx_key_services_v1 const* {
         return &key_detail::tables.keys;
     }
+
+    // The protocol may retain this table until its configuration is released.
+    // Without a correction provider, use the shared immutable table directly.
+    class KeyClock {
+        std::shared_ptr<platform::WallClock> clock_;
+        nx_key_services_v1 table_ = *key_services();
+    public:
+        explicit KeyClock(std::shared_ptr<platform::WallClock> clock) noexcept : clock_(std::move(clock)) {
+            table_.wall_context = clock_.get();
+            table_.read_wall_seconds = [](void const* context) noexcept {
+                return platform::WallClock::seconds(static_cast<platform::WallClock const*>(context));
+            };
+        }
+        auto table() const noexcept -> nx_key_services_v1 const* { return &table_; }
+    };
 }

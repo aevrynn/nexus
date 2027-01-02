@@ -11,7 +11,6 @@ import std;
 import capy;
 import corosio;
 import config;
-import cli.proxy_ntp;
 import cli.proxy_services;
 import control_api;
 import control_api.types;
@@ -23,7 +22,6 @@ import encoding.base64_key;
 import logging;
 import logging.cli;
 import memory.watchdog;
-import ntp;
 import platform.os_fs;
 import platform.socket_options;
 import platform.wall_clock;
@@ -177,77 +175,23 @@ namespace {
         stop = true; echo_ctx.stop(); echo_thr.join(); echo_acc.close();
     }
 
-    auto test_170c_ntp_and_wall_clock() -> void {
-        utility::scope_exit reset_clock([]() noexcept { ntp::global_calibrator().apply({0, 0, 1}); });
-        utility::scope_exit reset_protect([]() noexcept { platform::set_protect_fd_callback(nullptr, nullptr); });
-
-        // 1. Async non-blocking start & fast stop on blackhole UDP port.
-        Fd bh(::socket(AF_INET, SOCK_DGRAM, 0));
-        sockaddr_in baddr{.sin_family = AF_INET, .sin_port = 0, .sin_addr = {htonl(INADDR_LOOPBACK)}};
-        require(::bind(bh.fd, reinterpret_cast<sockaddr*>(&baddr), sizeof(baddr)) == 0, "bh bind");
-        socklen_t blen = sizeof(baddr);
-        require(::getsockname(bh.fd, reinterpret_cast<sockaddr*>(&baddr), &blen) == 0, "bh name");
-
-        logging::Runtime logs;
-        cli::NtpRuntime ntp_rt;
-        config::NtpConfig bh_cfg{.host = "127.0.0.1", .port = ntohs(baddr.sin_port), .interval_ms = 60000, .timeout_ms = 2000};
-        auto t0 = std::chrono::steady_clock::now();
-        require(ntp_rt.start(bh_cfg, logs).has_value(), "ntp async start");
-        auto start_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
-        require(start_ms < 200, "ntp start non-blocking");
-        auto t1 = std::chrono::steady_clock::now();
-        ntp_rt.stop();
-        auto stop_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t1).count();
-        require(stop_ms < 350, "ntp fast stop");
-
-        // 2. invoke_protect_fd integration + mock SNTP response.
-        struct ProtectState { std::atomic<int> calls{0}; std::atomic<int> rc{EPERM}; } pstate;
-        platform::set_protect_fd_callback([](int fd, void* ctx) -> int {
-            auto* s = static_cast<ProtectState*>(ctx);
-            s->calls.fetch_add(1, std::memory_order_relaxed);
-            return fd >= 0 ? s->rc.load(std::memory_order_relaxed) : EBADF;
-        }, &pstate);
-        auto denied = ntp::sync_once("127.0.0.1", ntohs(baddr.sin_port), 500);
-        require(!denied.has_value() && denied.error() == ntp::SntpError::io_error && pstate.calls.load() == 1, "protect_fd failure aborts sync");
-
-        std::atomic<bool> sstop{false};
-        std::jthread mock_ntp([&] {
-            pollfd pfd{bh.fd, POLLIN, 0};
-            while (!sstop) {
-                if (::poll(&pfd, 1, 10) <= 0) continue;
-                std::array<std::uint8_t, 64> req{};
-                sockaddr_in cli{}; socklen_t cl = sizeof(cli);
-                if (::recvfrom(bh.fd, req.data(), req.size(), 0, reinterpret_cast<sockaddr*>(&cli), &cl) >= 48) {
-                    auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                        std::chrono::system_clock::now().time_since_epoch()).count() + 12000;
-                    auto ts = ntp::unix_ms_to_ntp(now_ms);
-                    std::array<std::uint8_t, 48> rep{};
-                    rep[0] = 0x24; rep[1] = 2;
-                    std::ranges::copy_n(req.data() + 40, 8, rep.data() + 24);
-                    auto put = [&](std::size_t off, ntp::Timestamp t) {
-                        rep[off] = static_cast<std::uint8_t>(t.seconds >> 24); rep[off+1] = static_cast<std::uint8_t>(t.seconds >> 16);
-                        rep[off+2] = static_cast<std::uint8_t>(t.seconds >> 8); rep[off+3] = static_cast<std::uint8_t>(t.seconds);
-                        rep[off+4] = static_cast<std::uint8_t>(t.fraction >> 24); rep[off+5] = static_cast<std::uint8_t>(t.fraction >> 16);
-                        rep[off+6] = static_cast<std::uint8_t>(t.fraction >> 8); rep[off+7] = static_cast<std::uint8_t>(t.fraction);
-                    };
-                    put(32, ts); put(40, ts);
-                    (void)::sendto(bh.fd, rep.data(), rep.size(), 0, reinterpret_cast<sockaddr*>(&cli), cl);
-                }
-            }
-        });
-        pstate.rc.store(0, std::memory_order_relaxed);
-        auto sample = ntp::sync_once("127.0.0.1", ntohs(baddr.sin_port), 1500);
-        sstop = true; mock_ntp.join();
-        require(sample.has_value() && sample->offset_ms > 10000 && pstate.calls.load() == 2, "mock SNTP protected ok");
-
-        // 3. Calibrator wired to SS-2022 & REALITY wall clock.
-        ntp::global_calibrator().apply({60000, 5, 2});
-        auto cal_s = static_cast<std::uint64_t>(platform::calibrated_wall_seconds());
+    auto test_170c_runtime_wall_clock() -> void {
+        auto clock = std::make_shared<platform::WallClock>();
+        require(clock->publish(60000, 10000), "publish one runtime clock sample");
+        relay::plugin::KeyClock keys(clock);
+        auto cal_s = static_cast<std::uint64_t>(platform::WallClock::seconds(clock.get()));
         auto raw_s = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::seconds>(
             std::chrono::system_clock::now().time_since_epoch()).count());
-        require(cal_s >= raw_s + 58 && cal_s <= raw_s + 62, "calibrated_wall_seconds +60s");
+        require(cal_s >= raw_s + 58 && cal_s <= raw_s + 62, "runtime wall time +60s");
+        platform::WallClock other;
+        auto isolated = static_cast<std::uint64_t>(platform::WallClock::seconds(&other));
+        require(isolated >= raw_s && isolated <= raw_s + 2, "another runtime keeps system time");
+        auto expired = static_cast<std::uint64_t>(platform::WallClock::seconds(
+            clock.get(), std::chrono::steady_clock::now() + std::chrono::seconds(11)));
+        require(expired >= raw_s && expired <= raw_s + 2, "sample expires on monotonic deadline");
+        require(!clock->publish(platform::WallClock::max_offset_ms + 1, 10000), "out of range correction rejected");
 
-        auto provider = ss2022::Crypto::resolve(*relay::plugin::key_services(), ss_test::aes128);
+        auto provider = ss2022::Crypto::resolve(*keys.table(), ss_test::aes128);
         require(provider.has_value(), "SS-2022 key service");
         auto read_clock = [&] { return provider->sample(); };
         auto now = read_clock();
@@ -275,7 +219,7 @@ namespace {
         auto sealed = *reality::seal_client_hello(wire, cli_k, *srv_k.public_key(), rid);
         std::array names{std::string("localhost")}; std::array<std::array<std::uint8_t, 8>, 1> ids{rid.short_id};
         reality::ServerPolicy pol{names, ids, {{1,2,3}}, {{1,2,3}}, 10};
-        require(reality::authenticate_server_hello(sealed.wire, srv_k, pol, static_cast<std::uint64_t>(platform::calibrated_wall_seconds())).has_value(), "REALITY calibrated ok");
+        require(reality::authenticate_server_hello(sealed.wire, srv_k, pol, static_cast<std::uint64_t>(platform::WallClock::seconds(clock.get()))).has_value(), "REALITY calibrated ok");
     }
 
     auto test_170d_ssmapi_live_ss2022() -> void {
@@ -394,7 +338,7 @@ namespace {
             ss_test::UdpClient cli(primary ? i_psk : u_psk, cid, ss_test::aes128,
                 primary ? ss_test::View{} : ss_test::View{i_psk});
             std::array<std::uint8_t, 7> addr{1, 127, 0, 0, 1, static_cast<std::uint8_t>(udp_echo_port >> 8), static_cast<std::uint8_t>(udp_echo_port)};
-            auto wall = static_cast<std::uint64_t>(platform::calibrated_wall_seconds());
+            auto wall = static_cast<std::uint64_t>(platform::WallClock::seconds());
             auto req = cli.request(addr, {reinterpret_cast<std::uint8_t const*>(msg.data()), msg.size()},
                 std::chrono::steady_clock::now(), wall);
             require(req.has_value(), "encode SS-2022 UDP request");
@@ -472,7 +416,7 @@ namespace {
 int main() {
     test_170a_raii_reverse_teardown();
     test_170b_watchdog_and_reclaim();
-    test_170c_ntp_and_wall_clock();
+    test_170c_runtime_wall_clock();
     test_170d_ssmapi_live_ss2022();
     test_170e_fail_closed_services();
     std::cout << "BATCH 170 SERVICES REAL WIRING & RAII TESTS PASSED\n";

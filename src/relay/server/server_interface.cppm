@@ -23,6 +23,7 @@ import dns.tls_query;
 import net.datagram_frame;
 import net.udp_socket;
 import platform.network_state;
+import platform.wall_clock;
 import :types;
 import :tunnel_facade;
 import :route_interface;
@@ -44,7 +45,8 @@ export namespace relay {
     using IpPortHandle = std::shared_ptr<IpPort const>;
     // One map per configuration build keeps logical exits on the same identity.
     [[nodiscard]] auto prepare_ip_port(config::NamedEndpoint const&, bool system = false,
-                                       plugin::EndpointProfiles* identities = nullptr)
+                                       plugin::EndpointProfiles* identities = nullptr,
+                                       std::shared_ptr<platform::WallClock> const& clock = {})
         -> std::expected<IpPortHandle, std::string>;
     // One publication point for every ordinary TCP listener in a host.
     // Publication quiesces previous-generation acceptors before advancing generation.
@@ -68,6 +70,7 @@ export namespace relay {
         // The registry outlives context shutdown, which can destroy task frames.
         std::vector<Session*> sessions;
         std::shared_ptr<platform::network::Monitor const> network_monitor;
+        std::shared_ptr<platform::WallClock> wall_clock;
         std::shared_ptr<TrafficRegistry> traffic, parent_traffic;
         std::size_t traffic_slot_limit = 0;
         // A standalone server owns its generation; CLI listeners may borrow one.
@@ -323,6 +326,8 @@ export namespace relay {
         [[nodiscard]] auto set_tcp_splice_pipes(std::size_t maximum) -> bool;
         auto acquire_session() noexcept -> std::optional<SessionQuota::Lease> { return quota.try_acquire(); }
         auto executor_context() noexcept -> io::io_context& { return context; }
+        auto set_wall_clock(std::shared_ptr<platform::WallClock> clock) noexcept -> void { wall_clock = std::move(clock); }
+        [[nodiscard]] auto runtime_wall_clock() const noexcept -> std::shared_ptr<platform::WallClock> const& { return wall_clock; }
         [[nodiscard]] static auto from_context(io::io_context&) noexcept -> Server*;
         [[nodiscard]] auto enable_transparent_udp() noexcept -> bool;
         // Session must have been attached to this active routing context and

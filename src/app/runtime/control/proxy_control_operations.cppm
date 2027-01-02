@@ -80,12 +80,6 @@ export namespace cli::run_detail {
                 a->ruleset_cache_max_bytes == b->ruleset_cache_max_bytes &&
                 a->fakeip_per_mapping == b->fakeip_per_mapping;
         };
-        auto same_ntp = [](std::optional<config::NtpConfig> const& a, std::optional<config::NtpConfig> const& b) noexcept {
-            if (a.has_value() != b.has_value()) return false;
-            if (!a) return true;
-            return a->host == b->host && a->port == b->port &&
-                a->interval_ms == b->interval_ms && a->timeout_ms == b->timeout_ms;
-        };
         auto same_tun = [](std::optional<config::TunInbound> const& a, std::optional<config::TunInbound> const& b) noexcept {
             if (a.has_value() != b.has_value()) return false;
             if (!a) return true;
@@ -124,7 +118,6 @@ export namespace cli::run_detail {
             running.control_http != candidate.control_http || running.selector_state_directory != candidate.selector_state_directory)
             add("control");
         if (!same_state(running.state, candidate.state)) add("state");
-        if (!same_ntp(running.ntp, candidate.ntp)) add("ntp");
         if (running.services != candidate.services ||
             !std::ranges::is_permutation(running.certificate_providers, candidate.certificate_providers)) add("services");
         if (!system_endpoints_reload_compatible(running, candidate)) add("system-endpoints");

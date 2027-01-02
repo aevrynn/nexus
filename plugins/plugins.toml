@@ -66,6 +66,12 @@ feature = "reverse-tunnel"
 platforms = ["linux", "android", "windows"]
 type.reverse-tunnel = { service = "reverse-tunnel", implicit = ["service"] }
 
+[module.sntp]
+family = "service"
+feature = "sntp"
+platforms = ["linux", "android", "windows"]
+type.sntp = { service = "sntp", implicit = ["service"] }
+
 [module.ssmapi]
 family = "service"
 feature = "ssmapi"

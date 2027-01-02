@@ -1,5 +1,6 @@
 module relay:http_channel_http1_dial;
 import std;
+import platform.wall_clock;
 import config;
 import platform.ip_address;
 import platform.socket_options;
@@ -129,7 +130,7 @@ namespace relay::http_channel {
     };
 
     inline auto make_peer(std::string_view host, std::uint16_t port, http::channel::Endpoint endpoint,
-                          config::TcpProxyTls const* settings, bool dns_available)
+                          config::TcpProxyTls const* settings, bool dns_available, std::shared_ptr<platform::WallClock> const& clock)
         -> std::expected<Peer, std::string> {
         if (endpoint.authority.empty()) {
             endpoint.authority = settings ? std::string_view{settings->server_name} : host;
@@ -147,6 +148,7 @@ namespace relay::http_channel {
                 return std::unexpected("HTTP/3 cannot use this TLS authentication interface");
             auto authenticated = tls_dial::AuthenticatedProfile::load(*settings, protocol);
             if (!authenticated) return std::unexpected(std::move(authenticated.error()));
+            authenticated->set_wall_clock(clock);
             peer.tls.emplace(std::move(*authenticated));
             return peer;
         }
@@ -155,6 +157,7 @@ namespace relay::http_channel {
         peer.ech = std::move(*ech);
         auto tls = plugin::load_tls(plugin::TlsSettings{*settings}, protocol, settings->record_size_limit);
         if (!tls) return std::unexpected(std::move(tls.error()));
+        tls->set_wall_clock(clock);
         peer.tls.emplace(std::move(*tls));
         if (peer.endpoint.version == http::channel::HttpVersion::http3)
             peer.h3_tickets = std::make_shared<quic::Http3TicketCache>();

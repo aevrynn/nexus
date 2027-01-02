@@ -1,5 +1,6 @@
 export module cli.http3_tun;
 import std;
+import platform.wall_clock;
 import capy;
 import config;
 import corosio;
@@ -39,7 +40,7 @@ export namespace cli::tun_enabled {
 
         [[nodiscard]] auto use_detour() const noexcept -> bool;
         auto fail(std::string reason) -> void;
-        auto prepare() -> std::expected<void, std::string>;
+        auto prepare(std::shared_ptr<platform::WallClock> const&) -> std::expected<void, std::string>;
         auto drive_direct(corosio::io_context& context, relay::Server& server,
             std::chrono::steady_clock::time_point deadline) -> capy::task<>;
         auto drive_detour(relay::Server& server, std::chrono::steady_clock::time_point deadline) -> capy::task<>;

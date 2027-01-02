@@ -4,6 +4,7 @@ import relay.http3_datagrams.binding;
 import quic.http3_client_profile;
 import quic.transport_options;
 import tls.fingerprint;
+import platform.wall_clock;
 
 export namespace relay::http3_datagrams {
     struct ClientProfile {
@@ -20,7 +21,8 @@ export namespace relay::http3_datagrams {
             std::string_view authority, std::uint16_t key_share, bool hybrid_only,
             quic::TransportOptions options, tls::Fingerprint fingerprint,
             std::span<std::array<std::uint8_t, 32> const> pins,
-            std::span<std::uint8_t const> remote_public_key_spki)
+            std::span<std::uint8_t const> remote_public_key_spki,
+            std::shared_ptr<platform::WallClock> const& clock = {})
             -> std::expected<std::unique_ptr<ClientProfile>, std::string>;
     };
 }

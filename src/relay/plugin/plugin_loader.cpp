@@ -14,6 +14,7 @@ module;
 #include "../../../include/nexus/protocol_proxy_request.h"
 module relay.plugin;
 import std;
+import platform.wall_clock;
 import rulefile;
 import rules;
 import net.datagram_frame;
@@ -133,7 +134,8 @@ namespace relay::plugin {
     [[gnu::cold]] static auto bind_role(Descriptor api, config::PluginSpec const& spec, std::uint32_t role, bool udp,
                           bool tls_carrier, std::string_view password_file,
                           config::TcpProxyTls const* tls_options = nullptr, ListenerResources* resources = nullptr,
-                          ConfigurationBatch* batch = nullptr, config::TcpProxyOutbound const* server = nullptr)
+                          ConfigurationBatch* batch = nullptr, config::TcpProxyOutbound const* server = nullptr,
+                          std::shared_ptr<platform::WallClock> const& clock = {})
         -> std::expected<Handle, std::string> {
         if (!(api->capabilities & role) || (udp && !(api->capabilities & NX_DATAGRAMS)))
             return std::unexpected("unsupported plugin role or transport");
@@ -171,6 +173,7 @@ namespace relay::plugin {
                     return std::unexpected("stream exchange requires a TLS 1.3 handshake");
                 auto tls = load_tls(TlsSettings{*tls_options});
                 if (!tls) return std::unexpected(std::move(tls.error()));
+                tls->set_wall_clock(clock);
                 profile->secure = std::make_unique<tls::ShapedClientProfile>(std::move(*tls));
 #else
                 return std::unexpected("stream exchange unavailable without TLS");
@@ -178,6 +181,7 @@ namespace relay::plugin {
             }
             auto mode = spec.native_datagrams ? NX_PACKET_NATIVE :
                 (udp || (keyed && role == NX_INBOUND && (keyed->modes & NX_PACKET_STREAM))) ? NX_PACKET_STREAM : 0u;
+            if (keyed && clock) profile->key_clock = std::make_unique<KeyClock>(clock);
             auto ok = prepare_filter(*profile, role, mode, spec, resources, batch, server);
             if (!ok) return std::unexpected(std::move(ok.error()));
             if (role == NX_INBOUND && !tls_carrier &&
@@ -260,6 +264,7 @@ namespace relay::plugin {
                 return std::unexpected("plugin cannot use host-quic");
 #ifdef NEXUS_PLUGIN_QUIC
             auto profile = load_tls(TlsSettings{*spec.host->quic});
+            if (profile) profile->set_wall_clock(clock);
             if (!profile) return std::unexpected("host-quic: " + profile.error());
             quic_identity = std::make_unique<QuicClientIdentity>(std::move(*profile), congestion(spec.host->congestion));
 #else
@@ -271,6 +276,7 @@ namespace relay::plugin {
                 return std::unexpected("host-tls requires host-stream and plugin TLS support");
 #ifdef NEXUS_PLUGIN_TLS
             auto profile = load_tls(TlsSettings{*spec.host->tls});
+            if (profile) profile->set_wall_clock(clock);
             if (!profile) return std::unexpected("host-tls: " + profile.error());
             secure = std::make_unique<tls::ShapedClientProfile>(std::move(*profile));
 #else
@@ -326,23 +332,30 @@ namespace relay::plugin {
     }
     static auto load_role(config::PluginSpec const& spec, std::uint32_t role, bool udp, bool tls_carrier = false,
                           config::TcpProxyTls const* tls_options = nullptr, ListenerResources* resources = nullptr,
-                          ConfigurationBatch* batch = nullptr, config::TcpProxyOutbound const* server = nullptr)
+                          ConfigurationBatch* batch = nullptr, config::TcpProxyOutbound const* server = nullptr,
+                          std::shared_ptr<platform::WallClock> const& clock = {})
         -> std::expected<Handle, std::string> {
         auto loaded = plugin_descriptor(spec.library, spec.protocol, role | (udp ? NX_DATAGRAMS : 0u));
         if (!loaded) return std::unexpected(std::move(loaded.error()));
         return bind_role(*loaded, spec, role, udp, tls_carrier,
                          spec.host ? std::string_view(spec.host->password_file) : std::string_view{},
-                         tls_options, resources, batch, server);
+                         tls_options, resources, batch, server, clock);
     }
     auto load(config::PluginSpec const& spec, bool inbound, bool udp, bool tls_carrier,
               config::TcpProxyTls const* tls_options, ListenerResources* resources, ConfigurationBatch* batch,
-              config::TcpProxyOutbound const* server)
+              config::TcpProxyOutbound const* server, std::shared_ptr<platform::WallClock> const& clock)
         -> std::expected<Handle, std::string> {
         return load_role(spec, inbound ? NX_INBOUND : NX_OUTBOUND, udp, tls_carrier, tls_options, resources,
-                         batch, inbound ? nullptr : server);
+                         batch, inbound ? nullptr : server, clock);
     }
-    auto load_service(config::PluginSpec const& spec) -> std::expected<Handle, std::string> {
-        return load_role(spec, NX_SERVICE, false);
+    auto load_service(config::PluginSpec const& spec, bool clock_source) -> std::expected<Handle, std::string> {
+        auto loaded = load_role(spec, NX_SERVICE, false);
+        if (!loaded) return loaded;
+        auto* active = nx_service_active((*loaded)->api->service);
+        if (clock_source && !active) return std::unexpected("clock-source requires an active service");
+        if (!clock_source && (nx_service_requirements(active) & NX_SERVICE_NEEDS_CLOCK_SOURCE))
+            return std::unexpected("missing clock-source grant");
+        return loaded;
     }
     auto load_endpoint(Descriptor api, config::PluginSpec const& spec) -> std::expected<Handle, std::string> {
         return bind_role(api, spec, NX_ENDPOINT, false, false,

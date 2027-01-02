@@ -10,6 +10,7 @@ import dns.corosio_query;
 import functional;
 import net.udp_socket;
 import platform.socket_options;
+import platform.wall_clock;
 import proxy.v5;
 import relay;
 
@@ -67,6 +68,7 @@ export namespace cli::mesh_endpoint {
     };
 
     struct Config {
+        std::shared_ptr<platform::WallClock> wall_clock;
         config::PluginSpec spec;
         std::string tag;
         std::string name, interface, ca_file, auth_key_file, state_dir;

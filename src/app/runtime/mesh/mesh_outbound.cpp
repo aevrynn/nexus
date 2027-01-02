@@ -160,6 +160,7 @@ namespace cli::mesh_outbound {
         }
         auto opts = to_endpoint_config(cfg, tag, dns);
         if (!opts) return std::unexpected(opts.error());
+        opts->wall_clock = server.runtime_wall_clock();
         if (cfg.bootstrap_index && !opts->bootstrap_server) {
             if (!dns || *cfg.bootstrap_index >= dns->servers.size() ||
                 dns->servers[*cfg.bootstrap_index].kind != config::DnsServerKind::local_bridge)
@@ -197,6 +198,7 @@ namespace cli::mesh_outbound {
         if (!cfg.l3.system) return std::unexpected("Mesh system service requires system = true");
         auto opts = to_endpoint_config(cfg, tag, dns);
         if (!opts) return std::unexpected(opts.error());
+        if (endpoint_server) opts->wall_clock = endpoint_server->runtime_wall_clock();
         if (cfg.bootstrap_index && !opts->bootstrap_server) {
             if (!endpoint_server)
                 return std::unexpected("Mesh bootstrap resolver requires runtime DNS server");

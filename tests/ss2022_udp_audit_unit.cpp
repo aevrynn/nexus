@@ -226,7 +226,7 @@ namespace {
             ss_test::UdpClient cli(psk, cid);
             std::array<std::uint8_t, 7> addr{1, 127, 0, 0, 1,
                 static_cast<std::uint8_t>(echo_port >> 8), static_cast<std::uint8_t>(echo_port & 0xff)};
-            auto wall = static_cast<std::uint64_t>(platform::calibrated_wall_seconds());
+            auto wall = static_cast<std::uint64_t>(platform::WallClock::seconds());
             auto req = cli.request(addr, {reinterpret_cast<std::uint8_t const*>(payload.data()), payload.size()},
                 std::chrono::steady_clock::now(), wall);
             check(req.has_value(), std::format("R6 P2-1 {} encode SS UDP request", label));
@@ -456,7 +456,7 @@ namespace {
         check(crypto::random_bytes(cid).has_value(), "127.0.0.2 client id random");
         ss_test::UdpClient cli(psk, cid);
         std::array<std::uint8_t, 7> addr{1, 127, 0, 0, 1, static_cast<std::uint8_t>(echo_port >> 8), static_cast<std::uint8_t>(echo_port & 0xff)};
-        auto wall = static_cast<std::uint64_t>(platform::calibrated_wall_seconds());
+        auto wall = static_cast<std::uint64_t>(platform::WallClock::seconds());
         constexpr std::string_view kMsg = "ss-udp-127-0-0-2";
         auto req = cli.request(addr, {reinterpret_cast<std::uint8_t const*>(kMsg.data()), kMsg.size()}, std::chrono::steady_clock::now(), wall);
         check(req.has_value(), "encode 127.0.0.2 SS UDP request");

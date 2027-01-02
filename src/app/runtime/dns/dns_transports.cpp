@@ -1,5 +1,6 @@
 module cli.dns_transports;
 import std;
+import platform.wall_clock;
 import config;
 import dns.corosio_query;
 import dns.tls_query;
@@ -43,7 +44,8 @@ namespace cli {
     auto prepare_encrypted_dns_transport(config::DnsTls const& profile,config::TcpSocketOptions const& options,
         std::optional<std::chrono::milliseconds> connect_timeout,std::optional<std::size_t> proxy_outbound,
         dns::detail::TransportSnapshotRef snapshot,std::optional<std::string>* trust_identity_out,
-        PinnedTrustAnchors const* pinned_anchors,PinnedTrustAnchors* trust_anchors_out)
+        PinnedTrustAnchors const* pinned_anchors,PinnedTrustAnchors* trust_anchors_out,
+        std::shared_ptr<platform::WallClock> const& clock)
         -> std::expected<dns::detail::ProtectedQuery,std::string> {
         if (trust_identity_out) trust_identity_out->reset();
         if (trust_anchors_out) trust_anchors_out->reset();
@@ -70,18 +72,18 @@ namespace cli {
         switch (profile.transport) {
         case config::DnsSecurity::tls:
             if (proxy_outbound)
-                return prepare_proxy_tls(profile.server_name,profile.ca_file,*proxy_outbound,snapshot);
-            return dns::make_tls_query(profile.server_name,profile.ca_file,options,connect_timeout.value_or(std::chrono::seconds(5)));
+                return prepare_proxy_tls(profile.server_name,profile.ca_file,*proxy_outbound,snapshot,clock);
+            return dns::make_tls_query(profile.server_name,profile.ca_file,options,connect_timeout.value_or(std::chrono::seconds(5)),clock);
         case config::DnsSecurity::https:
             if (proxy_outbound)
-                return prepare_proxy_https(profile.server_name,profile.ca_file,profile.path,*proxy_outbound,snapshot);
-            return dns::make_https_query(profile.server_name,profile.ca_file,profile.path,options,connect_timeout);
+                return prepare_proxy_https(profile.server_name,profile.ca_file,profile.path,*proxy_outbound,snapshot,clock);
+            return dns::make_https_query(profile.server_name,profile.ca_file,profile.path,options,connect_timeout,clock);
         case config::DnsSecurity::https3:
-            return prepare_dns_https3(profile.server_name,profile.ca_file,profile.path,options.binding,connect_timeout,proxy_outbound,snapshot);
+            return prepare_dns_https3(profile.server_name,profile.ca_file,profile.path,options.binding,connect_timeout,proxy_outbound,snapshot,clock);
         case config::DnsSecurity::quic:
             if (proxy_outbound)
-                return prepare_proxy_quic(profile.server_name,profile.ca_file,*proxy_outbound,profile.early_data,snapshot);
-            return dns::make_quic_query(profile.server_name,profile.ca_file,options.binding,connect_timeout.value_or(std::chrono::seconds(5)),profile.early_data);
+                return prepare_proxy_quic(profile.server_name,profile.ca_file,*proxy_outbound,profile.early_data,snapshot,clock);
+            return dns::make_quic_query(profile.server_name,profile.ca_file,options.binding,connect_timeout.value_or(std::chrono::seconds(5)),profile.early_data,{},clock);
         }
         std::unreachable();
     }
