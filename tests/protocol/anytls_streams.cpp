@@ -93,6 +93,17 @@ namespace {
         direct.release(2);
     }
 
+    auto datagram_target() -> void {
+        std::array<Byte, 259> wire;
+        auto size = anytls::encode_target({.network = NX_UDP}, wire.data());
+        require(size == anytls::udp_destination.size() + 4 && wire[size - 2] == 0 && wire[size - 1] == 0);
+        anytls::Target target;
+        anytls::Input input = std::span(wire).first(size);
+        nx_destination destination{};
+        require(target.parse(input, destination) == NX_READY && input.empty() &&
+                destination.network == NX_UDP && destination.port == 0);
+    }
+
     auto budgets() -> void {
         // Splitting a frame releases bytes immediately. Its slot stays in
         // use until the final byte has been consumed.
@@ -268,6 +279,7 @@ namespace {
 auto main() -> int {
     streams();
     promotion();
+    datagram_target();
     budgets();
     attached();
     transfer_on_retry();

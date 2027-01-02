@@ -1,6 +1,6 @@
 # 协议插件迁移与验收
 
-[决策 0010](../decisions/0010-protocol-plugin-boundary.md) 和 [0011](../decisions/0011-transport-plugins.md) 已移交代理、端点、服务和可选传输的协议实现。Linux 和 Android 同时发行 27 个模块。宿主和插件均用 C++26 命名模块实现，跨库边界使用公共 C ABI。随包与外部插件使用相同的角色接口和 SDK。旧插件需按 ABI v4 和对应扩展表的当前版本重新编译。[公共 SDK](../reference/protocol-plugins.md) · [本轮发行验证](#发行和体积归因)
+[决策 0010](../decisions/0010-protocol-plugin-boundary.md) 和 [0011](../decisions/0011-transport-plugins.md) 已移交代理、端点、服务和可选传输的协议实现。Linux 和 Android 同时发行 28 个模块。宿主和插件均用 C++26 命名模块实现，跨库边界使用公共 C ABI。随包与外部插件使用相同的角色接口和 SDK。旧插件需按 ABI v4 和对应扩展表的当前版本重新编译。[公共 SDK](../reference/protocol-plugins.md) · [本轮发行验证](#发行和体积归因)
 
 ## 体积对照
 
@@ -506,7 +506,7 @@ QUIC 应用和 HTTP/3 数据报监听通过同一个 Proxy v5 接口装配工作
 
 | 现状 | 边界与验收 |
 | --- | --- |
-| Shadowsocks、AnyTLS 的 UDP-over-TCP v2 建链前言已迁出宿主 | 两插件共用 SDK 编解码，通过通用数据报流前言能力表接入。只有建立承载时跨表，宿主借出有界缓冲并保留前言之后的报文。协议测试覆盖分片和连帧，Linux TUN 通过 Shadowsocks UDP，AnyTLS 双向回环和 Nexus 出站对 sing-box UDP 已通过。sing-box 出站对 Nexus 的 UDP 在迁移前后的产物均超时，TCP 双向已通过，需单独定位。 |
+| Shadowsocks、AnyTLS 的 UDP-over-TCP v2 建链前言已迁出宿主 | 两插件共用 SDK 编解码，通过通用数据报流前言能力表接入。只有建立承载时跨表，宿主借出有界缓冲并保留前言之后的报文。协议测试覆盖分片和连帧，Linux TUN 通过 Shadowsocks UDP。AnyTLS 修复将端口 0 的 UoT 标记误判为普通 TCP 目标的兼容问题，与固定 sing-box testing 提交的 TCP 和 UDP 双向转发通过。 |
 | 通用拨号、HTTP、TUN 和 FakeIP 已脱离 SOCKS5 请求类型。握手、用户名密码和 UDP ASSOCIATE 封帧仍在宿主 | 把协议线格式与会话状态交给随包 C++ 模块。复用通用 TCP/UDP 接受器、认证、报文队列和路由，`mixed` 只负责选择输入角色。验证本地监听、出站、UDP 源地址绑定、IPv6 与 GUI 入口。 |
 | 反向隧道已迁入 `reversetunnel` C++ 服务插件 | 同一个执行器范围绑定控制和暴露两个 TCP 端口，复用宿主运行时监听、拨号、缓冲与定时。注册、鉴权、帧处理、心跳、重连、流 ID 和队列在插件内。启动期验证绑定冲突并回滚，切网保留端口与排空旧任务。Linux 服务回归覆盖并发、TCP 半关闭和切网重连。[服务配置](../configuration/services.md#15-反向隧道) · [主动服务契约](../../include/nexus/protocol_services.h) |
 | SNTP 请求、响应验证与周期任务已移出各端默认发行图，显式启用 `ntp` 构建时仍在宿主 | 移除顶层 `ntp` 和常驻线程，改用可选 `sntp` 服务。复用直连数据报、套接字保护、解析和定时。唯一授权的服务为所属运行实例提交有界、会过期的偏移。验收无服务冷启动、响应校验、超时、切网、停止及多个实例隔离。[上游对照与时钟边界](../decisions/0010-protocol-plugin-boundary.md#剩余适配的边界) |
@@ -535,5 +535,17 @@ Linux 用包内 ID 与外部库路径检查独立装载，观察到 27 个模块
 | `relay-runtime` 的 `.text` | 3,718,357 B | 3,266,900 B |
 | 随包 27 个模块 | 7,909,488 B | 3,864,664 B |
 | 服务合计 | 25,551,832 B | 19,065,608 B |
+
+通用目的地解耦和反向隧道插件迁移后，两端重新以相同档位生成发行文件和链接 map。`.text` 与发行文件逐字节一致。两个宿主的链接输入均已删除旧反向隧道实现，也没有新模块的对象。Linux 通过包内 ID 装载模块并检查实际进程映射，绝对路径通过配置校验。Android ARM64 QEMU 通过注册、转发、半关闭和重连。
+
+| 产物 | Linux x86_64 | Android ARM64 |
+| --- | ---: | ---: |
+| `nxd` 文件 | 17,570,536 B | 15,139,824 B |
+| `nxd` 的 `.text` | 14,839,165 B | 12,500,660 B |
+| 反向隧道模块 | 236,984 B | 96,488 B |
+| 随包 28 个模块 | 8,146,488 B | 3,961,168 B |
+| 服务合计 | 25,717,024 B | 19,100,992 B |
+
+Bloaty 记录 Linux 反向隧道迁移使宿主 `.text` 减少约 59.5 KiB。Android 相对表中上一个发行阶段减少约 51.8 KiB。链接 map 中两端 `nexus/services` 的 `.text` 分别为 168,729 B 和 142,648 B。
 
 Android 调试 APK 核对了同一组模块的摘要、导出和 16 KiB 对齐。ARM64 QEMU 通过 XHTTP H1/H2/H3 的 TCP 与 UDP、gRPC 和 XHTTP 池回收、SMUX、H2Mux、DERP 和 Tailscale 的注册、MagicDNS 及双向 UDP。TUN 描述符回归覆盖双栈 UDP、套接字保护和退出。Android 实体设备的 VPN 切网和生命周期，以及 Windows 和 Apple 的原生发行构建待对应环境验证。[APK 校验](../../tests/android_protocol_modules.py) · [Mesh 回归](../../tests/sdk_mesh.py) · [移动 TUN 回归](../../tests/tun_mobile_e2e.py)

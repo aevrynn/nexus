@@ -206,7 +206,8 @@ export namespace anytls {
             output[0] = 3;
             output[1] = static_cast<Byte>(udp_destination.size());
             std::ranges::copy(udp_destination, output + 2);
-            write16(output + 2 + udp_destination.size(), 443);
+            // The actual destination and port follow in the UoT preface.
+            write16(output + 2 + udp_destination.size(), 0);
             return udp_destination.size() + 4;
         }
         if (d.network != NX_TCP || !d.port ||
@@ -255,7 +256,7 @@ export namespace anytls {
             std::copy_n(p + offset, d.length, d.host);
             d.port = read16(p + offset + d.length);
             d.network = !d.family && text({d.host, d.length}) == udp_destination ? NX_UDP : NX_TCP;
-            return d.port ? NX_READY : -1;
+            return d.network == NX_UDP || d.port ? NX_READY : -1;
         }
     };
 }
