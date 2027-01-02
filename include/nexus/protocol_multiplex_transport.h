@@ -1,6 +1,7 @@
 #ifndef NEXUS_PROTOCOL_MULTIPLEX_TRANSPORT_H
 #define NEXUS_PROTOCOL_MULTIPLEX_TRANSPORT_H
 #include "protocol_multiplex.h"
+#include "protocol_http2_stream.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -26,6 +27,10 @@ typedef struct nx_multiplex_transport_v1 {
     /* Applies after target() installs a destination. Packet framing follows
        the descriptor capability bits. Connected packets omit addresses. */
     uint32_t (*stream_flags)(const void *session, uint64_t id);
+    /* Optional factory for transports that use the host HTTP/2 session.
+       Only one of session->prepare and prepare_http2 is needed. */
+    void *(*prepare_http2)(const nx_host_v1 *, const nx_http2_stream_host_v1 *, uint32_t,
+                          const nx_options_v1 *, nx_multiplex_policy *);
 } nx_multiplex_transport_v1;
 
 NX_SDK_INLINE const nx_multiplex_transport_v1 *nx_protocol_multiplex_transport(const nx_protocol_v4 *api) {
@@ -35,7 +40,7 @@ NX_SDK_INLINE const nx_multiplex_transport_v1 *nx_protocol_multiplex_transport(c
 
 NX_SDK_INLINE int nx_multiplex_transport_valid(const nx_multiplex_transport_v1 *m, uint32_t role) {
     return m && m->version == NX_MULTIPLEX_TRANSPORT_ABI && m->size >= sizeof(*m) &&
-        nx_multiplex_valid(m->session, role) && m->carrier && m->match && m->probe &&
+        nx_multiplex_valid(m->session, role) && (m->session->prepare || m->prepare_http2) && m->carrier && m->match && m->probe &&
         m->max_probe && m->max_probe <= 64 && m->stream_flags &&
         !(m->framing & ~(NX_DATAGRAMS | NX_SOCKS_ADDRESS | NX_TRAILING_CRLF));
 }

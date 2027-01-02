@@ -1,4 +1,4 @@
-// Outbound generic sing-mux / smux pool decorator wrapping any stream TunnelFactory.
+// Outbound multiplex pool decorator for a stream tunnel.
 module relay;
 import std;
 import config;
@@ -7,24 +7,14 @@ import :multiplex_client;
 #endif
 
 namespace relay {
-    auto make_h2mux_factory(TunnelFactory inner, config::MultiplexConfig cfg)
-        -> std::expected<TunnelFactory, std::string>;
-
     auto make_mux_factory(TunnelFactory&& inner, config::MultiplexConfig cfg)
         -> std::expected<TunnelFactory, std::string> {
         if (!cfg.enabled) return std::move(inner);
         if (cfg.max_connections == 0 ||
             (cfg.max_streams > 0 && cfg.min_streams > cfg.max_streams))
             return std::unexpected("invalid multiplex pool limits");
-        if (cfg.protocol == config::MultiplexProtocol::h2mux) {
-#ifdef NEXUS_ENABLE_H2MUX
-            return make_h2mux_factory(std::move(inner), cfg);
-#else
-            return std::unexpected("h2mux multiplex requires http2 support in this build");
-#endif
-        }
 #ifdef MCPP_FEATURE_MULTIPLEX_CLIENT
-        return make_multiplex_transport(std::move(inner), cfg, "module:smux");
+        return make_multiplex_transport(std::move(inner), cfg);
 #else
         return std::unexpected("multiplex transport is unavailable in this build");
 #endif

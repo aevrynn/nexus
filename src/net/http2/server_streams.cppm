@@ -466,11 +466,11 @@ export namespace http2 {
         }
         // Release the application lease. If necessary, reset the stream while
         // keeping its provider alive until the nghttp2 close callback.
-        auto release(StreamTicket ticket,bool reset=true) noexcept -> void {
+        auto release(StreamTicket ticket,bool reset=true, std::uint32_t code=detail::h2::NGHTTP2_CANCEL) noexcept -> void {
             auto stream=active_stream(ticket);
             if (!stream || !core_.usable()) return;
             if (reset && !stream->closed) {
-                if (state().reject(core_, *stream, ClientError::canceled, detail::h2::NGHTTP2_CANCEL)) {
+                if (state().reject(core_, *stream, ClientError::canceled, code)) {
                     stop_native(*core_.failure());
                     return;
                 }

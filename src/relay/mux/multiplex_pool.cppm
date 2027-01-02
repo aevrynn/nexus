@@ -228,11 +228,13 @@ namespace relay::multiplex {
         auto acquired(this Parent& self) noexcept -> void { ++self.leases_; }
         auto released(this Parent& self) noexcept -> void {
             Guard guard(self);
-            if (--self.leases_ == 0 && self.protocol_ && self.protocol_->exhausted()) self.cancel();
+            --self.leases_;
         }
         auto usable(this Parent const& self) noexcept -> bool {
-            return !self.stopped_ && self.protocol_ && self.protocol_->usable() &&
-                   (self.leases_ || !self.protocol_->exhausted());
+            return !self.stopped_ && self.protocol_ && self.protocol_->usable();
+        }
+        auto reusable(this Parent const& self, Time) noexcept -> bool {
+            return self.protocol_ && !self.protocol_->exhausted();
         }
         auto available(this Parent const& self) noexcept -> bool {
             return self.usable() && (!self.max_streams_ || self.leases_ < self.max_streams_) &&

@@ -178,9 +178,9 @@ namespace relay::admission {
                 co_return;
             }
             auto const& destination = accepted.target;
-            if (profile.multiplex && profile.multiplex->transport.table->match(&destination)) {
+            if (profile.multiplex && profile.multiplex->matches(destination)) {
                 co_await serve_mux_session(session, context, policy, plugin::StreamIo(incoming), *profile.multiplex,
-                                           {profile.tcp, profile.udp});
+                                           {profile.tcp, profile.udp}, destination);
                 co_return;
             }
             socks5::Request target; target.status = socks5::Status::accepted;

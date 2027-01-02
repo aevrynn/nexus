@@ -193,6 +193,8 @@ Nexus 支持 `smux`（v1）、`smux-v2` 与 `h2mux`。与 sing-box `testing` 互
 - **出站**（`vless` / `shadowsocks` / `trojan` / `snell`）：`enabled`（默认 `#true`）、`protocol`（`"smux"`\|`"smux-v2"`\|`"h2mux"`，默认 `"smux-v2"`）、`max-connections`（`1..u32_max`，默认 `4`）、`min-streams`（`1..u32_max`，默认 `4`）、`max-streams`（`0..u32_max`，默认 `0` = 不限，非零时须 `>= min-streams`）、`padding`（默认 `#false`）、`only-tcp`（默认 `#false`）。
 - **入站**（`vless` / `shadowsocks` / `trojan`）：`enabled`（默认 `#true`）、`padding`（默认 `#false`）、`max-streams`（`0..u32_max`，默认 `0` = 不限）。
 
+入站默认尝试 SMUX 和 H2Mux。需要限制到一个模块或载入独立插件时，使用 `multiplex library="module:h2mux" { ... }`，也可填写绝对库路径。出站的 `protocol` 简写选择同一模块。自定义模块字段由模块通过结构化选项校验。
+
 ### 3.5 正交 `finalmask` 流量遮罩
 支持于：`vless`（入/出站）、`trojan`（仅出站）、`anytls`（仅出站）、`tuic`（入/出站，**仅 `udp` 块**）。
 

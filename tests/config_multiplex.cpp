@@ -1,6 +1,7 @@
 // Multiplexing configuration and validation are independent of socket fixtures.
 import std;
 import config;
+import config.kdl_common;
 
 namespace {
     auto require(bool ok, std::string_view msg) -> void {
@@ -26,13 +27,26 @@ routing { final "grp"; }
 )kdl";
         auto cfg = config::parse_kdl(valid_kdl);
         require(cfg.has_value(), cfg ? "" : "valid multiplex KDL: " + cfg.error());
+        auto option = [](config::kdl::OptionBlock const& block, std::string_view name) -> config::kdl::Node const* {
+            auto nodes = block.nodes();
+            auto field = std::ranges::find_if(nodes, [&](auto const& node) { return node.name == name; });
+            return field == nodes.end() ? nullptr : &*field;
+        };
+        auto padding = [&](config::kdl::OptionBlock const& block) {
+            auto field = option(block, "padding");
+            return field && config::kdl::boolean(*field).value_or(false);
+        };
+        auto max_streams = [&](config::kdl::OptionBlock const& block) {
+            auto field = option(block, "max-streams");
+            return field ? config::kdl::integer(*field) : std::nullopt;
+        };
         require(cfg->inbounds.size() == 3 && cfg->inbounds[0].admission && cfg->inbounds[0].admission->multiplex &&
-                cfg->inbounds[0].admission->multiplex->enabled && cfg->inbounds[0].admission->multiplex->padding &&
-                cfg->inbounds[0].admission->multiplex->max_streams == 32, "vless inbound multiplex");
+                cfg->inbounds[0].admission->multiplex->enabled && padding(cfg->inbounds[0].admission->multiplex->options) &&
+                max_streams(cfg->inbounds[0].admission->multiplex->options) == 32, "vless inbound multiplex");
         require(cfg->inbounds[1].admission && cfg->inbounds[1].admission->multiplex &&
-                !cfg->inbounds[1].admission->multiplex->padding && cfg->inbounds[1].admission->multiplex->max_streams == 16, "trojan inbound mux");
+                !padding(cfg->inbounds[1].admission->multiplex->options) && max_streams(cfg->inbounds[1].admission->multiplex->options) == 16, "trojan inbound mux");
         require(cfg->inbounds[2].keyed && cfg->inbounds[2].keyed->multiplex &&
-                cfg->inbounds[2].keyed->multiplex->padding && cfg->inbounds[2].keyed->multiplex->max_streams == 8, "ss inbound mux");
+                padding(cfg->inbounds[2].keyed->multiplex->options) && max_streams(cfg->inbounds[2].keyed->multiplex->options) == 8, "ss inbound mux");
         auto const& proxies = cfg->tcp_proxy_outbounds;
         require(proxies.size() == 4, "four stream plugins");
         auto multiplex = [&](std::size_t index, std::string_view library) -> config::MultiplexConfig const& {
@@ -41,12 +55,12 @@ routing { final "grp"; }
             return *proxy.multiplex;
         };
         auto const& vless = multiplex(0, "module:vless");
-        require(vless.protocol == config::MultiplexProtocol::smux_v2 &&
+        require(vless.library == "module:smux" &&
                 vless.max_connections == 4 && vless.min_streams == 2 &&
-                vless.max_streams == 16 && vless.padding && vless.only_tcp, "vless outbound multiplex");
-        require(multiplex(1, "module:shadowsocks").protocol == config::MultiplexProtocol::smux_v2, "ss mux v2");
+                vless.max_streams == 16 && padding(vless.options) && vless.only_tcp, "vless outbound multiplex");
+        require(multiplex(1, "module:shadowsocks").library == "module:smux", "ss mux v2");
         require(!multiplex(2, "module:trojan").enabled, "trojan mux disabled");
-        require(multiplex(3, "module:snell").protocol == config::MultiplexProtocol::smux_v2, "snell mux");
+        require(multiplex(3, "module:snell").library == "module:smux", "snell mux");
 
         auto wrap_out = [](std::string_view body) {
             return std::string(R"kdl(
@@ -67,15 +81,15 @@ routing { final "v"; })kdl";
         require(min_only && min_only->tcp_proxy_outbounds[0].config.multiplex->min_streams == 32 &&
                 min_only->tcp_proxy_outbounds[0].config.multiplex->max_streams == 0, "min-streams leaves max unbounded");
         auto h2_cfg = config::parse_kdl(wrap_out(R"(protocol "h2mux"; padding #true; max-connections 2; max-streams 32;)"));
-        require(h2_cfg && h2_cfg->tcp_proxy_outbounds[0].config.multiplex->protocol == config::MultiplexProtocol::h2mux &&
-                h2_cfg->tcp_proxy_outbounds[0].config.multiplex->padding &&
+        require(h2_cfg && h2_cfg->tcp_proxy_outbounds[0].config.multiplex->library == "module:h2mux" &&
+                padding(h2_cfg->tcp_proxy_outbounds[0].config.multiplex->options) &&
                 h2_cfg->tcp_proxy_outbounds[0].config.multiplex->max_connections == 2 &&
                 h2_cfg->tcp_proxy_outbounds[0].config.multiplex->max_streams == 32, "h2mux outbound mux KDL");
-        for (std::string_view bad : {R"(protocol "yamux";)", R"(protocol "smux";)", R"(protocol "smux-v3";)", R"(min-streams 8; max-streams 4;)", R"(min-streams 32; max-streams 16;)", R"(max-connections 0;)", R"(unknown-key #true;)"})
+        for (std::string_view bad : {R"(protocol "yamux";)", R"(protocol "smux-v3";)", R"(min-streams 8; max-streams 4;)", R"(min-streams 32; max-streams 16;)", R"(max-connections 0;)", R"(unknown-key #true;)"})
             require(!config::parse_kdl(wrap_out(bad)).has_value(), "invalid outbound mux rejected");
         constexpr std::string_view default_in = "inbounds { trojan \"t\" { listen \"127.0.0.1:443\"; authentication { user \"u\" password-file=\"/tmp/p\"; }; tls { certificate-file \"/tmp/c\"; private-key-file \"/tmp/k\"; }; multiplex { max-streams 0; }; }; }\noutbounds { direct; }\nrouting { final \"direct\"; }";
         auto parsed_in = config::parse_kdl(default_in);
-        require(parsed_in && parsed_in->inbounds[0].admission->multiplex->max_streams == 0, "inbound mux 0 unbounded");
+        require(parsed_in && max_streams(parsed_in->inbounds[0].admission->multiplex->options) == 0, "inbound mux 0 unbounded");
         constexpr std::string_view bad_in = "inbounds { trojan \"t\" { listen \"127.0.0.1:443\"; authentication { user \"u\" password-file=\"/tmp/p\"; }; tls { certificate-file \"/tmp/c\"; private-key-file \"/tmp/k\"; }; multiplex { protocol \"smux\"; }; }; }\noutbounds { direct; }\nrouting { final \"direct\"; }";
         require(!config::parse_kdl(bad_in).has_value(), "invalid inbound mux protocol field rejected");
     }

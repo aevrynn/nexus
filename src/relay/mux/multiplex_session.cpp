@@ -198,8 +198,16 @@ namespace relay::multiplex {
     auto Channel::flushed(this Channel& self, Index ticket, Deadline until) -> capy::task<bool> {
         auto& p = self.parent_;
         if (!p.progress(false)) co_return false;
-        while (ticket > p.view_.committed) {
-            if (!co_await self.waiting(until)) co_return false;
+        if (ticket && nx_multiplex_has_flush(&p.api_)) {
+            for (;;) {
+                auto result = p.api_.flushed(p.state_.get(), ticket);
+                if (result == NX_READY) break;
+                if (result != NX_WAIT || !co_await self.waiting(until)) co_return false;
+            }
+        } else {
+            while (ticket > p.view_.committed) {
+                if (!co_await self.waiting(until)) co_return false;
+            }
         }
         co_return !self.stopped();
     }

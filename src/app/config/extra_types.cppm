@@ -3,6 +3,7 @@ export module config.extra_types;
 import std;
 import platform.socket_options;
 import rules;
+import config.kdl_common;
 export import config.service_types;
 export import config.tls_types;
 
@@ -42,22 +43,20 @@ export namespace config {
     enum class HttpProxyVersion : std::uint8_t { h1, auto_h2, h2, h3 };
 
 
-    enum class MultiplexProtocol : std::uint8_t { smux_v2, h2mux };
     struct MultiplexConfig {
         bool enabled = false;
-        MultiplexProtocol protocol = MultiplexProtocol::smux_v2;
-        std::uint8_t wire_version = 2;
+        std::string library = "module:smux";
+        kdl::OptionBlock options;
         std::uint32_t max_connections = 4;
         std::uint32_t min_streams = 4;
         std::uint32_t max_streams = 0; // 0 = unbounded per carrier (aligned with sing-box)
-        bool padding = false;
         bool only_tcp = false;
         auto operator==(MultiplexConfig const&) const -> bool = default;
     };
     struct InboundMultiplexConfig {
         bool enabled = false;
-        bool padding = false;
-        std::uint32_t max_streams = 0; // 0 = unbounded (aligned with sing-box)
+        std::string library;
+        kdl::OptionBlock options;
         auto operator==(InboundMultiplexConfig const&) const -> bool = default;
     };
 

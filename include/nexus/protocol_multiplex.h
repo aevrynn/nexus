@@ -92,7 +92,8 @@ typedef struct nx_multiplex_v1 {
        starts with id=0. It may assign an ID and wait for confirmation.
        A pending ID is released on cancellation. Retry never duplicates it.
        Output operations return a monotonically increasing ticket, or zero
-       when no flush is required. The host waits for committed >= ticket. */
+       when no flush is required. The host waits for committed >= ticket
+       unless flushed below defines a per-stream fence. */
     int (*open)(void *session, const nx_destination *, uint64_t deadline_ms,
                 uint64_t *id, uint64_t *ticket);
     int (*accept)(void *session, uint64_t *id);
@@ -112,6 +113,9 @@ typedef struct nx_multiplex_v1 {
     /* Only before application data, never on cancellation or timeout.
        0 stops, RETRY skips this carrier, RETIRE also retires a bad carrier. */
     int (*retry)(const void *configuration, const nx_multiplex_attempt *);
+    /* Optional per-stream completion fence. When present a ticket is opaque
+       to the driver. NX_READY completes, NX_WAIT waits, and a negative result aborts. */
+    int (*flushed)(const void *session, uint64_t ticket);
 } nx_multiplex_v1;
 
 NX_SDK_INLINE const nx_multiplex_v1 *nx_protocol_multiplex(const nx_protocol_v4 *api) {
@@ -119,13 +123,17 @@ NX_SDK_INLINE const nx_multiplex_v1 *nx_protocol_multiplex(const nx_protocol_v4 
 }
 
 NX_SDK_INLINE int nx_multiplex_valid(const nx_multiplex_v1 *m, uint32_t role) {
-    return m && m->version == NX_MULTIPLEX_ABI && m->size >= sizeof(*m) &&
+    return m && m->version == NX_MULTIPLEX_ABI && m->size >= offsetof(nx_multiplex_v1, flushed) &&
         !(m->requirements & ~(NX_MULTIPLEX_TLS | NX_MULTIPLEX_UOT | NX_MULTIPLEX_SERIAL_DIAL)) &&
-        m->prepare && m->worker && m->destroy_worker && m->create && m->destroy &&
+        m->worker && m->destroy_worker && m->create && m->destroy &&
         m->poll && m->feed && m->commit && m->read && m->write && m->finish &&
         m->cancel && m->release && m->closed &&
         ((role == NX_INBOUND && m->accept && m->target && m->result) ||
          (role == NX_OUTBOUND && m->open && m->retry));
+}
+
+NX_SDK_INLINE int nx_multiplex_has_flush(const nx_multiplex_v1 *m) {
+    return m && m->size >= offsetof(nx_multiplex_v1, flushed) + sizeof(m->flushed) && m->flushed != NULL;
 }
 
 NX_SDK_INLINE int nx_multiplex_policy_valid(const nx_multiplex_policy *p) {

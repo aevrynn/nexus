@@ -2,6 +2,7 @@ proxy/anytls anytls
 service/derp derp-server plugin.sdk.box plugin.sdk.stun plugin.sdk.bytes
 transport/finalmask finalmask plugin.sdk.bytes
 transport/grpc grpc
+transport/h2mux h2mux plugin.sdk.sing_mux
 transport/httpupgrade httpupgrade plugin.sdk.http_fields
 proxy/hysteria2 hysteria2-core
 vpn/masque masque-core
@@ -12,7 +13,7 @@ vpn/openvpn openvpn plugin.sdk.bytes
 transport/reality reality plugin.sdk.bytes
 proxy/shadowsocks ss2022-client
 proxy/shadowtls shadowtls
-transport/smux smux
+transport/smux smux plugin.sdk.sing_mux
 proxy/snell snell argon2
 proxy/ssh ssh plugin.sdk.bytes
 service/ssmapi ssmapi plugin.sdk.bytes

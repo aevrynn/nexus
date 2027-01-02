@@ -123,7 +123,8 @@ tproxy-udp = { implies = ["stream-datagrams"], defines = ["NEXUS_TPROXY_UDP"], s
 http-connect-tls = { defines = ["NEXUS_PLUGIN_TLS"], implies = ["tls-dial", "quic-ech", "transport-helpers", "net-core/websocket"], sources = ["transport/secure_proxy.cppm", "transport/secure_proxy.cpp", "outbound/tcp_proxy_tls.cpp", "outbound/probe_tls.cpp", "!outbound/probe_no_tls.cpp"] }
 request-standard = { sources = ["routing/request_backend_default.cppm"] }
 fakeip = { implies = ["dns/fakeip"], defines = ["NEXUS_ENABLE_FAKEIP"], sources = ["routing/request_backend_fakeip.cppm", "!routing/request_backend_default.cppm"] }
-h2mux = { implies = ["net-core/h2mux"], defines = ["NEXUS_ENABLE_H2MUX"], sources = ["mux/mux_h2_outbound.cpp"] }
+http2-session-host = { implies = ["net-core/http2-server"], sources = ["http/http2_session_host.cppm"] }
+h2mux = ["protocols/h2mux", "http2-session-host"]
 stream-datagrams = { implies = ["protocols/stream-datagrams"], sources = ["udp/stream_datagrams.cppm"] }
 mux-transport = { implies = ["protocols/smux", "multiplex-session"], sources = ["mux/mux_transport.cppm"] }
 mux-inbound = { implies = ["stream-datagrams", "h2mux", "mux-transport"], sources = ["mux/mux_inbound.cppm", "mux/multiplex_inbound.cpp"] }
@@ -177,7 +178,7 @@ sources = [
     "plugin/plugin_handshake.cpp", "plugin/plugin_read.cpp", "plugin/plugin_write.cpp", "plugin/plugin_loader.cpp", "plugin/plugin_stream_config.cpp",
     "plugin/plugin_admission.cpp", "plugin/plugin_exchange.cpp", "plugin/stream_exchange.cpp", "plugin/plugin_runtime.cpp",
     "plugin/plugin_udp.cppm", "outbound/physical_dial.cppm", "outbound/stream_dial.cppm", "plugin/plugin_tcp.cppm", "plugin/plugin_scope.cppm", "plugin/plugin_inbound.cpp", "outbound/probe_wire.cppm", "outbound/tcp_proxy_udp.cppm", "outbound/tcp_proxy_handshake.cppm", "outbound/tcp_proxy_stream.cppm", "outbound/tcp_proxy_impl.cppm",
-    "outbound/probe_no_tls.cpp", "outbound/tcp_proxy.cpp", "http/http_forward.cpp", "outbound/outbound_api.cpp", "outbound/outbound_context.cpp", "mux/mux_outbound_pool.cppm", "mux/mux_outbound.cpp",
+    "outbound/probe_no_tls.cpp", "outbound/tcp_proxy.cpp", "http/http_forward.cpp", "outbound/outbound_api.cpp", "outbound/outbound_context.cpp", "mux/mux_outbound.cpp",
     "endpoints/raw_l3_host.cppm", "disabled_stubs.cpp",
 ]
 

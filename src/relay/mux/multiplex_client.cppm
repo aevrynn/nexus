@@ -10,7 +10,7 @@ import :tcp_proxy_handshake;
 #endif
 
 namespace relay {
-    [[nodiscard]] auto make_multiplex_transport(TunnelFactory&&, config::MultiplexConfig const&, std::string const&)
+    [[nodiscard]] auto make_multiplex_transport(TunnelFactory&&, config::MultiplexConfig const&)
         -> std::expected<TunnelFactory, std::string>;
     [[nodiscard]] auto make_multiplex_tcp(plugin::Handle, std::string_view host, std::uint16_t port,
         std::optional<std::size_t> bootstrap, std::uint32_t timeout_ms, TcpSocketOptions options, bool fast_open, bool udp)

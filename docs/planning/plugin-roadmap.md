@@ -481,3 +481,9 @@ REALITY 的选项、会话 ID 认证、重放策略、证书证明和回落请�
 | REALITY 模块 | 226,824 B | 88,752 B |
 
 相对加入 TCP 变换的 Linux 产物，`nxd` 减少 28,800 B，其中 `.text` 约减少 26.5 KiB。相对上一轮 Android 产物，TCP 变换与 TLS 认证合计减少 50,560 B，其中 `.text` 约减少 43.8 KiB。Linux 链接 map 中 `relay-runtime` 为 4,048,628 B，旧 FinalMask 和 REALITY 源码均已移出宿主链接输入。
+
+#### 逻辑流复用
+
+SMUX 与 H2Mux 各自独立装载。宿主按载体目标和有限前缀选择已注册角色，通用子流驱动负责租约、选路、额度、计量与并发。H2Mux 将 HTTP/2 的帧解析、流票据和信用更新交给宿主已有的 nghttp2 会话。插件负责 sing-mux 头部和填充、子流目标和结果，单流发送完成由其票据确认。GOAWAY 停止新流准入，旧流保留到结束并允许新会话接替。[复用角色](../../include/nexus/protocol_multiplex_transport.h) · [HTTP/2 会话](../../include/nexus/protocol_http2_stream.h)
+
+Linux Release 下 SMUX 阶段的 `nxd` 为 17,827,240 B，迁移 H2Mux 后为 17,681,192 B，较 TLS 认证阶段合计减少 275,328 B。两个模块分别为 221,864 B 和 213,224 B。Linux 的回环和固定 sing-box testing 提交 `6ce13cc0689d78a035b90d350103a7a5ac3f592c` 已通过两种事件后端，覆盖双向、填充、并发、UDP、GOAWAY 替换及旧流半关闭。[回归](../../tests/mux_e2e.py)

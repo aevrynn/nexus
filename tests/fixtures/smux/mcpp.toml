@@ -5,5 +5,8 @@ version = "0.1.0"
 [dependencies]
 net-core = { path = "../../../src/net/core" }
 
+[features]
+h2mux = { implies = ["net-core/http2-client"], sources = ["h2mux_policy.cppm", "h2mux_session.cppm"] }
+
 [build]
-sources = ["smux_wire.cppm", "smux_streams.cppm", "smux_session.cppm"]
+sources = ["stream.cppm", "sing_wire.cppm", "smux_wire.cppm", "smux_streams.cppm", "smux_session.cppm"]

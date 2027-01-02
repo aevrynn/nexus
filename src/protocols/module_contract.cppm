@@ -85,7 +85,7 @@ namespace relay::contract {
         if (admission) return nx_admission_valid(admission);
         if (!api->release) return false;
         if (setup) return nx_setup_role_valid(api, setup);
-        if (mux) return nx_multiplex_valid(mux, role) && !api->transport && !api->handshake &&
+        if (mux) return nx_multiplex_valid(mux, role) && mux->prepare && !api->transport && !api->handshake &&
             !api->open && !api->close && !api->stream && !api->records && !api->encode && !api->decode;
         if (exchange) return nx_exchange_valid(exchange, role) && api->open && api->close && api->decode &&
             nx_stream_valid(api->stream) && !api->handshake && !api->transport && !api->records && !api->encode &&
@@ -160,11 +160,7 @@ namespace relay::contract {
         auto* tls_auth = nx_protocol_tls_auth(api);
         auto* stream_transform = nx_protocol_stream_transform(api);
         if (api->capabilities & NX_TRANSPORT) {
-            auto* datagram = nx_protocol_datagram_transform(api);
-        auto* mux_transport = nx_protocol_multiplex_transport(api);
-        auto* tls_auth = nx_protocol_tls_auth(api);
-        auto* stream_transform = nx_protocol_stream_transform(api);
-        if (api->capabilities != NX_TRANSPORT || (!channel && !tunnel && !upgrade && !frames && !datagram && !stream_transform && !tls_auth && !mux_transport) ||
+            if (api->capabilities != NX_TRANSPORT || (!channel && !tunnel && !upgrade && !frames && !datagram && !stream_transform && !tls_auth && !mux_transport) ||
                 (frames && (!nx_websocket_valid(frames) || !nx_websocket_upgrade_valid(ws_handshake))) ||
                 (ws_handshake && !frames) ||
                 (datagram && !nx_datagram_transform_valid(datagram)) ||

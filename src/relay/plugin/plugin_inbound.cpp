@@ -343,11 +343,11 @@ namespace relay {
                 auto const& address = **accepted;
 #ifdef MCPP_FEATURE_MUX_INBOUND
                 auto destination = mux_transport::target(address);
-                if (options.multiplex && options.multiplex->transport.table->match(&destination)) {
+                if (options.multiplex && options.multiplex->matches(destination)) {
                     if (co_await incoming.reply(true, deadline) && !session.closed) {
                         mux_in::PluginCarrier carrier{incoming};
                         co_await serve_mux_session(session, context, policy, plugin::StreamIo(carrier),
-                                                   *options.multiplex, {options.tcp, options.udp});
+                                                   *options.multiplex, {options.tcp, options.udp}, destination);
                     }
                     co_return;
                 }

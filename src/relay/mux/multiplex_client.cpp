@@ -364,10 +364,9 @@ namespace relay::multiplex {
 }
 
 namespace relay {
-    auto make_multiplex_transport(TunnelFactory&& inner, config::MultiplexConfig const& config,
-                                  std::string const& library) -> std::expected<TunnelFactory, std::string> {
-        auto binding = mux_transport::bind_defaults(library, NX_OUTBOUND, config.padding, config.max_streams,
-                                                    config.max_connections, config.wire_version);
+    auto make_multiplex_transport(TunnelFactory&& inner, config::MultiplexConfig const& config)
+        -> std::expected<TunnelFactory, std::string> {
+        auto binding = mux_transport::Binding::load(config.library, config.options, NX_OUTBOUND);
         if (!binding) return std::unexpected(std::move(binding.error()));
         nx_destination carrier{};
         if (binding->table->carrier(&carrier) != NX_READY || carrier.network != NX_TCP || carrier.family ||

@@ -84,6 +84,9 @@
 #if defined(MCPP_FEATURE_SS2022) || defined(MCPP_FEATURE_SS2022_CLIENT) || defined(MCPP_FEATURE_TROJAN) || defined(MCPP_FEATURE_TROJAN_CLIENT) || defined(MCPP_FEATURE_VLESS) || defined(MCPP_FEATURE_VLESS_CLIENT)
         {"smux", "smux", NX_TRANSPORT},
 #endif
+#if defined(MCPP_FEATURE_SS2022) || defined(MCPP_FEATURE_SS2022_CLIENT) || defined(MCPP_FEATURE_TROJAN) || defined(MCPP_FEATURE_TROJAN_CLIENT) || defined(MCPP_FEATURE_VLESS) || defined(MCPP_FEATURE_VLESS_CLIENT)
+        {"h2mux", "h2mux", NX_TRANSPORT},
+#endif
 #if defined(MCPP_FEATURE_XHTTP_VLESS) || defined(MCPP_FEATURE_XHTTP_VLESS_CLIENT)
         {"xhttp", "xhttp", NX_TRANSPORT},
 #endif

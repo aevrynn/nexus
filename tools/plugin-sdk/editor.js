@@ -6,13 +6,13 @@ const protocolId = /^[A-Za-z0-9_-]{1,255}$/;
 // Generated from plugins/plugins.toml by scripts/generate-protocol-manifest.py.
 const reservedNames = new Set([
     "anytls", "auto-detect-interface", "block", "bridge", "default", "direct", "endpoint", "fallback",
-    "finalmask", "fixed-tcp", "fixed-udp", "grpc", "http", "http-connect", "httpupgrade", "hysteria2",
-    "inbound", "interface", "libraries", "library", "listener-users", "load-balance", "mark", "masque",
-    "masque-client", "masque-server", "memory-watchdog", "mixed", "naive", "netbird", "network-strategy",
-    "network-type", "openconnect", "openvpn-client", "openvpn-server", "outbound", "plugin", "reality",
-    "redirect", "reference", "reverse-tunnel", "selector", "shadowsocks", "shadowtls", "smux", "snell",
-    "sni-demux", "socks5", "ssh", "tailscale", "tproxy", "trojan", "tuic", "tun", "url-test", "vless",
-    "websocket", "wireguard", "xhttp"
+    "finalmask", "fixed-tcp", "fixed-udp", "grpc", "h2mux", "http", "http-connect", "httpupgrade",
+    "hysteria2", "inbound", "interface", "libraries", "library", "listener-users", "load-balance", "mark",
+    "masque", "masque-client", "masque-server", "memory-watchdog", "mixed", "naive", "netbird",
+    "network-strategy", "network-type", "openconnect", "openvpn-client", "openvpn-server", "outbound",
+    "plugin", "reality", "redirect", "reference", "reverse-tunnel", "selector", "shadowsocks", "shadowtls",
+    "smux", "snell", "sni-demux", "socks5", "ssh", "tailscale", "tproxy", "trojan", "tuic", "tun",
+    "url-test", "vless", "websocket", "wireguard", "xhttp"
 ]);
 const reservedPrefixes = ["default-"];
 // END generated library names

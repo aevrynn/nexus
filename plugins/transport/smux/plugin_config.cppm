@@ -27,7 +27,7 @@ namespace nexus::smux {
             auto result = std::make_unique<Config>(Config{*host, role == NX_OUTBOUND});
             *policy = {.max_sessions = 4, .idle_timeout_ms = 120000, .check_interval_ms = 2000,
                        .open_timeout_ms = 10000, .write_timeout_ms = 10000};
-            bool padding = false, streams = false, sessions = false;
+            bool padding = false, streams = false, sessions = false, wire_version = false;
             for (auto const& option : std::span(options->nodes, options->count)) {
                 if (option.tag.data || option.argument_count != 1 || !option.arguments ||
                     option.arguments->tag.data || option.property_count || option.child_count || !option.name.data)
@@ -38,7 +38,8 @@ namespace nexus::smux {
                     (value.kind == NX_OPTION_INT && value.i64 >= 0) ? static_cast<std::uint64_t>(value.i64) : UINT64_MAX;
                 if (name == "padding" && value.kind == NX_OPTION_BOOL && !std::exchange(padding, true))
                     result->padding = value.boolean;
-                else if (name == "wire-version" && result->client && (number == 1 || number == 2))
+                else if (name == "wire-version" && result->client && (number == 1 || number == 2) &&
+                         !std::exchange(wire_version, true))
                     result->wire_version = static_cast<std::uint8_t>(number);
                 else if (name == "max-streams" && number <= UINT32_MAX && !std::exchange(streams, true))
                     policy->max_streams = result->max_streams = static_cast<std::size_t>(number);

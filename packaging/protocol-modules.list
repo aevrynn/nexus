@@ -2,6 +2,7 @@ anytls linux android windows
 derp linux android windows
 finalmask linux android windows
 grpc linux android windows
+h2mux linux android windows
 httpupgrade linux android windows
 hysteria2 linux android windows
 masque linux android windows

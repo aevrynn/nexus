@@ -71,12 +71,12 @@ export namespace net {
         // Rotation is checked on demand. An in-flight stream keeps its lease until release.
         auto rotate(Entry& entry,PoolClock::time_point now) noexcept -> void {
             if (entry.retiring) return;
-            if (entry.draining) {
-                if (!entry.leased) retire(entry);
-                return;
+            if (!entry.draining) {
+                if constexpr (requires(Connection const& connection) { { connection.reusable(now) } noexcept; })
+                    entry.draining = !entry.connection->reusable(now);
+                if (options_.rotation_interval.count() && now>=entry.created &&
+                    now-entry.created>=options_.rotation_interval) entry.draining=true;
             }
-            if (!options_.rotation_interval.count()) return;
-            if (now>=entry.created && now-entry.created>=options_.rotation_interval) entry.draining=true;
             if (entry.draining && !entry.leased) retire(entry);
         }
         auto release(Entry& entry,PoolClock::time_point now) noexcept -> void {
@@ -186,7 +186,8 @@ export namespace net {
             if (!next_sequence_) return std::unexpected(PoolError::exhausted);
             if constexpr(Shared)if(auto cap=lease_limit();cap && leases_+creating_>=cap)return std::unexpected(PoolError::full);
             Guard guard(depth_);
-            if (options_.rotation_interval.count()) for (auto& entry:entries_) rotate(*entry,now);
+            if (options_.rotation_interval.count() || requires(Connection const& connection) { connection.reusable(now); })
+                for (auto& entry:entries_) rotate(*entry,now);
             if (options_.max_sessions && active_count()+creating_>=options_.max_sessions) return std::unexpected(PoolError::full);
             return Creation(*this);
         }
@@ -229,7 +230,8 @@ export namespace net {
         auto reap(PoolClock::time_point now,bool maintain_min_idle=true) noexcept -> void {
             {
                 Guard guard(depth_);
-                if (options_.rotation_interval.count()) for (auto& entry:entries_) rotate(*entry,now);
+                if (options_.rotation_interval.count() || requires(Connection const& connection) { connection.reusable(now); })
+                    for (auto& entry:entries_) rotate(*entry,now);
                 auto idle=idle_count();
                 auto minimum=maintain_min_idle ? options_.min_idle : 0;
                 for (auto& owned:entries_) {

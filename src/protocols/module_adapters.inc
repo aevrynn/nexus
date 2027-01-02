@@ -11,6 +11,9 @@ NX_MODULE(finalmask)
 #ifdef MCPP_FEATURE_GRPC
 NX_MODULE(grpc)
 #endif
+#ifdef MCPP_FEATURE_H2MUX
+NX_MODULE(h2mux)
+#endif
 #ifdef MCPP_FEATURE_HTTPUPGRADE
 NX_MODULE(httpupgrade)
 #endif

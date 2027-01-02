@@ -149,7 +149,7 @@ namespace nexus::smux {
             auto feed(Input wire, std::size_t& used) -> int {
                 auto size = wire.size();
                 if (!ready_) {
-                    auto result = preface_.consume(wire, config_.padding);
+                    auto result = preface_.consume(wire, inner_protocol, config_.padding);
                     used = size - wire.size();
                     if (result < 0) return result;
                     if (result == NX_READY) {
@@ -159,7 +159,7 @@ namespace nexus::smux {
                     }
                     return wire.empty() ? NX_READY : NX_MORE;
                 }
-                auto result = padding_.consume(*this, input_, wire);
+                auto result = padding_.consume(wire, [&](Input& bytes) { return input_.consume(*this, bytes); });
                 used = size - wire.size();
                 return result;
             }
