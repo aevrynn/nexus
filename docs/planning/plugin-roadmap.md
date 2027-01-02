@@ -558,3 +558,16 @@ Linux 在两种后端通过包内 ID 和绝对路径装载，Android ARM64 QEMU 
 继续迁出入站后，旧 SOCKS5 解析器与封帧路径已删除，通用 UDP 关联移入 `net-core`。Linux 和 Android 同档宿主分别为 17,562,664 B 和 15,132,272 B，`.text` 相对仅迁出出站的版本分别再减少 3,280 B 和 3,176 B。Linux 两种后端与 Android ARM64 QEMU 验证了 SOCKS5 入站、`mixed`、用户名密码与双栈数据报。Linux 库绝对路径入站、29 个模块的实际装载、SDK 安装以及 sing-box 的双向互通也通过。
 
 迁移 SNTP 后，Linux x86_64 的 `nxd` 为 17,577,768 B，Android ARM64 为 15,140,080 B。与上一轮 SOCKS5 入站版本相比，宿主 `.text` 分别增加 12,848 B 和 7,268 B。新增体积包含服务作用域的时钟权限、到期撤销和转发时钟接线，采样实现随包独立发布，分别为 202,016 B 和 62,144 B。两端链接 map 与发行文件的 `.text` 逐字节一致，采样实现未进入动态宿主的链接输入。Linux 观察到 30 个模块的实际进程映射。Linux 的 epoll、io_uring 及 Android ARM64 QEMU 均验证了域名解析、连接 UDP、无权限拒绝、无效应答丢弃和切网重采样。Linux 回环通过实测确认 TLS 读取所属实例时钟，时钟测试覆盖到期和实例间隔离。
+
+原生 UDP 路径移除内部 UoT 封帧后，两端重新以 `-O3` 和 Full LTO 生成发行文件。Bloaty 对照 SNTP 版记录 Linux 与 Android 的 `.text` 分别增加 25,704 B 和 20,980 B。链接 map 的 `.text` 与发行文件逐字节一致。原生路径省去逐包的流封帧与解析，接收侧复用缓冲或移交已有报文，落入实际字节流承载时仍执行其编解码。
+
+| 产物 | Linux x86_64 | Android ARM64 |
+| --- | ---: | ---: |
+| `nxd` 文件 | 17,606,760 B | 15,164,656 B |
+| `nxd` 的 `.text` | 14,871,237 B | 12,522,272 B |
+| 随包 30 个模块 | 8,538,968 B | 4,050,096 B |
+| 服务合计 | 26,145,728 B | 19,214,752 B |
+
+Linux 两种后端通过独立 C++ 过滤器的直接与嵌套 UDP、零载荷、32,000 B 载荷、错误来源和窗口越界检查。双栈 TUN 通过原生 Shadowsocks，其中 io_uring 同时启用有序选路。发行包解包后通过插件装载与流量回归。Android ARM64 QEMU 通过 SOCKS5、Shadowsocks、HTTP/3、Tailscale MagicDNS 和 DERP、TUN 描述符与双栈 FakeIP。Shadowsocks 原生 UDP 与固定的 sing-box `testing` 和 Xray 提交通过三种算法的双向互通。[插件回归](../../tests/protocol_plugin_e2e.py) · [TUN 回归](../../tests/tun_inbound_e2e.py) · [上游互通](../../tests/interop_ss2022_udp.py)
+
+macOS 原生服务及桌面打包已通过。iOS 框架使用与 LLVM 同版本的私有 libc++，以 iOS 17.0 为最低部署版本。包装脚本校验 Mach-O 部署版本、C ABI 导出与运行库依赖。此变更的 iOS 框架和 Packet Tunnel 正等待原生 CI 验收。[原生 Apple 验证](https://github.com/aevrynn/nexus/actions/runs/53279579552) · [Apple 框架构建](../../scripts/build-apple-xcframework.sh)
