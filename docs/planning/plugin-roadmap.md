@@ -496,7 +496,9 @@ XHTTP 共用 H1/H2/H3 载体，物理连接使用通用 `ConnectionPool` 和 `Po
 
 入站流量统计按通用流、数据报与 HTTP/3 角色记录。WireGuard、OpenVPN 和 OpenConnect 按相同的端点角色绑定，DNS 租约按端点标识、配置代次和执行器隔离。MASQUE 服务端共用 QUIC 应用监听和 IP 端口。新设备附着失败时先恢复旧设备，恢复失败后终止对应链路。CONNECT-UDP 用包内引用和绝对路径分别验证入站与出站。Linux 网络命名空间中的系统 TUN 验证了 CONNECT-IP、旧地址撤回、租约再用和停机，故障注入覆盖附着回滚。[IP 端点](../../src/relay/endpoints/plugin_ip.cpp) · [MASQUE 回归](../../tests/masque_endpoints_loopback_unit.cpp)
 
-混合 HTTP/3 CONNECT 通过 `datagram-library "module:masque"` 显式选择 HTTP 数据报角色，装配时可替换为实现同一 C ABI 的库。该角色负责 CONNECT-UDP 目标、请求、成功响应及上下文 ID，独立 MASQUE 端点与混合 HTTP CONNECT 监听复用同一目标和路径实现。请求路径写入装配借出的缓冲，省去路径堆分配。普通 TCP CONNECT 无需配置数据报角色。CONNECT-IP 客户端通过相同的 HTTP/3 协议绑定提供网络快照，宿主的通用 TUN 装配负责设备、路由和拨号生命周期。[公开数据报表](../../include/nexus/protocol_http_datagram.h) · [HTTP/3 回归](../../tests/naive_h2_h3_connect_udp_e2e.py)
+混合 HTTP/3 CONNECT 通过 `datagram-library "module:masque"` 显式选择 HTTP 数据报角色，装配时可替换为实现同一 C ABI 的库。该角色负责 CONNECT-UDP 目标、请求、成功响应及上下文 ID，独立 MASQUE 端点与混合 HTTP CONNECT 监听复用同一目标和路径实现。请求路径写入装配借出的缓冲，省去路径堆分配。普通 TCP CONNECT 无需配置数据报角色。Linux 用包内 ID 和绝对路径验证了混合 TCP/UDP，Android ARM64 QEMU 通过同样的包内模块回环。CONNECT-IP 客户端通过通用 HTTP/3 角色发布网络快照。Linux 两个网络命名空间中的客户端和服务端 TUN 完成地址租约、实际转发和退出清理。[公开数据报表](../../include/nexus/protocol_http_datagram.h) · [HTTP/3 回归](../../tests/naive_h2_h3_connect_udp_e2e.py)
+
+QUIC 应用和 HTTP/3 数据报监听通过同一个 Proxy v5 接口装配工作线程。线程启动、关闭和探测通过接口调用，收发使用各工作线程的具体类型。SMUX、H2Mux、REALITY 和 FinalMask 共用 SDK 的平坦哈希表。流和会话表使用连续存储，扩容时移动记录，已经借出的报文缓冲仍由各自的容器持有。宿主与静态插件复用同一份实现，独立插件按 SDK 模块的导入关系构建。[QUIC 装配](../../src/relay/quic/quic_listener_workers.cppm) · [SDK 哈希表](../../include/nexus/flat_hash_map.cppm)
 
 控制面 `/v1/ws` 也使用随包 WebSocket 模块。只有收到升级请求才装载模块，随后每个连接缓存帧表。握手、帧和掩码从控制面删除，鉴权、同源校验、订阅和日志写入仍由控制面执行。Linux 和 Android ARM64 QEMU 通过首帧鉴权和订阅回归。Linux 还核对了缺模块时返回 HTTP 503、普通 REST 可用且升级前进程没有映射该库。[控制面回归](../../tests/core_control_e2e.py)
 
@@ -506,13 +508,13 @@ Release 使用全量 `-O3` 与 Full LTO，无 PGO。`nxd` 与随包库均按去�
 
 | 产物 | Linux x86_64 | Android ARM64 |
 | --- | ---: | ---: |
-| `nxd` 文件 | 17,670,696 B（−2,685,120 B，−13.19%） | 15,228,080 B（−2,321,280 B，−13.23%） |
-| `nxd` 的 `.text` | 14,923,925 B（−2,314,408 B） | 12,576,964 B（−1,975,548 B） |
-| 随包 27 个模块 | 7,925,200 B | 3,887,816 B |
-| 服务合计 | 25,595,896 B（−950,816 B） | 19,115,896 B（−1,716,088 B） |
+| `nxd` 文件 | 17,671,720 B（−2,684,096 B，−13.19%） | 15,226,992 B（−2,322,368 B，−13.23%） |
+| `nxd` 的 `.text` | 14,924,853 B（−2,313,480 B） | 12,576,228 B（−1,976,284 B） |
+| 随包 27 个模块 | 7,907,616 B | 3,862,856 B |
+| 服务合计 | 25,579,336 B（−967,376 B） | 19,089,848 B（−1,742,136 B） |
 
-Bloaty 记录 Linux `.text` 减少 2.21 MiB，`.rodata` 减少 150 KiB，`.eh_frame` 减少 118 KiB。Android 对应减少 1.88 MiB、143 KiB 和 98.4 KiB。用发行对象重新链接生成 map，两端 `.text` 与发行文件逐字节一致。Linux `relay-runtime` 归因 3,842,998 B，较 TLS 认证阶段减少 205,630 B，其中可识别的协程恢复、销毁和清理函数占 2,071,955 B。Android 对应为 3,376,220 B 和 1,827,312 B。Full LTO 内联后的代码按输出函数归因，共享定义及未匹配符号单列。两端动态宿主的链接输入均未包含协议插件实现或 `app-provider`。
+Bloaty 记录 Linux `.text` 减少 2.21 MiB，`.rodata` 减少 150 KiB，`.eh_frame` 减少 118 KiB。Android 对应减少 1.88 MiB、143 KiB 和 98.7 KiB。用发行对象重新链接生成 map，两端 `.text` 与发行文件逐字节一致。Linux `relay-runtime` 归因 3,718,865 B，其中可识别的协程恢复、销毁和清理函数占 1,999,007 B。Android 对应为 3,266,848 B 和 1,763,664 B。Full LTO 内联后的代码按输出函数归因，共享定义及未匹配符号单列。两端动态宿主的链接输入均未包含协议插件实现或 `app-provider`，宿主二进制也没有 MASQUE 的 URI 模板。
 
-Linux 用包内 ID 与外部库路径检查独立装载，观察到 27 个模块各自的真实进程映射。按这些映射计磁盘体积，直连为 17,670,696 B，VLESS 加 XHTTP 为 18,166,232 B，Tailscale 加 WireGuard 为 18,774,808 B。升级回归覆盖结构化选项、预读、半关闭、WebSocket 分片及交错 Ping、Pong。固定 sing-box `testing` 提交 `6ce13cc0689d78a035b90d350103a7a5ac3f592c` 和 Xray 提交 `b1ed35bdafa1625a8764fe8df95009fc66df0841` 用于本轮互通。两种 Linux 事件后端均通过复用与池回归。安装布局、配置重载、ABI 拒绝和 SDK 归档也已核对。[装载回归](../../tests/protocol_plugin_e2e.py) · [Xray 互通](../../tests/interop_xray.py) · [sing-box 互通](../../tests/interop_singbox_xray.py)
+Linux 用包内 ID 与外部库路径检查独立装载，观察到 27 个模块各自的真实进程映射。按文件体积计，直连为 17,671,720 B，VLESS 加 XHTTP 为 18,167,256 B，Tailscale 加 WireGuard 为 18,775,832 B，MASQUE 为 17,965,184 B。升级回归覆盖结构化选项、预读、半关闭、WebSocket 分片及交错 Ping、Pong。固定 sing-box `testing` 提交 `6ce13cc0689d78a035b90d350103a7a5ac3f592c` 和 Xray 提交 `b1ed35bdafa1625a8764fe8df95009fc66df0841` 用于本轮互通。两种 Linux 事件后端均通过复用与池回归。安装布局、配置重载、ABI 拒绝和 SDK 归档也已核对。[装载回归](../../tests/protocol_plugin_e2e.py) · [Xray 互通](../../tests/interop_xray.py) · [sing-box 互通](../../tests/interop_singbox_xray.py)
 
 Android 调试 APK 核对了同一组模块的摘要、导出和 16 KiB 对齐。ARM64 QEMU 通过 XHTTP H1/H2/H3 的 TCP 与 UDP、gRPC 和 XHTTP 池回收、SMUX、H2Mux、DERP 和 Tailscale 的注册、MagicDNS 及双向 UDP。TUN 描述符回归覆盖双栈 UDP、套接字保护和退出。Android 实体设备的 VPN 切网和生命周期，以及 Windows 和 Apple 的原生发行构建待对应环境验证。[APK 校验](../../tests/android_protocol_modules.py) · [Mesh 回归](../../tests/sdk_mesh.py) · [移动 TUN 回归](../../tests/tun_mobile_e2e.py)
