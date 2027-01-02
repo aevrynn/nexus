@@ -72,6 +72,8 @@ user-limits {
 
 #### VLESS REALITY `tls { reality { ... } }`（仅 `vless` 入站）
 
+`reality` 选择 `module:reality`。可用 `authentication library="/路径/nxd-reality.so" { … }` 显式装载同一握手认证角色。宿主读取证书模板及回落目标，插件校验其余握手选项。
+
 与 `certificate-file` / `private-key-file` / `certificate-provider` / `cert-hot-reload` 互斥：
 
 | KDL 键 | 必填 | 类型 / 范围 | 默认值 | 说明与约束 |

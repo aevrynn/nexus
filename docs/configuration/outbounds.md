@@ -113,6 +113,8 @@ outbounds {
 - `mldsa65-verify`（可选）：解码为恰好 `1952` 字节的 Base64URL，验证服务端后量子 ML-DSA-65 签名。
 - 约束：省略 `key-exchange` 时默认 `"x25519-mlkem768"`；禁止 `ca-file`、`verify`、`certificate-sha256`、`ech-*`、`fingerprint "tls12"`。
 
+REALITY 由随包传输模块提供。`tls { reality { … } }` 选择 `module:reality`，也可写 `tls { authentication library="/路径/nxd-reality.so" { … } }`。模块在配置检查时校验私有选项。
+
 ### 2.4 VLESS Encryption / Decryption（`vless` 入/出站）
 - 键名：出站 `encryption "<spec>"`，入站 `decryption "<spec>"`；`"none"` 或 `""` 关闭；最长 `65536` 字节。
 - 格式：`mlkem768x25519plus.<mode>.<rtt_or_ticket>[.<padding>...].<key1>[.<key2>...]`
@@ -193,6 +195,8 @@ Nexus 支持 `smux-v2` 与 `h2mux`。与 sing-box `testing` 互通时，请在�
 
 ### 3.5 正交 `finalmask` 流量遮罩
 支持于：`vless`（入/出站）、`trojan`（仅出站）、`anytls`（仅出站）、`tuic`（入/出站，**仅 `udp` 块**）。
+
+`tcp` 和 `udp` 默认选择 `module:finalmask`。两种载体都允许用 `library=` 显式绑定实现相同变换契约的模块。载体块内的选项由模块校验。
 
 ```kdl
 finalmask {

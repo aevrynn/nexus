@@ -470,3 +470,14 @@ WebSocket 的客户端与服务端共用 H1 首部读取及预读移交。插件
 | 加入 TCP 变换 | 17,985,320 B | 待本批发行复测 |
 
 WebSocket 与 UDP 变换阶段相对 HTTP Upgrade 基线分别减少 66,496 B 和 62,080 B。Linux 的 Bloaty 显示 `.text` 减少约 56.2 KiB，链接 map 中 `relay-runtime` 为 4,066,915 B，其中协程恢复、销毁和清理为 2,260,687 B。加入 TCP 变换后 Linux 再减少 30,208 B，FinalMask 模块为 233,704 B。真实转发检查覆盖 Linux 模块装载、WebSocket 早期数据、DERP/Tailscale、TCP 头部和 TLS 记录分片与 TUIC 报文。Android 包验证了 24 个模块，QEMU 通过现有池回归。固定 Xray 提交通过 HTTP Upgrade 与 XHTTP 用例，固定 sing-box testing 提交通过现有代理互通集。[Linux 模块回归](../../tests/protocol_plugin_e2e.py) · [FinalMask 回归](../../tests/vless_pq_finalmask_e2e.py) · [Android 包验证](../../tests/android_protocol_modules.py)
+
+#### TLS 握手认证
+
+REALITY 的选项、会话 ID 认证、重放策略、证书证明和回落请求已由独立模块实现。宿主通过通用 TLS 角色重组输入，借出已解析的 SNI、会话 ID 和公钥，保持签名密钥、TLS transcript 校验、记录层和回落拨号的归属。已认证的入站使用每条握手独占的证书字节。出站校验状态随物理连接，普通 TLS 不创建插件状态。Linux 安装验证了 25 个模块，现有 ML-DSA-65 正反向回归和固定 Xray 提交的双向流量通过。[TLS 认证契约](../../include/nexus/protocol_tls_auth.h) · [REALITY 模块](../../plugins/transport/reality/)
+
+| 发行文件 | Linux x86_64 | Android ARM64 |
+| --- | ---: | ---: |
+| `nxd` | 17,956,520 B | 15,503,088 B |
+| REALITY 模块 | 226,824 B | 88,752 B |
+
+相对加入 TCP 变换的 Linux 产物，`nxd` 减少 28,800 B，其中 `.text` 约减少 26.5 KiB。相对上一轮 Android 产物，TCP 变换与 TLS 认证合计减少 50,560 B，其中 `.text` 约减少 43.8 KiB。Linux 链接 map 中 `relay-runtime` 为 4,048,628 B，旧 FinalMask 和 REALITY 源码均已移出宿主链接输入。
