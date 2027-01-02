@@ -348,7 +348,7 @@ namespace config {
         for(auto const& entry:config.quic_app_outbounds)
             if(!packet_capable(entry.config.detour_index))
                 return kdl::error("QUIC detour requires a datagram-capable outbound");
-        for(auto const& entry:config.masque_outbounds)
+        for(auto const& entry:config.http3_datagram_outbounds)
             if(!packet_capable(entry.config.detour_index))
                 return kdl::error("MASQUE detour requires a datagram-capable outbound");
         for (auto const& ep : config.endpoints) {

@@ -10,7 +10,7 @@ export namespace cli::quic_application {
         auto resize(std::size_t) noexcept -> void {}
         auto configure(std::size_t,config::InboundConfig const& entry,
             cli::CertReloaderHub* =nullptr,logging::Runtime const* =nullptr) -> std::expected<void,std::string> {
-            if(entry.quic_app || entry.masque)return std::unexpected("QUIC application transport is unavailable in this build");return {};
+            if(entry.quic_app || entry.http3_datagrams)return std::unexpected("QUIC application transport is unavailable in this build");return {};
         }
         auto start(std::size_t,relay::Server&,std::uint16_t,bool,unsigned) -> std::expected<std::uint16_t,std::string> {
             return std::unexpected("QUIC application transport is unavailable in this build");

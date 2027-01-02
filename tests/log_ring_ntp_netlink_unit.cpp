@@ -428,8 +428,8 @@ routing { final "pool" }
             expect(cert_cfg->quic_app_outbounds[0].config.certificate_sha256.size() == 1, "148D: hy2 pin parsed");
             expect(cert_cfg->quic_app_outbounds[1].config.ca_file == "/etc/ssl/certs/test-ca.pem", "148D: tuic inherited CA");
             expect(cert_cfg->quic_app_outbounds[1].config.certificate_sha256.size() == 1, "148D: tuic pin parsed");
-            expect(cert_cfg->masque_outbounds[0].config.ca_file == "/etc/ssl/certs/test-ca.pem", "148D: masque inherited CA");
-            expect(cert_cfg->masque_outbounds[0].config.certificate_sha256.size() == 1, "148D: masque pin parsed");
+            expect(cert_cfg->http3_datagram_outbounds[0].config.ca_file == "/etc/ssl/certs/test-ca.pem", "148D: masque inherited CA");
+            expect(cert_cfg->http3_datagram_outbounds[0].config.certificate_sha256.size() == 1, "148D: masque pin parsed");
         }
 
         // SNTPv4 codec verification

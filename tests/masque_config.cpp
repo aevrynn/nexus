@@ -37,8 +37,8 @@ routing {{ final "direct"; }}
     auto prepare = [](std::string_view input) -> std::expected<h3::Binding, std::string> {
         auto parsed = config::parse_kdl(input);
         if (!parsed) return std::unexpected(parsed.error());
-        if (parsed->inbounds.size() != 1 || !parsed->inbounds.front().masque) return std::unexpected("missing listener");
-        auto const& spec = parsed->inbounds.front().masque->application;
+        if (parsed->inbounds.size() != 1 || !parsed->inbounds.front().http3_datagrams) return std::unexpected("missing listener");
+        auto const& spec = parsed->inbounds.front().http3_datagrams->application;
         if (!spec.structured_options || !spec.options.empty() || spec.library != "module:masque")
             return std::unexpected("missing MASQUE option block");
         return h3::Binding::load(spec, h3::Role::inbound);
@@ -85,7 +85,7 @@ routing {{ final "direct"; }}
     if (!external || external->settings.flags != valid->settings.flags) return 5;
     // The detached block keeps its nested bearer-file after the original
     // configuration is gone. Text must not override a structured block.
-    auto detached = config::parse_kdl(explicit_plugin).value().inbounds.front().masque->application;
+    auto detached = config::parse_kdl(explicit_plugin).value().inbounds.front().http3_datagrams->application;
     if (!h3::Binding::load(detached, h3::Role::inbound)) return 9;
     detached.options = "ambiguous";
     auto mixed = h3::Binding::load(detached, h3::Role::inbound);

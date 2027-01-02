@@ -53,7 +53,7 @@ namespace config {
         if (quic_application(node, type)) return append(out.quic_app_outbounds, parse_quic_outbound, type);
         if (type == "snell") return append(out.tcp_proxy_outbounds, parse_snell_outbound);
         if (type == "shadowtls") return append(out.tcp_proxy_outbounds, parse_shadowtls_outbound);
-        if (http3_datagram_transport(node, type)) return append(out.masque_outbounds, parse_http3_tunnel);
+        if (http3_datagram_transport(node, type)) return append(out.http3_datagram_outbounds, parse_http3_tunnel);
         if (type == "ssh") return append(out.tcp_proxy_outbounds, parse_ssh_outbound);
         if (type == "naive") return append(out.tcp_proxy_outbounds, parse_naive_outbound);
         if (type == "socks5" || type == "http-connect" || type == "plugin") {
@@ -113,7 +113,7 @@ namespace config {
             if (auto ok = bootstrap(entry.config, "QUIC"); !ok) return ok;
             if (auto ok = ech(entry.config); !ok) return ok;
         }
-        for (auto& entry : config.masque_outbounds) {
+        for (auto& entry : config.http3_datagram_outbounds) {
             if (auto ok = ech(entry.config); !ok) return ok;
             if (auto ok = bootstrap(entry.config, "MASQUE"); !ok) return ok;
         }

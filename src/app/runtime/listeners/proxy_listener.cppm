@@ -61,15 +61,15 @@ export namespace cli::run_detail {
         listener.host = entry.listen_host;
         listener.address = entry.listen_address;
         listener.unix_path = entry.unix_path;
-        listener.quic_app = entry.quic_app.has_value() || entry.masque.has_value();
+        listener.quic_app = entry.quic_app.has_value() || entry.http3_datagrams.has_value();
         listener.tun = entry.tun.has_value();
         if (entry.quic_app) {
             listener.host = entry.quic_app->listen_host;
             listener.plugin_label = entry.quic_app->display_name();
         }
-        if (entry.masque) {
-            listener.host = entry.masque->listen_host;
-            listener.plugin_label = entry.masque->application.protocol;
+        if (entry.http3_datagrams) {
+            listener.host = entry.http3_datagrams->listen_host;
+            listener.plugin_label = entry.http3_datagrams->application.protocol;
         }
         if (entry.http && entry.http->has_tls) {
             listener.host = entry.http->listen_host;
@@ -94,7 +94,7 @@ export namespace cli::run_detail {
                 return ep.is_system() && ep.is_listener();
             })) return false;
         return std::ranges::none_of(config.inbounds, [](auto const& entry) {
-            return !entry.unix_path.empty() || (entry.fixed_tcp && !entry.fixed_tcp->unix_path.empty()) || entry.fixed_udp || entry.quic_app || entry.masque || entry.tun ||
+            return !entry.unix_path.empty() || (entry.fixed_tcp && !entry.fixed_tcp->unix_path.empty()) || entry.fixed_udp || entry.quic_app || entry.http3_datagrams || entry.tun ||
                 entry.transparent_udp || (entry.admission && entry.admission->http_channel &&
                     entry.admission->http_channel->endpoint.version == http::channel::HttpVersion::http3) ||
                 (entry.http && entry.http->http3);
@@ -340,7 +340,7 @@ export namespace cli::run_detail {
     inline auto init_run_listeners(config::Config const& cfg, unsigned workers, std::vector<Listener>& listeners,
         std::unique_ptr<corosio::io_context>& shared_io,
         std::unique_ptr<relay::SharedWorkerPool>* shared_pool = nullptr) -> std::expected<void, std::string> {
-        auto is_ord = [](config::InboundConfig const& e) { return !e.quic_app && !e.masque && !e.tun; };
+        auto is_ord = [](config::InboundConfig const& e) { return !e.quic_app && !e.http3_datagrams && !e.tun; };
         bool const has_ord = std::ranges::any_of(cfg.inbounds, is_ord);
         if (workers == 1 && has_ord) {
             auto sio = relay::make_shared_io_context();

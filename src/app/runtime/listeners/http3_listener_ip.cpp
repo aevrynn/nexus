@@ -137,8 +137,4 @@ namespace cli::quic_application {
         return pro::make_proxy<DeviceFacade, SystemIpServerPort>(std::move(cfg));
     }
 
-    auto make_system_endpoint_ip_server_port(config::Http3ServerEndpoint const& ep)
-        -> std::expected<Device, std::string> {
-        return make_ip_server_port(ep.l3.interface_name, ep.l3.mtu);
-    }
 }

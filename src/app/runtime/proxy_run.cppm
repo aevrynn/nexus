@@ -165,7 +165,7 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
             auto remember=[&](std::unique_ptr<relay::ListenerKeys> keys) { udp->remember(index,std::move(keys)); };
             if (auto result=configure_listener(server,*config,entry,*dns_transports,*route_files,listener_resources,remember,listener_reload.principals,&cert_reloaders,&logs,*shared_outbounds,1); !result)
                 return log_failure(logs,logging::Domain::proxy,"listener configuration failed",result.error());
-            if (entry.quic_app || entry.masque) {
+            if (entry.quic_app || entry.http3_datagrams) {
                 if (auto ok=quic_app.configure(index,entry,&cert_reloaders,&logs); !ok)
                     return log_failure(logs,logging::Domain::core,"QUIC application configuration",ok.error());
             }
@@ -222,7 +222,7 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
         bool has_route_files=!config->route_sets.empty();
         bool has_dns_rule_files=config->dns && !config->dns->rule_files.empty();
         bool specialized_listener=has_udp ||
-            std::ranges::any_of(config->inbounds, [](auto const& entry) { return entry.masque.has_value(); }) ||
+            std::ranges::any_of(config->inbounds, [](auto const& entry) { return entry.http3_datagrams.has_value(); }) ||
             std::ranges::any_of(listeners,[](auto const& item) {
             return item.tun && !item.routed_tun;
         });

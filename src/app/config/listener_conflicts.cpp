@@ -19,7 +19,7 @@ namespace config {
         auto address(InboundConfig const& entry) noexcept -> Address {
             if (entry.listen_address) return *entry.listen_address;
             if (entry.quic_app) return entry.quic_app->listen_address;
-            if (entry.masque) return entry.masque->listen_address;
+            if (entry.http3_datagrams) return entry.http3_datagrams->listen_address;
             if (entry.redirect_address) return *entry.redirect_address;
             if (entry.fixed_udp) return entry.fixed_udp->listen_address;
             if (entry.http && entry.http->has_tls) return entry.http->listen_address;
@@ -37,7 +37,7 @@ namespace config {
                 return entry.http->http2 ? tcp | udp : udp;
             if (entry.admission && entry.admission->http_channel &&
                 entry.admission->http_channel->endpoint.version == http::channel::HttpVersion::http3) return udp;
-            if (entry.type == Inbound::quic_app || entry.type == Inbound::masque || entry.type == Inbound::fixed_udp)
+            if (entry.type == Inbound::quic_app || entry.type == Inbound::http3_datagrams || entry.type == Inbound::fixed_udp)
                 return udp;
             return tcp;
         }

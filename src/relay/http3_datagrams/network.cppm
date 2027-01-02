@@ -111,18 +111,36 @@ export namespace relay::http3_datagrams {
         std::size_t pending_ = 0;
 
         auto publish(this PacketPort& self, nx_ip_network const& view) -> int {
-            if (!self.network.replace(view)) return -1;
+            Network next{.revision = self.network.revision};
+            if (!next.replace(view)) return -1;
+            if (self.device_) {
+                Packet scratch;
+                if (!next.withdrawn) scratch.resize(next.mtu + 1);
+                auto& device = *self.device_;
+                auto was_open = std::exchange(self.opened_, false);
+                if (was_open) device->close();
+                if (!next.withdrawn) {
+                    auto open = [&](Network const& state) noexcept {
+                        try { return device->open(state); }
+                        catch (...) { return false; }
+                    };
+                    if (!open(next)) {
+                        device->close();
+                        if (was_open) {
+                            self.opened_ = open(self.network);
+                            self.failed = !self.opened_;
+                            if (self.failed) self.notify_();
+                        }
+                        return -1;
+                    }
+                    self.opened_ = true;
+                }
+                self.scratch_ = std::move(scratch);
+            }
+            self.network = std::move(next);
             self.ingress_.clear();
             self.pending_ = 0;
             self.revision_();
-            if (self.device_) {
-                if (std::exchange(self.opened_, false)) (*self.device_)->close();
-                if (!self.network.withdrawn) {
-                    self.scratch_.resize(self.network.mtu + 1);
-                    if (!(*self.device_)->open(self.network)) return -1;
-                    self.opened_ = true;
-                }
-            }
             self.notify_();
             return 0;
         }

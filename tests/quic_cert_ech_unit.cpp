@@ -294,13 +294,13 @@ certificate-providers { tailscale "mesh-cert" endpoint="mesh"; }
 inbounds { inbound "m-provider" type="masque" { listen host="127.0.0.1" port=8447; authority "m.example"; authentication { bearer-file "/tmp/b" }; allow cidr="192.0.2.0/24" first-port=1 last-port=65535; tls { certificate-provider "mesh-cert"; ech-key-file "/tmp/ech.key" } } }
 outbounds { outbound "direct" type="direct" }; routing { final "direct" })kdl");
         if (!m_provider) std::cerr << "masque provider err: " << m_provider.error() << '\n';
-        require(m_provider.has_value() && m_provider->inbounds[0].masque->certificate_provider == "mesh-cert" && m_provider->inbounds[0].masque->ech_key_file == "/tmp/ech.key", "masque provider+ech");
+        require(m_provider.has_value() && m_provider->inbounds[0].http3_datagrams->certificate_provider == "mesh-cert" && m_provider->inbounds[0].http3_datagrams->ech_key_file == "/tmp/ech.key", "masque provider+ech");
 
         auto m_reload = config::parse_kdl(R"kdl(
 inbounds { inbound "m-reload" type="masque" { listen host="127.0.0.1" port=8448; authority "m2.example"; authentication { bearer-file "/tmp/b" }; allow cidr="192.0.2.0/24" first-port=1 last-port=65535; tls { certificate-file "/tmp/c"; private-key-file "/tmp/k"; cert-hot-reload #true } } }
 outbounds { outbound "direct" type="direct" }; routing { final "direct" })kdl");
         if (!m_reload) std::cerr << "masque reload err: " << m_reload.error() << '\n';
-        require(m_reload.has_value() && m_reload->inbounds[0].masque->cert_hot_reload, "masque reload");
+        require(m_reload.has_value() && m_reload->inbounds[0].http3_datagrams->cert_hot_reload, "masque reload");
 
         constexpr std::array<std::string_view, 4> invalid_kdl{{
             R"kdl(inbounds { inbound "h" type="hysteria2" { listen host="127.0.0.1" port=8443; authentication { user "u" password-file="/tmp/p" }; tls { certificate-provider "acme" } } }; outbounds { outbound "direct" type="direct" }; routing { final "direct" })kdl",

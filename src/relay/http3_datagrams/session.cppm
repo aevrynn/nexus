@@ -103,13 +103,18 @@ export namespace relay::http3_datagrams {
                     if (!gen || !stream || stream->port || s.ip_stream != -1) return nullptr;
                     if (s.server && (!s.forward.device || !s.forward.open(s.forward.context, id, 0, true)))
                         return nullptr;
-                    s.ip_stream = id;
                     Notification revision{p, [](void* owner) noexcept {
                         auto& s = self(owner);
                         if (auto* active = s.streams.find(s.ip_stream)) s.streams.discard(*active);
                     }};
-                    stream->port = std::make_unique<PacketPort>(s.forward.device, s.notify, revision, gen,
-                        s.server ? NX_IP_SERVER : 0u);
+                    try {
+                        stream->port = std::make_unique<PacketPort>(s.forward.device, s.notify, revision, gen,
+                            s.server ? NX_IP_SERVER : 0u);
+                    } catch (...) {
+                        if (s.server) s.forward.close(s.forward.context, id);
+                        return nullptr;
+                    }
+                    s.ip_stream = id;
                     return stream->port->api();
                 },
                 .unbind = [](void* p, std::int64_t id, std::uint64_t gen) noexcept {

@@ -117,10 +117,10 @@ outbounds {
 routing { final "mq"; }
 )";
     auto mq_parsed = config::parse_kdl(masque_out_cfg);
-    if (!mq_parsed || mq_parsed->masque_outbounds.size() != 1) return 3;
-    auto mq = masque_settings(mq_parsed->masque_outbounds.front().config);
+    if (!mq_parsed || mq_parsed->http3_datagram_outbounds.size() != 1) return 3;
+    auto mq = masque_settings(mq_parsed->http3_datagram_outbounds.front().config);
     if (!mq || mq->authority != "proxy.example" || mq->ip ||
-        mq_parsed->masque_outbounds.front().config.fingerprint != config::TlsFingerprint::safari)
+        mq_parsed->http3_datagram_outbounds.front().config.fingerprint != config::TlsFingerprint::safari)
         return 3;
 
     for (auto doc : {tuic_cfg, masque_out_cfg})
@@ -244,8 +244,8 @@ outbounds {
 }
 routing { final "mq-ip"; }
 )");
-    if (!mq_ip || mq_ip->masque_outbounds.size() != 1) return 10;
-    auto ip = masque_settings(mq_ip->masque_outbounds.front().config);
+    if (!mq_ip || mq_ip->http3_datagram_outbounds.size() != 1) return 10;
+    auto ip = masque_settings(mq_ip->http3_datagram_outbounds.front().config);
     if (!ip || !ip->ip || ip->mtu != 1360 || ip->local.size() != 2 ||
         ip->local[0].family != 4 || ip->local[1].family != 6) return 10;
 
@@ -410,9 +410,9 @@ outbounds {{
 }}
 routing {{ final "mq-pin"; }}
 )", kP256Spki));
-        if (!mq_b64 || mq_b64->masque_outbounds.size() != 1 ||
-            !mq_b64->masque_outbounds.front().config.ca_file.empty() ||
-            mq_b64->masque_outbounds.front().config.remote_public_key_spki.empty())
+        if (!mq_b64 || mq_b64->http3_datagram_outbounds.size() != 1 ||
+            !mq_b64->http3_datagram_outbounds.front().config.ca_file.empty() ||
+            mq_b64->http3_datagram_outbounds.front().config.remote_public_key_spki.empty())
             return 17;
 
         auto mq_pem_global_ca = config::parse_kdl(std::format(R"(
@@ -433,9 +433,9 @@ outbounds {{
 }}
 routing {{ final "mq-pin"; }}
 )", kEd25519Spki));
-        if (!mq_pem_global_ca || mq_pem_global_ca->masque_outbounds.size() != 1 ||
-            !mq_pem_global_ca->masque_outbounds.front().config.ca_file.empty() ||
-            mq_pem_global_ca->masque_outbounds.front().config.remote_public_key_spki.size() != 44)
+        if (!mq_pem_global_ca || mq_pem_global_ca->http3_datagram_outbounds.size() != 1 ||
+            !mq_pem_global_ca->http3_datagram_outbounds.front().config.ca_file.empty() ||
+            mq_pem_global_ca->http3_datagram_outbounds.front().config.remote_public_key_spki.size() != 44)
             return 18;
 
         for (auto const& [bad_tls, expected_err] : std::vector<std::pair<std::string, std::string_view>>{

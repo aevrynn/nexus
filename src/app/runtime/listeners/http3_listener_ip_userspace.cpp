@@ -123,14 +123,9 @@ namespace cli::quic_application {
         };
     }
 
-    auto make_userspace_ip_server_port(config::Http3ServerEndpoint const&,
+    auto make_endpoint_ip_server_port(config::EndpointL3Options const& settings,
         std::shared_ptr<Http3UserspacePortHooks> hooks) -> std::expected<Device, std::string> {
+        if (settings.system) return make_ip_server_port(settings.interface_name, settings.mtu);
         return pro::make_proxy<DeviceFacade, UserspaceIpServerPort>(std::move(hooks));
-    }
-
-    auto make_endpoint_ip_server_port(config::Http3ServerEndpoint const& ep,
-        std::shared_ptr<Http3UserspacePortHooks> hooks) -> std::expected<Device, std::string> {
-        if (ep.l3.system) return make_system_endpoint_ip_server_port(ep);
-        return make_userspace_ip_server_port(ep, std::move(hooks));
     }
 }

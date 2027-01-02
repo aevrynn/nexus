@@ -138,27 +138,27 @@ routing {{ final "mq-pin"; }}
 
         // Verify cli::configure_outbounds forwards the pin and fails with pin-specific errors on invalid/conflicting inputs.
         auto base_parsed = config::parse_kdl(make_kdl(8445, "spoofed-relay.example", good_pem));
-        if (!base_parsed || base_parsed->masque_outbounds.size() != 1 ||
-            !base_parsed->masque_outbounds.front().config.ca_file.empty() ||
-            base_parsed->masque_outbounds.front().config.remote_public_key_spki.empty())
+        if (!base_parsed || base_parsed->http3_datagram_outbounds.size() != 1 ||
+            !base_parsed->http3_datagram_outbounds.front().config.ca_file.empty() ||
+            base_parsed->http3_datagram_outbounds.front().config.remote_public_key_spki.empty())
             return 62;
         {
             auto bad_pin_cfg = *base_parsed;
-            bad_pin_cfg.masque_outbounds.front().config.remote_public_key_spki = {0x30, 0x02, 0x05, 0x00};
+            bad_pin_cfg.http3_datagram_outbounds.front().config.remote_public_key_spki = {0x30, 0x02, 0x05, 0x00};
             auto s1 = relay::Server::create_routing_only();
             if (!s1) return 63;
             auto r1 = cli::configure_outbounds(**s1, bad_pin_cfg, {});
             if (r1 || !r1.error().contains("invalid HTTP/3 remote-public-key")) return 63;
 
             auto bad_ca_cfg = *base_parsed;
-            bad_ca_cfg.masque_outbounds.front().config.ca_file = tmp.cert_file;
+            bad_ca_cfg.http3_datagram_outbounds.front().config.ca_file = tmp.cert_file;
             auto s2 = relay::Server::create_routing_only();
             if (!s2) return 64;
             auto r2 = cli::configure_outbounds(**s2, bad_ca_cfg, {});
             if (r2 || !r2.error().contains("cannot be combined with ca-file")) return 64;
 
             auto bad_ech_cfg = *base_parsed;
-            bad_ech_cfg.masque_outbounds.front().config.ech.query_server_name = "ech.example";
+            bad_ech_cfg.http3_datagram_outbounds.front().config.ech.query_server_name = "ech.example";
             auto s3 = relay::Server::create_routing_only();
             if (!s3) return 65;
             auto r3 = cli::configure_outbounds(**s3, bad_ech_cfg, {});

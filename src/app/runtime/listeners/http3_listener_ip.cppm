@@ -20,12 +20,7 @@ export namespace cli::quic_application {
     auto make_ip_server_port(std::string const&,
                              std::uint16_t mtu = 1280) ->
         std::expected<relay::http3_datagrams::Device, std::string>;
-    auto make_system_endpoint_ip_server_port(config::Http3ServerEndpoint const&) ->
-        std::expected<relay::http3_datagrams::Device, std::string>;
-    auto make_userspace_ip_server_port(config::Http3ServerEndpoint const&,
-        std::shared_ptr<Http3UserspacePortHooks> hooks = {}) ->
-        std::expected<relay::http3_datagrams::Device, std::string>;
-    auto make_endpoint_ip_server_port(config::Http3ServerEndpoint const&,
+    auto make_endpoint_ip_server_port(config::EndpointL3Options const&,
         std::shared_ptr<Http3UserspacePortHooks> hooks = {}) ->
         std::expected<relay::http3_datagrams::Device, std::string>;
 }

@@ -213,8 +213,8 @@ namespace config {
     auto parse_http3_listener(Node& node, InboundConfig& out) -> std::expected<std::uint16_t, std::string> {
         auto tag = argument(node);
         if (!tag || !valid_name(*tag) || node.properties.size() != 1) return error("invalid HTTP/3 inbound");
-        out.type = Inbound::masque;
-        auto& cfg = out.masque.emplace();
+        out.type = Inbound::http3_datagrams;
+        auto& cfg = out.http3_datagrams.emplace();
         if (auto ok = server(node, cfg, out.listen_ipv6, out.port); !ok) return std::unexpected(ok.error());
         return out.port;
     }

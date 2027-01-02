@@ -13,7 +13,7 @@ namespace {
         };
         quic("hy", "module:hysteria2", false);
         quic("tuic", "module:tuic", true);
-        cfg.masque_outbounds.emplace_back().name = "masque";
+        cfg.http3_datagram_outbounds.emplace_back().name = "masque";
         using Protocol = config::TcpProxyProtocol;
         auto tcp = [&](std::string name, std::string library, bool udp, Protocol protocol = Protocol::plugin)
             -> config::TcpProxyOutbound& {

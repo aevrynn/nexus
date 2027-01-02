@@ -468,7 +468,7 @@ namespace {
         }
         {
             cli::quic_application::Runtime rt; rt.resize(1);
-            config::InboundConfig entry{}; entry.listen_ipv6 = false; auto& m = entry.masque.emplace();
+            config::InboundConfig entry{}; entry.listen_ipv6 = false; auto& m = entry.http3_datagrams.emplace();
             m.listen_host = "127.0.0.1"; m.listen_address = {127, 0, 0, 1}; m.application = masque_test::inbound(fx.pass_file);
             m.certificate_file = fx.cert_file; m.private_key_file = fx.key_file;
             require(rt.configure(0, entry).has_value(), "masque configure");

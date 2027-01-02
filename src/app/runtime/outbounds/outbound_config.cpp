@@ -149,7 +149,7 @@ namespace cli {
             if (auto result = registration.finish(prepared, named.config.detour_index, "QUIC application: "); !result)
                 return std::unexpected(named.name + ": " + result.error());
         }
-        for (auto const& named : config.masque_outbounds) {
+        for (auto const& named : config.http3_datagram_outbounds) {
             if (!select()) continue;
             auto prepared = server.add_quic_tunnel(named.config);
             if (auto result = registration.finish(prepared, named.config.detour_index, "HTTP/3 tunnel: "); !result)

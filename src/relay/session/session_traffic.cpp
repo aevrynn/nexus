@@ -76,8 +76,8 @@ namespace relay {
         case TrafficProtocol::snell_udp: return "snell-udp"; case TrafficProtocol::hysteria2_udp: return "hysteria2-udp";
         case TrafficProtocol::tun_tcp: return "tun-tcp"; case TrafficProtocol::tun_udp: return "tun-udp";
         case TrafficProtocol::tuic_udp: return "tuic-udp"; case TrafficProtocol::shadowsocks_udp: return "ss2022-udp";
-        case TrafficProtocol::xudp: return "xudp"; case TrafficProtocol::masque_udp: return "masque-udp";
-        case TrafficProtocol::masque_ip: return "masque-ip"; case TrafficProtocol::redirect: return "redirect";
+        case TrafficProtocol::xudp: return "xudp";
+        case TrafficProtocol::http3_ip: return "http3-ip"; case TrafficProtocol::redirect: return "redirect";
         case TrafficProtocol::tproxy: return "tproxy"; case TrafficProtocol::tproxy_udp: return "tproxy-udp";
         case TrafficProtocol::fixed_tcp: return "fixed-tcp";
         case TrafficProtocol::http3_connect: return "http3-connect"; case TrafficProtocol::http3_udp: return "http3-udp";

@@ -19,7 +19,7 @@ namespace cli::quic_application {
     namespace {
         auto listener_config(h3::Binding binding, std::size_t budget, std::uint32_t dns_ms) -> h3::ListenerConfig {
             return {std::move(binding), budget, std::chrono::milliseconds(dns_ms),
-                    relay::TrafficProtocol::masque_udp, relay::TrafficProtocol::masque_ip};
+                    relay::TrafficProtocol::http3_udp, relay::TrafficProtocol::http3_ip};
         }
     }
 
@@ -53,7 +53,7 @@ namespace cli::quic_application {
         if (!binding) return std::unexpected(std::move(binding.error()));
         auto profile = std::make_unique<Http3Profile>(std::move(credentials->credential), std::move(credentials->current),
             std::move(credentials->ech), listener_config(std::move(*binding), ep.native_bytes, 5000));
-        auto port=make_endpoint_ip_server_port(ep,std::move(hooks));
+        auto port=make_endpoint_ip_server_port(ep.l3, std::move(hooks));
         if(!port)return std::unexpected(port.error());
         profile->ip=std::move(*port);
         profile->address=ep.listen_address;

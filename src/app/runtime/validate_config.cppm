@@ -50,15 +50,15 @@ namespace cli {
 #if defined(MCPP_FEATURE_MASQUE_CLI) || defined(MCPP_FEATURE_MASQUE_OUTBOUND)
         namespace h3 = relay::http3_datagrams;
 #endif
-        for (auto const& in : cfg.inbounds) if (in.masque) {
+        for (auto const& in : cfg.inbounds) if (in.http3_datagrams) {
 #ifdef MCPP_FEATURE_MASQUE_CLI
-            auto prepared = h3::Binding::load(*in.masque);
+            auto prepared = h3::Binding::load(*in.http3_datagrams);
             if (!prepared) return std::unexpected(in.name + " HTTP/3 inbound: " + prepared.error());
 #else
             return std::unexpected(in.name + " HTTP/3 datagram listener unavailable");
 #endif
         }
-        for (auto const& out : cfg.masque_outbounds) {
+        for (auto const& out : cfg.http3_datagram_outbounds) {
 #ifdef MCPP_FEATURE_MASQUE_OUTBOUND
             auto prepared = h3::Binding::load(out.config.application, h3::Role::outbound);
             if (!prepared) return std::unexpected(out.name + " HTTP/3 outbound: " + prepared.error());
@@ -107,7 +107,7 @@ export namespace cli {
         if (!files) return std::unexpected(files.error());
         auto routes=route_config::project_routes(*cfg,std::move(files->ordered));
         for (auto const& in : cfg->inbounds) {
-            if (in.type==config::Inbound::masque) continue;
+            if (in.type==config::Inbound::http3_datagrams) continue;
             if (auto snap=cli::compile_route_snapshot(*cfg,routes,in.name); !snap) return std::unexpected(snap.error());
         }
         if (load_local_plugins) {

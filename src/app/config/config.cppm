@@ -239,7 +239,7 @@ export namespace config {
         TcpSocketOptions direct_tcp_options;
         std::optional<platform::network::Policy> direct_network;
         std::vector<NamedQuicAppOutbound> quic_app_outbounds;
-        std::vector<NamedHttp3Tunnel> masque_outbounds;
+        std::vector<NamedHttp3Tunnel> http3_datagram_outbounds;
         std::vector<NamedTcpProxyOutbound> tcp_proxy_outbounds;
         std::vector<NamedEndpoint> endpoints;
         std::vector<CertificateProviderConfig> certificate_providers;
@@ -260,7 +260,7 @@ export namespace config {
         // start at 2, followed by routable endpoints. Return false to stop early.
         static auto visit_outbound_members(auto&& visit) -> bool {
             return visit(&Config::quic_app_outbounds, "QUIC") &&
-                   visit(&Config::masque_outbounds, "MASQUE") &&
+                   visit(&Config::http3_datagram_outbounds, "HTTP/3 datagram") &&
                    visit(&Config::tcp_proxy_outbounds, "TCP proxy");
         }
         auto visit_outbound_lists(this auto& self, auto&& visit) -> bool {

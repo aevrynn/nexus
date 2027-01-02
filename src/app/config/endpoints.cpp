@@ -308,7 +308,7 @@ namespace config {
                 return kdl::error("HTTP/3 channel listener does not support TLS ech-key-file");
             if (in.admission) { if (auto ok = check_cert_provider(in.admission->certificate_provider); !ok) return ok; }
             if (in.quic_app) { if (auto ok = check_cert_provider(in.quic_app->certificate_provider); !ok) return ok; }
-            if (in.masque) { if (auto ok = check_cert_provider(in.masque->certificate_provider); !ok) return ok; }
+            if (in.http3_datagrams) { if (auto ok = check_cert_provider(in.http3_datagrams->certificate_provider); !ok) return ok; }
             if (in.http) { if (auto ok = check_cert_provider(in.http->certificate_provider); !ok) return ok;
                 if (in.http->has_tls && in.http->http3 && !in.http->ech_key_file.empty())
                     return kdl::error("HTTP/3 inbound does not support TLS ech-key-file"); }

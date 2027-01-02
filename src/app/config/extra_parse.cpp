@@ -88,7 +88,7 @@ namespace config {
             return {};
         };
         for (auto& e : config.quic_app_outbounds) if (auto ok = fill(e.config.ca_file, "QUIC"); !ok) return ok;
-        for (auto& e : config.masque_outbounds)
+        for (auto& e : config.http3_datagram_outbounds)
             if (e.config.remote_public_key_spki.empty())
                 if (auto ok = fill(e.config.ca_file, "MASQUE"); !ok) return ok;
         for (auto& ep : config.endpoints) {

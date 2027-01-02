@@ -38,7 +38,7 @@ export namespace config {
         auto operator==(ListenOptions const&) const -> bool = default;
     };
 
-    enum class Inbound { socks5, mixed, admission, quic_app, masque, tun, redirect, tproxy, http, fixed_tcp, fixed_udp, plugin };
+    enum class Inbound { socks5, mixed, admission, quic_app, http3_datagrams, tun, redirect, tproxy, http, fixed_tcp, fixed_udp, plugin };
 
     struct FallbackTarget {
         std::string host;
@@ -170,7 +170,7 @@ export namespace config {
         bool listen_ipv6 = false;
         std::optional<StreamInbound> admission;
         std::optional<QuicAppInbound> quic_app;
-        std::optional<Http3ListenerPlan> masque;
+        std::optional<Http3ListenerPlan> http3_datagrams;
         std::optional<TunInbound> tun;
         std::optional<std::array<std::uint8_t, 16>> redirect_address{}, listen_address{};
         std::string redirect_host{}, listen_host{};

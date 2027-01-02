@@ -344,7 +344,7 @@ namespace config {
         result.route_sets = std::move(route->files);
         // This MASQUE slice uses its explicit CIDR allowlist and system local
         // resolver; other routing/DNS programs are not yet wired to it.
-        if(std::ranges::any_of(result.inbounds,[](auto const& entry){return entry.masque.has_value();}) &&
+        if(std::ranges::any_of(result.inbounds,[](auto const& entry){return entry.http3_datagrams.has_value();}) &&
            (result.inbounds.size()!=1 || result.dns || result.ordered_tcp || result.default_outbound!=0 || result.tunnel_count() || block || result.direct_network || result.direct_tcp_options.configured() || result.direct_connect_timeout_ms!=10000))
             return error("MASQUE currently requires a single inbound, direct default, local DNS and no global routing options");
         result.quic_app_outbounds.shrink_to_fit();

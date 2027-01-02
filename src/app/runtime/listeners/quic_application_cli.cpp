@@ -16,12 +16,12 @@ namespace cli::quic_application {
     auto Runtime::configure(std::size_t index, config::InboundConfig const& entry,
                             cli::CertReloaderHub* reloaders,
                             logging::Runtime const* logs) -> std::expected<void, std::string> {
-        if (!entry.quic_app && !entry.masque) return {};
+        if (!entry.quic_app && !entry.http3_datagrams) return {};
         if (index >= listeners_.size() || listeners_[index]) return std::unexpected("invalid QUIC listener index");
         auto listener = std::make_unique<Listener>();
-        if (entry.masque) {
+        if (entry.http3_datagrams) {
 #ifdef NEXUS_ENABLE_MASQUE
-            auto configured = configure_http3(*listener, *entry.masque, reloaders, logs);
+            auto configured = configure_http3(*listener, *entry.http3_datagrams, reloaders, logs);
             if (!configured) return std::unexpected(std::move(configured.error()));
             listeners_[index] = std::move(listener);
             return {};

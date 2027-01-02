@@ -418,9 +418,9 @@ namespace cli {
                 self.plugin(entry.quic_app->plugin);
                 self.filters(*entry.quic_app);
             }
-            if (entry.masque) {
-                self.listener(*entry.masque);
-                self.plugin(entry.masque->application);
+            if (entry.http3_datagrams) {
+                self.listener(*entry.http3_datagrams);
+                self.plugin(entry.http3_datagrams->application);
             }
         }
     };

@@ -351,7 +351,7 @@ namespace config {
         auto apply = [&](auto& opt) { if (opt) opt->listen = listen; };
         apply(result.admission);
         apply(result.quic_app);
-        apply(result.masque);
+        apply(result.http3_datagrams);
         apply(result.http); apply(result.fixed_udp);
         return port;
     }

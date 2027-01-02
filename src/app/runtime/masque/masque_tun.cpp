@@ -51,7 +51,7 @@ namespace cli::tun_enabled {
             } cleanup{self, client, watcher, tun_port};
 
             if (!co_await client.connect_ip(deadline)) co_return capy::results<>{};
-            traffic = server.track_traffic(relay::TrafficProtocol::masque_ip,
+            traffic = server.track_traffic(relay::TrafficProtocol::http3_ip,
                 relay::ConnectPath::tunnel, {}, self.outbound_.port, true);
             auto is_again = [](std::error_code ec) noexcept {
                 return ec == std::errc::operation_would_block || ec == std::errc::resource_unavailable_try_again ||

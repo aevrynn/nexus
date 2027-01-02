@@ -285,7 +285,7 @@ auto explain(std::string_view kdl, std::string_view path, std::string_view inbou
     if (!config) return std::unexpected(std::move(config.error()));
     auto inbound = std::ranges::find(config->inbounds, inbound_tag, &config::InboundConfig::name);
     if (inbound == config->inbounds.end()) return std::unexpected("unknown inbound");
-    if (inbound->type == config::Inbound::masque)
+    if (inbound->type == config::Inbound::http3_datagrams)
         return std::unexpected("inbound uses its own routing policy");
     query.input.inbound = inbound->name;
     if (!query.input.route_mode) query.input.route_mode = rules::RouteMode::rule;
