@@ -136,8 +136,8 @@ namespace {
         auto fields = session(ctx).visit([&](auto& implementation) { return inspect_headers(implementation, ticket(stream)); });
         if (!fields || fields->size() > *count) return -1;
         *count = fields->size();
-        for (auto [index, field] : *fields | std::views::enumerate)
-            out[index] = {{field.name.data(), field.name.size()}, {field.value.data(), field.value.size()}};
+        for (auto const& field : *fields)
+            *out++ = {{field.name.data(), field.name.size()}, {field.value.data(), field.value.size()}};
         return NX_READY;
     }
 
