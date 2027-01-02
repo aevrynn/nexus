@@ -3,12 +3,12 @@ module;
 #include "../../../include/nexus/protocol_http_datagram.h"
 module relay:http_stream;
 import std;
+import net.datagram_frame;
 import :http_buffers;
 import config;
 import http.header;
 import http.connect;
 import http2.headers;
-import socks5;
 import :types;
 
 namespace relay::http_stream {
@@ -31,7 +31,7 @@ namespace relay::http_stream {
         });
     }
 
-    [[nodiscard]] auto parse_connect_authority(std::string_view) -> std::optional<socks5::Request>;
+    [[nodiscard]] auto parse_connect_authority(std::string_view) -> std::optional<net::ProxyAddress>;
 
     // The HTTP provider keeps one keyed credential index per listener.
     // The published profile never holds plaintext listener passwords.

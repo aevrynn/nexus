@@ -1,6 +1,7 @@
 export module http.connect;
 import std;
 import http.header;
+import net.datagram_frame;
 
 export namespace http {
     inline constexpr std::size_t max_connect_header_bytes = max_header_bytes;
@@ -16,6 +17,23 @@ export namespace http {
         std::array<std::uint8_t, 16> address{};
         std::uint16_t port = 0;
     };
+
+    // Extract the forwarding target from a successfully parsed authority.
+    [[nodiscard]] inline auto connect_target(ConnectRequest const& request) noexcept -> net::ProxyAddress {
+        net::ProxyAddress target;
+        target.port = request.port;
+        if (request.kind == HostKind::domain) {
+            target.family = net::ProxyAddressFamily::domain;
+            if (request.host.size() > target.bytes.size()) return {};
+            target.length = static_cast<std::uint8_t>(request.host.size());
+            std::ranges::copy(request.host, target.bytes.begin());
+        } else {
+            target.family = request.kind == HostKind::ipv4 ? net::ProxyAddressFamily::ipv4 : net::ProxyAddressFamily::ipv6;
+            target.length = request.kind == HostKind::ipv4 ? 4 : 16;
+            std::copy_n(request.address.begin(), target.length, target.bytes.begin());
+        }
+        return target;
+    }
 
     // Shared strict host:port semantics for protocol business destinations.
     // This consumes one complete authority, with no header or transport I/O.

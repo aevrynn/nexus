@@ -4,6 +4,7 @@ import :session_udp_alias_tunnel;
 import std;
 import capy;
 import corosio;
+import net.datagram_frame;
 import relay.request_backend;
 import socks5;
 import socks5.udp_ingress;
@@ -11,20 +12,17 @@ import socks5.udp_ingress;
 namespace relay::session_udp_detail {
 #ifdef NEXUS_ENABLE_FAKEIP
     auto udp_fakeip_target(Session& session, socks5::UdpDatagram const& packet)
-        -> std::expected<dns::SharedFakeIpRequest<socks5::Request>, dns::FakeIpRegistryError> {
-        socks5::Request request;
-        request.status = socks5::Status::accepted;
-        request.address_type = packet.address_type;
-        request.address_length = packet.address_length;
-        std::ranges::copy(packet.address, request.address.begin());
-        request.port = packet.port;
+        -> std::expected<dns::SharedFakeIpRequest, dns::FakeIpRegistryError> {
+        auto const family = packet.address_type == 1 ? net::ProxyAddressFamily::ipv4
+            : packet.address_type == 4 ? net::ProxyAddressFamily::ipv6 : net::ProxyAddressFamily::domain;
+        net::ProxyAddress const request{family, packet.address, packet.address_length, packet.port};
         return dns::translate_fakeip_request(*session.fakeip, request, session.fakeip_view);
     }
 
-    auto udp_fakeip_domain(socks5::UdpDatagram packet, socks5::Request const& request) -> socks5::UdpDatagram {
-        packet.address_type = request.address_type;
-        packet.address_length = request.address_length;
-        std::ranges::copy(request.address, packet.address.begin());
+    auto udp_fakeip_domain(socks5::UdpDatagram packet, net::ProxyAddress const& request) -> socks5::UdpDatagram {
+        packet.address_type = 3;
+        packet.address_length = request.length;
+        packet.address = request.bytes;
         return packet;
     }
 

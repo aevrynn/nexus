@@ -165,19 +165,13 @@ namespace relay {
 #ifdef NEXUS_ENABLE_FAKEIP
             if (auto* owner=flow->session.fakeip) {
                 flow->incoming.fakeip=owner;
-                socks5::Request request{.status=socks5::Status::accepted,
-                    .address_type=target.family==4 ? std::uint8_t{1} : std::uint8_t{4},
-                    .address_length=target.family==4 ? std::uint8_t{4} : std::uint8_t{16},.port=target.port};
-                std::ranges::copy(std::span(target.address).first(request.address_length),request.address.begin());
-                auto translated=dns::translate_fakeip_request(*owner,request,flow->session.fakeip_view);
+                auto translated=dns::translate_fakeip_request(*owner,flow->route_target,flow->session.fakeip_view);
                 if (!translated) return nullptr;
                 fakeip_alias=bool(translated->target);
                 if (translated->target) {
                     flow->session.fakeip_target=std::move(translated->target);
                     flow->incoming.alias=true;
-                    flow->route_target.family=net::ProxyAddressFamily::domain;
-                    flow->route_target.length=translated->request.address_length;
-                    std::copy_n(translated->request.address.begin(),flow->route_target.length,flow->route_target.bytes.begin());
+                    flow->route_target=translated->request;
                 }
             }
 #endif

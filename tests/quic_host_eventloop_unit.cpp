@@ -26,7 +26,7 @@ import corosio;
 import config;
 import crypto;
 import rules;
-import socks5;
+import net.datagram_frame;
 import relay;
 import cli.quic_application;
 import tls.fingerprint;
@@ -225,8 +225,7 @@ namespace {
         auto p = std::make_shared<relay::OutboundProbe>();
         p->route = std::move(*route);
         auto plan = std::make_shared<relay::OutboundProbeTarget>();
-        plan->target.status = socks5::Status::accepted; plan->target.address_type = 1; plan->target.address_length = 4;
-        plan->target.address = {127, 0, 0, 1}; plan->target.port = port;
+        plan->target = {net::ProxyAddressFamily::ipv4, {127, 0, 0, 1}, 4, port};
         plan->request = "HEAD /generate_204 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
         p->plan = std::move(plan);
         p->deadline = Clock::now() + timeout;

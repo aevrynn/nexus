@@ -4,6 +4,7 @@ module;
 
 export module relay:types;
 import std;
+import net.datagram_frame;
 import proxy.v5;
 import capy;
 import corosio;
@@ -11,7 +12,6 @@ import functional;
 import utility;
 import config;
 import rules;
-import socks5;
 import platform.socket_options;
 export import relay.l3_port_pool;
 
@@ -53,7 +53,7 @@ export namespace relay {
 
     using OutboundProbeMode = config::OutboundProbeMode;
     struct OutboundProbeTarget {
-        socks5::Request target;
+        net::ProxyAddress target;
         std::string request;
         bool use_tls = false;
         std::string tls_server_name;

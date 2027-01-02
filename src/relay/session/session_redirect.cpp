@@ -2,13 +2,13 @@
 module relay;
 import :session_internal;
 import std;
+import net.datagram_frame;
 import capy;
 import corosio;
 import platform.network_state;
 import platform.socket_fast_io;
 import rules;
 import relay.tun_tcp_resets;
-import socks5;
 
 namespace relay {
     namespace {
@@ -23,7 +23,7 @@ namespace relay {
         }
 
         auto forward_tcp_destination(Session& session, io::io_context& context, rules::RouteProgram const& policy,
-            socks5::Request const& destination, TrafficProtocol protocol, bool redirect_dns = false,
+            net::ProxyAddress const& destination, TrafficProtocol protocol, bool redirect_dns = false,
             bool dns_hijack_only = false, TcpSetupObserver const* observer = nullptr) -> capy::task<> {
             session.begin_traffic(protocol, destination.port);
             if (session.ordered_tcp) {
@@ -53,7 +53,7 @@ namespace relay {
     }
 
     auto serve_fixed_tcp(Session& session, io::io_context& context, rules::RouteProgram const& policy,
-        socks5::Request const& destination) -> capy::task<> {
+        net::ProxyAddress const& destination) -> capy::task<> {
         if (session.needs_source_owner(policy)) co_await session.inspect_source_owner(context, policy);
         co_await forward_tcp_destination(session, context, policy, destination, TrafficProtocol::fixed_tcp);
     }
@@ -73,20 +73,19 @@ namespace relay {
             fail();
             co_return;
         }
-        socks5::Request destination;
-        destination.status = socks5::Status::accepted;
+        net::ProxyAddress destination;
         destination.port = original->port();
         bool scoped_dest = false;
         if (original->address().is_v6()) {
             scoped_dest = original->address().to_v6().scope_id() != 0;
             if (scoped_dest && !(redirect_dns && original->port() == 53 && session.ordered_tcp)) { fail(); co_return; }
-            destination.address_type = 4;
-            destination.address_length = 16;
-            std::ranges::copy(original->address().to_v6().to_bytes(), destination.address.begin());
+            destination.family = net::ProxyAddressFamily::ipv6;
+            destination.length = 16;
+            std::ranges::copy(original->address().to_v6().to_bytes(), destination.bytes.begin());
         } else {
-            destination.address_type = 1;
-            destination.address_length = 4;
-            std::ranges::copy(original->address().to_v4().to_bytes(), destination.address.begin());
+            destination.family = net::ProxyAddressFamily::ipv4;
+            destination.length = 4;
+            std::ranges::copy(original->address().to_v4().to_bytes(), destination.bytes.begin());
         }
         if (auto source = source_endpoint(session, session.network_monitor != nullptr))
             session.ingress = ingress_metadata(session.network_monitor, *source);

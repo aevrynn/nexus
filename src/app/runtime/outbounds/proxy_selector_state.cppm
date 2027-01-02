@@ -11,7 +11,6 @@ import platform.network_selection;
 import platform.network_state;
 import platform.socket_options;
 import relay;
-import socks5;
 import state.core;
 
 export namespace cli::run_detail {
@@ -234,19 +233,10 @@ namespace cli::run_detail {
         auto parsed = http::parse_destination_authority(dial);
         if (parsed.status != http::ConnectStatus::accepted) return std::unexpected("invalid outbound probe address");
 
-        socks5::Request request;
-        request.status = socks5::Status::accepted;
-        request.port = parsed.port;
+        auto const request = http::connect_target(parsed);
         std::string host_name;
-        if (parsed.kind == http::HostKind::domain) {
-            request.address_type = 3;
-            request.address_length = static_cast<std::uint8_t>(parsed.host.size());
-            std::ranges::copy(parsed.host, request.address.begin());
-            host_name = std::string(parsed.host);
-        } else {
-            request.address_type = parsed.kind == http::HostKind::ipv4 ? 1 : 4;
-            request.address_length = parsed.kind == http::HostKind::ipv4 ? 4 : 16;
-            std::ranges::copy(parsed.address, request.address.begin());
+        if (parsed.kind == http::HostKind::domain) host_name = parsed.host;
+        else {
             auto end = authority.starts_with('[') ? authority.find(']') : authority.rfind(':');
             host_name = authority.starts_with('[') && end != authority.npos ?
                 std::string(authority.substr(1, end - 1)) :

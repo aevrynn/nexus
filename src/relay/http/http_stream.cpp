@@ -3,6 +3,7 @@ module;
 #include "../../../include/nexus/protocol_http_datagram.h"
 module relay;
 import std;
+import net.datagram_frame;
 import :http_buffers;
 import config;
 import relay.plugin;
@@ -15,7 +16,6 @@ import http.connect;
 import http.header;
 import http2.headers;
 import rulefile;
-import socks5;
 import :http_stream;
 
 namespace relay::http_stream {
@@ -247,24 +247,11 @@ namespace relay::http_stream {
         return !state.usable || state.leases <= 1 ? Retry::retire : Retry::skip;
     }
 
-    auto parse_connect_authority(std::string_view authority) -> std::optional<socks5::Request> {
+    auto parse_connect_authority(std::string_view authority) -> std::optional<net::ProxyAddress> {
         if (authority.empty() || authority.size() > 300) return {};
         auto parsed = http::parse_destination_authority(authority);
         if (parsed.status != http::ConnectStatus::accepted || !parsed.port) return {};
-        socks5::Request req{};
-        req.status = socks5::Status::accepted;
-        req.port = parsed.port;
-        if (parsed.kind == http::HostKind::domain) {
-            if (parsed.host.size() > 255) return {};
-            req.address_type = 3;
-            req.address_length = static_cast<std::uint8_t>(parsed.host.size());
-            std::ranges::copy(parsed.host, req.address.begin());
-        } else {
-            req.address_type = parsed.kind == http::HostKind::ipv4 ? 1 : 4;
-            req.address_length = parsed.kind == http::HostKind::ipv4 ? 4 : 16;
-            std::copy_n(parsed.address.begin(), req.address_length, req.address.begin());
-        }
-        return req;
+        return http::connect_target(parsed);
     }
 
     Input::Input(std::span<http2::Header const> headers, std::uint8_t version, bool remote_end, unsigned status)

@@ -18,7 +18,6 @@ import net.udp_direct;
 import net.udp_route;
 import net.stream_datagrams;
 import net.datagram_frame;
-import socks5;
 
 namespace relay::quic_app {
     struct Peer::Datagrams {
@@ -306,12 +305,11 @@ namespace relay::quic_app {
         auto lease = quota_.try_acquire();
         if (!lease) { (void)gateway_->respond(h, NX_QUIC_DENIED); co_return; }
         auto const& dst = *stream->target;
-        socks5::Request target;
-        target.status = socks5::Status::accepted;
+        net::ProxyAddress target;
         target.port = dst.port;
-        target.address_type = dst.family == 4 ? 1 : dst.family == 6 ? 4 : 3;
-        target.address_length = dst.length;
-        std::copy_n(dst.host, dst.length, target.address.begin());
+        target.family = dst.family == 4 ? net::ProxyAddressFamily::ipv4 : dst.family == 6 ? net::ProxyAddressFamily::ipv6 : net::ProxyAddressFamily::domain;
+        target.length = dst.length;
+        std::copy_n(dst.host, dst.length, target.bytes.begin());
         stream->target.reset();
         Session session(context);
         server_.attach_session(session, std::move(*lease));

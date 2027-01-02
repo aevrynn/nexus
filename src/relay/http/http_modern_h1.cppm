@@ -14,7 +14,6 @@ import tls.server_credential;
 import tls.ech_server;
 import tls.byte_stream;
 import rules;
-import socks5;
 import relay.stream_relay;
 import capy;
 import corosio;
@@ -204,22 +203,6 @@ namespace relay::http_modern_detail {
         }
     };
 
-    inline auto make_dst_request(http::ConnectRequest const& cr) -> socks5::Request {
-        socks5::Request dst{};
-        dst.status = socks5::Status::accepted;
-        dst.port = cr.port;
-        if (cr.kind == http::HostKind::domain) {
-            dst.address_type = 3;
-            dst.address_length = static_cast<std::uint8_t>(cr.host.size());
-            std::copy(cr.host.begin(), cr.host.end(), dst.address.begin());
-        } else {
-            dst.address_type = cr.kind == http::HostKind::ipv4 ? 1 : 4;
-            dst.address_length = cr.kind == http::HostKind::ipv4 ? 4 : 16;
-            std::copy(cr.address.begin(), cr.address.end(), dst.address.begin());
-        }
-        return dst;
-    }
-
     constexpr auto h1_error_reply(std::uint16_t code, bool head) noexcept -> std::string_view {
         switch (code) {
         case 403: return head ? "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
@@ -332,7 +315,7 @@ namespace relay::http_modern_detail {
         }
         auto parsed = http::parse_connect(buf);
         if (parsed.status == http::ConnectStatus::accepted) {
-            auto dst = make_dst_request(parsed);
+            auto dst = http::connect_target(parsed);
             session.begin_traffic(TrafficProtocol::http_connect, dst.port);
             std::string tail = buf.substr(parsed.consumed);
             H1StreamIncoming incoming{tls_stream, tail};
@@ -362,7 +345,7 @@ namespace relay::http_modern_detail {
             co_await send_error(code, is_head);
             co_return;
         }
-        auto dst = make_dst_request(fwd.destination);
+        auto dst = http::connect_target(fwd.destination);
         session.begin_traffic(TrafficProtocol::http_forward, dst.port);
         std::string pre_up = fwd.wire + buf.substr(fwd.consumed);
         H1StreamIncoming incoming{tls_stream, pre_up};

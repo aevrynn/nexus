@@ -7,8 +7,8 @@ module;
 
 module relay;
 import std;
+import net.datagram_frame;
 import rules;
-import socks5;
 import net.stream_relay;
 import platform.unix_socket;
 import proxy.v5;
@@ -91,7 +91,7 @@ namespace relay {
         };
 
         auto serve_local(std::unique_ptr<Session> session,io::local_stream_socket source,io::io_context& context,
-            rules::RouteProgram const& policy,socks5::Request const* tcp,std::string_view target) -> capy::task<> {
+            rules::RouteProgram const& policy,net::ProxyAddress const* tcp,std::string_view target) -> capy::task<> {
             FinishLocal finish{*session};
             session->begin_traffic(TrafficProtocol::fixed_tcp,tcp ? tcp->port : 0);
             if (target.empty()) {

@@ -4,7 +4,6 @@ import functional;
 import capy;
 import corosio;
 import rules;
-import socks5;
 import sniff.tcp;
 import sniff.tcp_io;
 import sniff.route_tcp;
@@ -105,7 +104,7 @@ namespace relay {
         }
 
         auto connect_plugin(Session& session, corosio::io_context& context,
-            socks5::Request const& target, plugin::Stream& incoming) -> capy::task<capy::results<bool>> {
+            net::ProxyAddress const& target, plugin::Stream& incoming) -> capy::task<capy::results<bool>> {
             auto ok = co_await route_ordered_stream_tcp(session, context, target, &incoming, &sniff_plugin);
             // Wake the sibling error watcher even on a successful connection.
             co_return capy::results<bool>{std::make_error_code(std::errc::operation_canceled), ok};
@@ -134,7 +133,7 @@ namespace relay {
         };
 
         auto dial_reusable(Session& session, corosio::io_context& context,
-            rules::RouteProgram const& policy, socks5::Request const& target,
+            rules::RouteProgram const& policy, net::ProxyAddress const& target,
             plugin::Stream& stream, Clock::time_point deadline) -> capy::task<DialResult> {
             using namespace std::chrono_literals;
             session.handshake_deadline = std::max(session.handshake_deadline, deadline + 3s);
@@ -337,9 +336,9 @@ namespace relay {
                     co_return;
                 }
 
-                auto const& address = **accepted;
+                auto const& target = **accepted;
 #ifdef MCPP_FEATURE_MUX_INBOUND
-                auto destination = mux_transport::target(address);
+                auto destination = mux_transport::target(target);
                 if (options.multiplex && options.multiplex->matches(destination)) {
                     if (co_await incoming.reply(true, deadline) && !session.closed) {
                         mux_in::PluginCarrier carrier{incoming};
@@ -349,14 +348,6 @@ namespace relay {
                     co_return;
                 }
 #endif
-                socks5::Request target;
-                target.status = socks5::Status::accepted;
-                target.command = 1;
-                target.address_type = address.family == net::ProxyAddressFamily::ipv4 ? 1
-                                    : address.family == net::ProxyAddressFamily::ipv6 ? 4 : 3;
-                target.address_length = address.length;
-                target.port = address.port;
-                std::copy_n(address.bytes.begin(), address.length, target.address.begin());
                 session.begin_traffic(options.tcp, target.port);
                 bool ok = false;
                 if (profile.pool) {

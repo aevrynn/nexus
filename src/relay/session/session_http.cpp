@@ -10,7 +10,6 @@ import http.connect;
 import http.header;
 import platform.socket_fast_io;
 import rules;
-import socks5;
 import utility;
 
 namespace relay::session_detail {
@@ -158,18 +157,7 @@ namespace relay::session_detail {
                 (void)co_await http_response(session, http_error_reply(code, is_head));
                 fail(); co_return false;
             }
-            socks5::Request request;
-            request.status = socks5::Status::accepted;
-            request.port = parsed.port;
-            if (parsed.kind == http::HostKind::domain) {
-                request.address_type = 3;
-                request.address_length = static_cast<std::uint8_t>(parsed.host.size());
-                std::copy(parsed.host.begin(), parsed.host.end(), request.address.begin());
-            } else {
-                request.address_type = parsed.kind == http::HostKind::ipv4 ? 1 : 4;
-                request.address_length = parsed.kind == http::HostKind::ipv4 ? 4 : 16;
-                std::copy(parsed.address.begin(), parsed.address.end(), request.address.begin());
-            }
+            auto const request = http::connect_target(parsed);
             session.begin_traffic(TrafficProtocol::http_connect, request.port);
             if (session.ordered_tcp) {
                 auto tail = std::span(buffer).subspan(parsed.consumed, size - parsed.consumed);

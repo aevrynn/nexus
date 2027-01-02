@@ -1,6 +1,7 @@
 module relay;
 import proxy.v5;
 import std;
+import net.datagram_frame;
 import dns.corosio_resolver;
 import net.udp_socket;
 import relay.request_backend;
@@ -65,9 +66,9 @@ namespace relay {
             }
         };
     }
-        auto OrderedTcpRequest::prepare(Session& session,socks5::Request const& original) -> bool {
+        auto OrderedTcpRequest::prepare(Session& session,net::ProxyAddress const& original) -> bool {
             if(!target.empty() || !endpoints.empty() || input.port || session.closed || !original.port ||
-                original.status!=socks5::Status::accepted)return false;
+                !valid_proxy_address(original))return false;
 #ifdef NEXUS_ENABLE_FAKEIP
             auto request=original;
             if (session.fakeip) {
@@ -82,16 +83,15 @@ namespace relay {
 #else
             auto const& request=original;
 #endif
-            if(request.address_type==3) {
-                if(!request.address_length)return false;
-                target.assign(reinterpret_cast<char const*>(request.address.data()),request.address_length);
+            if(request.family==net::ProxyAddressFamily::domain) {
+                target.assign(reinterpret_cast<char const*>(request.bytes.data()),request.length);
 #ifdef NEXUS_ENABLE_FAKEIP
                 if (session.fakeip_target) input.fakeip_domain=target;
                 else
 #endif
                     input.explicit_domain=target;
-            } else if(request.address_type==1 && request.address_length==4) {
-                io::ipv4_address::bytes_type bytes{};std::copy_n(request.address.begin(),bytes.size(),bytes.begin());
+            } else if(request.family==net::ProxyAddressFamily::ipv4 && request.length==4) {
+                io::ipv4_address::bytes_type bytes{};std::copy_n(request.bytes.begin(),bytes.size(),bytes.begin());
                 io::endpoint endpoint(io::ipv4_address(bytes),request.port);
                 target=endpoint.address().to_string();endpoints.push_back(endpoint);input.ip=target;
                 input.domain_absent[static_cast<std::size_t>(rules::DomainSource::explicit_target)]=true;
@@ -103,8 +103,8 @@ namespace relay {
                         reverse_name=*found;input.reverse_domain=reverse_name->view();
                     } else input.domain_absent[static_cast<std::size_t>(rules::DomainSource::reverse_dns)]=true;
                 } else input.domain_absent[static_cast<std::size_t>(rules::DomainSource::reverse_dns)]=true;
-            } else if(request.address_type==4 && request.address_length==16) {
-                io::ipv6_address::bytes_type bytes{};std::copy_n(request.address.begin(),bytes.size(),bytes.begin());
+            } else if(request.family==net::ProxyAddressFamily::ipv6 && request.length==16) {
+                io::ipv6_address::bytes_type bytes{};std::copy_n(request.bytes.begin(),bytes.size(),bytes.begin());
                 io::endpoint endpoint(io::ipv6_address(bytes),request.port);
                 target=endpoint.address().to_string();endpoints.push_back(endpoint);input.ip=target;
                 input.domain_absent[static_cast<std::size_t>(rules::DomainSource::explicit_target)]=true;
@@ -117,7 +117,7 @@ namespace relay {
                     } else input.domain_absent[static_cast<std::size_t>(rules::DomainSource::reverse_dns)]=true;
                 } else input.domain_absent[static_cast<std::size_t>(rules::DomainSource::reverse_dns)]=true;
             } else return false;
-            if (request.address_type==3)
+            if (request.family==net::ProxyAddressFamily::domain)
                 input.domain_absent[static_cast<std::size_t>(rules::DomainSource::reverse_dns)]=true;
             input.port=request.port;input.network=rules::Network::tcp;
             session.fill_program_input(input);
@@ -310,7 +310,7 @@ namespace relay {
         }
 
         auto dial_selected_destination(Session& session, io::io_context& context,
-                  rules::RouteProgram const& policy, socks5::Request const& original,Clock::time_point limit,
+                  rules::RouteProgram const& policy, net::ProxyAddress const& original,Clock::time_point limit,
                   net::UdpEndpoint const* datagram_peer=nullptr,
                   std::span<std::uint8_t const> first={},bool* first_sent=nullptr) -> capy::task<std::uint8_t> {
             if (session.closed) co_return 1;
@@ -344,8 +344,8 @@ namespace relay {
             std::span<io::endpoint const> destinations;
             DialRoute selection{.mode=TrafficRouteMode::indexed, .port=request.port, .policy=&policy,
                                 .source=source ? &*source : nullptr};
-            if (request.address_type == 3) {
-                auto domain = std::string_view(reinterpret_cast<char const*>(request.address.data()), request.address_length);
+            if (request.family == net::ProxyAddressFamily::domain) {
+                auto domain = std::string_view(reinterpret_cast<char const*>(request.bytes.data()), request.length);
                 selection.domain=domain;
                 auto minput=session.ingress.apply(rules::MatchInput{.domain=domain,.port=request.port,.network=rules::Network::tcp,
                     .source_port=source_port,.source_ip_bytes=source_ip});
@@ -393,11 +393,11 @@ namespace relay {
                     }
                     resolved_destinations=std::move(*resolved); destinations=resolved_destinations;
                 }
-            } else if (request.address_type == 1) {
-                io::ipv4_address::bytes_type raw{}; std::copy_n(request.address.begin(), 4, raw.begin());
+            } else if (request.family == net::ProxyAddressFamily::ipv4) {
+                io::ipv4_address::bytes_type raw{}; std::copy_n(request.bytes.begin(), 4, raw.begin());
                 single_destination[0]=io::endpoint(io::ipv4_address(raw), request.port); destinations=single_destination;
             } else {
-                io::ipv6_address::bytes_type raw{}; std::copy_n(request.address.begin(), 16, raw.begin());
+                io::ipv6_address::bytes_type raw{}; std::copy_n(request.bytes.begin(), 16, raw.begin());
                 single_destination[0]=io::endpoint(io::ipv6_address(raw), request.port); destinations=single_destination;
             }
             co_return co_await dial_candidates(session,context,destinations,limit,selection,first,first_sent);
@@ -415,9 +415,9 @@ namespace relay {
         // These ordinary functions return the selected operation directly;
         // no forwarding coroutine, extra heap owner, or Session field.
         auto dial_destination(Session& session,io::io_context& context,rules::RouteProgram const& policy,
-            socks5::Request const& request,Clock::time_point limit) -> capy::task<std::uint8_t> { return dial_selected_destination(session,context,policy,request,limit); }
+            net::ProxyAddress const& request,Clock::time_point limit) -> capy::task<std::uint8_t> { return dial_selected_destination(session,context,policy,request,limit); }
         auto dial_destination(Session& session,io::io_context& context,rules::RouteProgram const& policy,
-            socks5::Request const& request,net::UdpEndpoint const& source,Clock::time_point limit) -> capy::task<std::uint8_t> { return dial_selected_destination(session,context,policy,request,limit,&source); }
+            net::ProxyAddress const& request,net::UdpEndpoint const& source,Clock::time_point limit) -> capy::task<std::uint8_t> { return dial_selected_destination(session,context,policy,request,limit,&source); }
 
         // Error readiness does not consume pipelined bytes or confuse a normal
         // write-side EOF with a reset. It is best effort: an error occurring
@@ -434,27 +434,27 @@ namespace relay {
         }
     namespace {
         auto dial_branch(Session& session, io::io_context& context, rules::RouteProgram const& policy,
-                         socks5::Request const& request, Clock::time_point limit, std::span<std::uint8_t const> first, bool* first_sent)
+                         net::ProxyAddress const& request, Clock::time_point limit, std::span<std::uint8_t const> first, bool* first_sent)
             -> capy::task<capy::results<std::uint8_t>> {
             auto code=co_await dial_selected_destination(session,context,policy,request,limit,nullptr,first,first_sent);
             co_return capy::results<std::uint8_t>{std::make_error_code(std::errc::operation_canceled),code};
         }
     }
-    auto dial(Session& session, io::io_context& context, rules::RouteProgram const& policy, socks5::Request const& request,
+    auto dial(Session& session, io::io_context& context, rules::RouteProgram const& policy, net::ProxyAddress const& request,
               Clock::time_point limit, std::span<std::uint8_t const> first, bool* first_sent) -> capy::task<std::uint8_t> {
         // Fast direct single-IP connect: skips when_all(watch_client_error), range-connect coro, and redundant timer.
-        if ((request.address_type == 1 || request.address_type == 4) &&
+        if ((request.family == net::ProxyAddressFamily::ipv4 || request.family == net::ProxyAddressFamily::ipv6) &&
 #ifdef NEXUS_ENABLE_FAKEIP
             !session.fakeip &&
 #endif
             !session.direct_tcp_options && !policy.needs_source()) {
             if (session.closed) co_return 1;
             io::endpoint ep;
-            if (request.address_type == 1) {
-                io::ipv4_address::bytes_type raw{}; std::copy_n(request.address.begin(), 4, raw.begin());
+            if (request.family == net::ProxyAddressFamily::ipv4) {
+                io::ipv4_address::bytes_type raw{}; std::copy_n(request.bytes.begin(), 4, raw.begin());
                 ep = io::endpoint(io::ipv4_address(raw), request.port);
             } else {
-                io::ipv6_address::bytes_type raw{}; std::copy_n(request.address.begin(), 16, raw.begin());
+                io::ipv6_address::bytes_type raw{}; std::copy_n(request.bytes.begin(), 16, raw.begin());
                 ep = io::endpoint(io::ipv6_address(raw), request.port);
             }
             if (!valid_destination(ep)) co_return 4;
@@ -462,7 +462,7 @@ namespace relay {
             bool direct_fast = policy.default_outbound_fast() == static_cast<std::size_t>(RouteAction::direct);
             if (!direct_fast && !policy.has_distribution()) {
                 auto minput = session.ingress.apply(rules::MatchInput{.port = request.port, .network = rules::Network::tcp,
-                    .ip_bytes = std::span<std::uint8_t const>(request.address.data(), request.address_type == 1 ? 4u : 16u)});
+                    .ip_bytes = std::span<std::uint8_t const>(request.bytes.data(), request.family == net::ProxyAddressFamily::ipv4 ? 4u : 16u)});
                 session.fill_match_input(minput);
                 auto matched = policy.match_with_rule(minput);
                 if (!matched) co_return 1;

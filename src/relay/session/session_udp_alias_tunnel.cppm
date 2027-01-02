@@ -258,8 +258,8 @@ namespace relay::session_udp_detail {
     };
 
     auto udp_fakeip_target(Session& session, socks5::UdpDatagram const& packet)
-        -> std::expected<dns::SharedFakeIpRequest<socks5::Request>, dns::FakeIpRegistryError>;
-    auto udp_fakeip_domain(socks5::UdpDatagram packet, socks5::Request const& request) -> socks5::UdpDatagram;
+        -> std::expected<dns::SharedFakeIpRequest, dns::FakeIpRegistryError>;
+    auto udp_fakeip_domain(socks5::UdpDatagram packet, net::ProxyAddress const& request) -> socks5::UdpDatagram;
     auto udp_send_alias(Session& session, io::io_context& context, socks5::UdpIngress& ingress, UdpResolution& resolution,
         socks5::UdpDatagram const& domain, std::span<io::endpoint const> endpoints,
         std::shared_ptr<UdpFakeIpLease> const& lease,

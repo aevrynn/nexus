@@ -8,6 +8,7 @@ import rules;
 import socks5;
 import sniff.tcp;
 import sniff.route_tcp;
+import net.datagram_frame;
 import net.stream_relay;
 import relay.stream_relay;
 import capy;
@@ -271,7 +272,7 @@ namespace relay {
         }
         }
 
-        auto ordered_connect(Session& session,io::io_context& context,socks5::Request const& request,
+        auto ordered_connect(Session& session,io::io_context& context,net::ProxyAddress const& request,
             std::span<std::uint8_t const> prefix,ConnectReply response,bool redirect_dns,bool dns_hijack_only,
             TcpSetupObserver const* observer) -> capy::task<> {
             auto fail=[&] {session.close();session.done=true;};
@@ -437,10 +438,13 @@ namespace relay {
                 co_await udp_associate(session,context,policy,request); co_return false;
             }
             session.begin_traffic(TrafficProtocol::socks5,request.port);
+            auto const family = request.address_type == 1 ? net::ProxyAddressFamily::ipv4
+                : request.address_type == 4 ? net::ProxyAddressFamily::ipv6 : net::ProxyAddressFamily::domain;
+            net::ProxyAddress const target{family, request.address, request.address_length, request.port};
             auto tail = reader.tail();
-            if(session.ordered_tcp) {co_await ordered_connect(session,context,request,tail,ConnectReply::socks5);co_return false;}
+            if(session.ordered_tcp) {co_await ordered_connect(session,context,target,tail,ConnectReply::socks5);co_return false;}
             bool first_sent = false;
-            auto code = co_await dial(session, context, policy, request, Clock::time_point::max(), tail, &first_sent);
+            auto code = co_await dial(session, context, policy, target, Clock::time_point::max(), tail, &first_sent);
             if (code != 0) {
                 (void)co_await reply(session.client, code, {}, session);
                 fail(); co_return false;

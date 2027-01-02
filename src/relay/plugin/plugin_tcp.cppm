@@ -10,7 +10,6 @@ import :server_interface;
 import sniff.tcp;
 import sniff.tcp_io;
 import net.datagram_frame;
-import socks5;
 import rules;
 import proxy.v5;
 import std;
@@ -223,7 +222,7 @@ namespace relay::plugin::tcp {
         std::size_t bytes = 0;
         bool shaped = false, exact = false;
         std::optional<corosio::endpoint> peer;
-        std::unique_ptr<socks5::Request> request;
+        std::unique_ptr<net::ProxyAddress> request;
         // A single block is inline. Extra descriptors are only needed for
         // scatter/gather. No payload is copied into the coroutine frame.
         capy::mutable_buffer first;
@@ -270,13 +269,7 @@ namespace relay::plugin::tcp {
             a.port = target.port;
             std::copy_n(target.host, a.length, a.bytes.begin());
             if (!net::valid_proxy_address(a)) return false;
-            request = std::make_unique<socks5::Request>();
-            request->status = socks5::Status::accepted;
-            request->command = 1;
-            request->address_type = target.family == 4 ? 1 : target.family == 6 ? 4 : 3;
-            request->port = target.port;
-            request->address_length = a.length;
-            std::copy_n(a.bytes.begin(), a.length, request->address.begin());
+            request = std::make_unique<net::ProxyAddress>(a);
             return true;
         }
 

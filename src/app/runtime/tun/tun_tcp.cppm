@@ -1,6 +1,7 @@
 // TCP channel and flow handler for the routed TUN host.
 export module cli.tun_tcp;
 import std;
+import net.datagram_frame;
 import logging;
 import logging.cli;
 import net.connect_stage;
@@ -16,7 +17,6 @@ import rules;
 import sniff.route_tcp;
 import sniff.tcp;
 import sniff.tcp_io;
-import socks5;
 import tcp.connection;
 import tcp.engine;
 import tcp.table;
@@ -231,18 +231,17 @@ export namespace cli::tun_enabled {
 
             relay::Session session(host.routing.executor_context());
             host.routing.attach_session(session, std::move(*lease_opt));
-            socks5::Request req{};
-            req.status = socks5::Status::accepted;
+            net::ProxyAddress req{};
             req.port = ep->target.port;
             net::UdpEndpoint src_ep{};
             src_ep.port = ep->source.port;
             if constexpr (IsV6) {
-                req.address_type = 4; req.address_length = 16; src_ep.family = 6;
-                std::ranges::copy(ep->target.address, req.address.begin());
+                req.family = net::ProxyAddressFamily::ipv6; req.length = 16; src_ep.family = 6;
+                std::ranges::copy(ep->target.address, req.bytes.begin());
                 src_ep.address = ep->source.address;
             } else {
-                req.address_type = 1; req.address_length = 4; src_ep.family = 4;
-                std::ranges::copy(ep->target.address, req.address.begin());
+                req.family = net::ProxyAddressFamily::ipv4; req.length = 4; src_ep.family = 4;
+                std::ranges::copy(ep->target.address, req.bytes.begin());
                 std::ranges::copy(ep->source.address, src_ep.address.begin());
             }
             session.datagram_source = src_ep;

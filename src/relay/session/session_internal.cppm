@@ -4,6 +4,7 @@ import std;
 import capy;
 import corosio;
 import rules;
+import net.datagram_frame;
 import socks5;
 import :types;
 import :session_interface;
@@ -49,7 +50,7 @@ namespace relay::session_detail {
     };
 
     auto relay_pair(Session& session) -> capy::task<>;
-    auto ordered_connect(Session& session, io::io_context& context, socks5::Request const& request,
+    auto ordered_connect(Session& session, io::io_context& context, net::ProxyAddress const& request,
         std::span<std::uint8_t const> prefix, ConnectReply response, bool redirect_dns = false,
         bool dns_hijack_only = false, TcpSetupObserver const* observer = nullptr) -> capy::task<>;
     auto udp_associate(Session& session, io::io_context& context, rules::RouteProgram const& policy,

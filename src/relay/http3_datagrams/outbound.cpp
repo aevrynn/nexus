@@ -371,11 +371,10 @@ namespace relay {
                     co_return std::nullopt;
                 auto const& target = probe.plan->target;
                 auto const& name = probe.plan->tls_server_name;
-                auto family = target.address_type == 1 ? 4 : target.address_type == 4 ? 6 : 0;
-                if (target.address_length > target.address.size()) co_return std::nullopt;
-                auto host = std::span<std::uint8_t const>(target.address).first(target.address_length);
-                if (host.empty() || (!family && target.address_type != 3) ||
-                    (family && host.size() != (family == 4 ? 4 : 16))) {
+                auto family = target.family == net::ProxyAddressFamily::ipv4 ? 4
+                    : target.family == net::ProxyAddressFamily::ipv6 ? 6 : 0;
+                auto host = net::address_view(target).bytes;
+                if (!net::valid_proxy_address(target)) {
                     family = 0;
                     host = {reinterpret_cast<std::uint8_t const*>(name.data()), name.size()};
                 }

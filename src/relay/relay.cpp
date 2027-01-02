@@ -7,7 +7,6 @@ import dns.fakeip_shared;
 import config;
 import relay.plugin;
 import capy;
-import socks5;
 import rules;
 import rules.rule_input;
 import http.connect;
@@ -26,19 +25,7 @@ namespace relay {
             std::string(host)+":"+std::to_string(port);
         auto parsed=http::parse_destination_authority(authority);
         if (parsed.status!=http::ConnectStatus::accepted) return false;
-        socks5::Request target;
-        target.status=socks5::Status::accepted;
-        target.port=port;
-        if (parsed.kind==http::HostKind::domain) {
-            target.address_type=3;
-            target.address_length=static_cast<std::uint8_t>(parsed.host.size());
-            std::ranges::copy(parsed.host,target.address.begin());
-        } else {
-            target.address_type=parsed.kind==http::HostKind::ipv4 ? 1 : 4;
-            target.address_length=parsed.kind==http::HostKind::ipv4 ? 4 : 16;
-            std::ranges::copy_n(parsed.address.begin(),target.address_length,target.address.begin());
-        }
-        fixed_tcp_target=std::move(target);
+        fixed_tcp_target=http::connect_target(parsed);
         return true;
     }
 

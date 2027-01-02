@@ -7,7 +7,6 @@ import utility;
 import config;
 import relay.plugin;
 import rules;
-import socks5;
 import relay.dns_routing;
 import relay.dns_state;
 import relay.dns_backend;
@@ -184,7 +183,7 @@ export namespace relay {
         TrafficProtocol plugin_tcp = TrafficProtocol::plugin, plugin_udp = TrafficProtocol::plugin_udp;
         std::shared_ptr<KeyedDirectory> keyed_directory;
         std::shared_ptr<PluginTasks> plugin_tasks;
-        std::optional<socks5::Request> fixed_tcp_target;
+        std::optional<net::ProxyAddress> fixed_tcp_target;
         std::string fixed_unix_target;
         functional::move_only_function<void() noexcept> unix_listener_cleanup;
         std::atomic_bool drain_requested{false}, drain_complete{false};

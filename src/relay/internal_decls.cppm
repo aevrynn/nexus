@@ -6,7 +6,6 @@ import corosio;
 import config;
 import http.channel.config;
 import rules;
-import socks5;
 import dns.corosio_query;
 import dns.corosio_resolver;
 import dns.local_config;
@@ -126,7 +125,7 @@ namespace relay {
         OrderedTcpRequest() = default;
         OrderedTcpRequest(OrderedTcpRequest const&) = delete;
         auto operator=(OrderedTcpRequest const&) -> OrderedTcpRequest& = delete;
-        [[nodiscard]] auto prepare(Session&, socks5::Request const&) -> bool;
+        [[nodiscard]] auto prepare(Session&, net::ProxyAddress const&) -> bool;
         [[gnu::cold]] auto report_failure(TcpSetupObserver const* observer, Session const& session,
             sniff::TcpSniffer const& sniffer, rules::ProgramCursor const& cursor, bool redirected) const noexcept -> void {
             if (!observer) return;
@@ -197,12 +196,12 @@ namespace relay {
         capy::task<sniff::TcpReadResult> (*reader)(void*, sniff::TcpSniffer&, Clock::time_point) = nullptr,
         std::optional<std::span<std::uint8_t const>> first_override = {})
         -> capy::task<OrderedTcpResult>;
-    export auto route_ordered_stream_tcp(Session&, io::io_context&, socks5::Request const&, void*,
+    export auto route_ordered_stream_tcp(Session&, io::io_context&, net::ProxyAddress const&, void*,
         capy::task<sniff::TcpReadResult> (*)(void*, sniff::TcpSniffer&, Clock::time_point))
         -> capy::task<bool>;
     export enum class OrderedStreamResult { rejected, rejected_drop, connected, dns_handled };
     export using TcpDnsHandler = capy::task<bool> (*)(void*, std::span<std::uint8_t const>, Clock::time_point);
-    export auto route_ordered_stream_tcp(Session&, io::io_context&, socks5::Request const&, void*,
+    export auto route_ordered_stream_tcp(Session&, io::io_context&, net::ProxyAddress const&, void*,
         capy::task<sniff::TcpReadResult> (*)(void*, sniff::TcpSniffer&, Clock::time_point), TcpDnsHandler, TcpSetupObserver const* = nullptr)
         -> capy::task<OrderedStreamResult>;
     // Replay is single-use even if a tunnel write fails after a partial send.
@@ -239,10 +238,10 @@ namespace relay {
         std::span<std::uint8_t const> first, bool* first_sent, std::optional<std::size_t> rule,
         std::optional<std::string_view> tunnel_domain) -> capy::task<std::uint8_t>;
     auto dial(Session& session, io::io_context& context,
-        rules::RouteProgram const& policy, socks5::Request const& request, Clock::time_point limit = Clock::time_point::max(),
+        rules::RouteProgram const& policy, net::ProxyAddress const& request, Clock::time_point limit = Clock::time_point::max(),
         std::span<std::uint8_t const> first = {}, bool* first_sent = nullptr) -> capy::task<std::uint8_t>;
-    export auto dial_destination(Session&, io::io_context&, rules::RouteProgram const&, socks5::Request const&, Clock::time_point limit = Clock::time_point::max()) -> capy::task<std::uint8_t>;
-    export auto dial_destination(Session&, io::io_context&, rules::RouteProgram const&, socks5::Request const&, net::UdpEndpoint const&, Clock::time_point limit = Clock::time_point::max()) -> capy::task<std::uint8_t>;
+    export auto dial_destination(Session&, io::io_context&, rules::RouteProgram const&, net::ProxyAddress const&, Clock::time_point limit = Clock::time_point::max()) -> capy::task<std::uint8_t>;
+    export auto dial_destination(Session&, io::io_context&, rules::RouteProgram const&, net::ProxyAddress const&, net::UdpEndpoint const&, Clock::time_point limit = Clock::time_point::max()) -> capy::task<std::uint8_t>;
     auto forward_http(Session& session, io::io_context& context,
         rules::RouteProgram const& policy, std::string_view input) -> capy::task<>;
     auto make_listener_directory(plugin::Profile const&) -> std::shared_ptr<KeyedDirectory>;
@@ -252,7 +251,7 @@ namespace relay {
         KeyedDirectory* directory = nullptr) -> capy::task<>;
     auto serve_fixed_unix(Session&, io::io_context&, std::string_view) -> capy::task<>;
     auto serve_fixed_tcp(Session&, io::io_context&, rules::RouteProgram const&,
-        socks5::Request const&) -> capy::task<>;
+        net::ProxyAddress const&) -> capy::task<>;
     auto serve_redirect_dns(Session&, io::io_context&, std::span<std::uint8_t const>, Clock::time_point) -> capy::task<>;
     auto serve_transparent_tcp(Session&, io::io_context&, rules::RouteProgram const&, io::endpoint listener, bool tproxy,
         bool dns, TcpSetupObserver const*) -> capy::task<>;

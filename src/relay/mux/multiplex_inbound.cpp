@@ -13,7 +13,6 @@ import relay.session_quota;
 import net.datagram_frame;
 import net.stream_datagrams;
 import platform.stream_peer;
-import socks5;
 import :multiplex_session;
 #ifdef MCPP_FEATURE_STREAM_ADMISSION
 import :stream_admission;
@@ -120,7 +119,7 @@ namespace relay::admission {
                 co_return capy::results<>{};
             }
 
-            auto dial(this Children& self, Session& child, socks5::Request const& target, Incoming& in)
+            auto dial(this Children& self, Session& child, net::ProxyAddress const& target, Incoming& in)
                 -> capy::task<capy::results<std::uint8_t>> {
                 std::uint8_t code = 1;
                 if (child.ordered_tcp) {
@@ -160,12 +159,11 @@ namespace relay::admission {
                 if (d.network != NX_TCP || !d.port ||
                     !(d.family == 4 ? d.length == 4 : d.family == 6 ? d.length == 16 : !d.family && d.length))
                     co_return;
-                socks5::Request target;
-                target.status = socks5::Status::accepted;
-                target.address_type = d.family == 4 ? 1 : d.family == 6 ? 4 : 3;
-                target.address_length = d.length;
+                net::ProxyAddress target;
+                target.family = d.family == 4 ? net::ProxyAddressFamily::ipv4 : d.family == 6 ? net::ProxyAddressFamily::ipv6 : net::ProxyAddressFamily::domain;
+                target.length = d.length;
                 target.port = d.port;
-                std::copy_n(d.host, d.length, target.address.begin());
+                std::copy_n(d.host, d.length, target.bytes.begin());
                 child.begin_traffic(self.labels.tcp, target.port);
                 auto [signal, code, watched] = co_await capy::when_all(
                     self.dial(child, target, in), watch(child, stream));

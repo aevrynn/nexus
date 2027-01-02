@@ -2,9 +2,9 @@ module relay;
 import net.stream_relay;
 import :dns_internal;
 import std;
+import net.datagram_frame;
 import net.udp_socket;
 import rules;
-import socks5;
 import sniff.tcp;
 import sniff.tcp_io;
 import sniff.route_tcp;
@@ -317,12 +317,12 @@ namespace relay {
         co_return OrderedTcpResult{.stop=Stop::terminal,.code=code,.first_sent=first_sent,.deadline=deadline};
     }
 
-    auto route_ordered_stream_tcp(Session& session,corosio::io_context& context,socks5::Request const& request,void* client,
+    auto route_ordered_stream_tcp(Session& session,corosio::io_context& context,net::ProxyAddress const& request,void* client,
         capy::task<sniff::TcpReadResult> (*reader)(void*,sniff::TcpSniffer&,Clock::time_point)) -> capy::task<bool> {
         co_return (co_await route_ordered_stream_tcp(session,context,request,client,reader,nullptr))==OrderedStreamResult::connected;
     }
 
-    auto route_ordered_stream_tcp(Session& session,corosio::io_context& context,socks5::Request const& request,void* client,
+    auto route_ordered_stream_tcp(Session& session,corosio::io_context& context,net::ProxyAddress const& request,void* client,
         capy::task<sniff::TcpReadResult> (*reader)(void*,sniff::TcpSniffer&,Clock::time_point),TcpDnsHandler dns,TcpSetupObserver const* observer)
         -> capy::task<OrderedStreamResult> {
         using Result=OrderedStreamResult;

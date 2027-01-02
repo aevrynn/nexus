@@ -5,7 +5,6 @@ import capy;
 import corosio;
 import rules;
 import config;
-import socks5;
 import sniff.tcp;
 import sniff.tcp_io;
 import sniff.route_tcp;
@@ -102,7 +101,7 @@ namespace relay::admission {
                     co_return {sniff::TcpReadStop::io_error, accepted, std::make_error_code(std::errc::protocol_error)};
             }
         }
-        auto serve_ordered_tcp(Session& session, corosio::io_context& context, socks5::Request const& target,
+        auto serve_ordered_tcp(Session& session, corosio::io_context& context, net::ProxyAddress const& target,
                                Incoming& incoming) -> capy::task<bool> {
             if (session.transport_owner)
                 co_return co_await route_ordered_stream_tcp(session, context, target, &incoming, &sniff_plaintext);
@@ -183,11 +182,11 @@ namespace relay::admission {
                                            {profile.tcp, profile.udp}, destination);
                 co_return;
             }
-            socks5::Request target; target.status = socks5::Status::accepted;
-            target.address_type = destination.family == 4 ? 1
-                                : destination.family == 6 ? 4 : 3;
-            target.address_length = destination.length; target.port = destination.port;
-            std::copy_n(destination.host, destination.length, target.address.begin());
+            net::ProxyAddress target;
+            target.family = destination.family == 4 ? net::ProxyAddressFamily::ipv4
+                                : destination.family == 6 ? net::ProxyAddressFamily::ipv6 : net::ProxyAddressFamily::domain;
+            target.length = destination.length; target.port = destination.port;
+            std::copy_n(destination.host, destination.length, target.bytes.begin());
             session.begin_traffic(profile.tcp, target.port);
             if (session.ordered_tcp) {
                 session.handshake_deadline = deadline;

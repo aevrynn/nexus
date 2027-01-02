@@ -2,6 +2,7 @@ module;
 #include "../../../include/nexus/protocol_http.h"
 module relay:http_inbound_helpers;
 import std;
+import net.datagram_frame;
 import sniff.tcp_io;
 import config;
 import :http_stream;
@@ -21,7 +22,6 @@ import tls.corosio_server_handshake;
 import tls.corosio_application;
 import tls.byte_stream;
 import rules;
-import socks5;
 import sniff.tcp;
 import relay.stream_relay;
 import relay.session_quota;
@@ -55,7 +55,7 @@ namespace relay::http_inbound {
 
     template<class In>
     auto dial_target(Session& child, corosio::io_context& context, rules::RouteProgram const& policy,
-                           socks5::Request const& target, In& incoming) -> capy::task<std::uint8_t> {
+                           net::ProxyAddress const& target, In& incoming) -> capy::task<std::uint8_t> {
         if (child.ordered_tcp) {
             bool ok = co_await route_ordered_stream_tcp(child, context, target, &incoming, &sniff_stream<In>);
             co_return ok ? std::uint8_t{0} : std::uint8_t{1};

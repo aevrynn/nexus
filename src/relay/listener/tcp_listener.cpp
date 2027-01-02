@@ -1,5 +1,6 @@
 module relay;
 import std;
+import net.datagram_frame;
 import config.listen_types;
 import relay.session_quota;
 import relay.plugin;
@@ -207,12 +208,12 @@ namespace relay {
             if (!fixed_tcp_target && fixed_unix_target.empty()) return std::unexpected(std::make_error_code(std::errc::invalid_argument));
             if (fixed_tcp_target && fixed_tcp_target->port==endpoint.port()) {
                 auto const& target=*fixed_tcp_target;
-                auto bytes=std::span(target.address).first(target.address_length);
+                auto bytes=net::address_view(target).bytes;
                 auto same_address = endpoint.is_v6()
-                    ? (target.address_type == 4 && (endpoint.address().is_unspecified()
+                    ? (target.family == net::ProxyAddressFamily::ipv6 && (endpoint.address().is_unspecified()
                         ? (std::ranges::all_of(bytes.first(15), [](auto b) { return b == 0; }) && bytes[15] == 1)
                         : std::ranges::equal(bytes, endpoint.address().to_v6().to_bytes())))
-                    : (target.address_type == 1 && (endpoint.address().is_unspecified()
+                    : (target.family == net::ProxyAddressFamily::ipv4 && (endpoint.address().is_unspecified()
                         ? (bytes[0] == 127)
                         : std::ranges::equal(bytes, endpoint.address().to_v4().to_bytes())));
                 if (same_address) return std::unexpected(std::make_error_code(std::errc::invalid_argument));

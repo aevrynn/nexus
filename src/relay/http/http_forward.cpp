@@ -1,10 +1,10 @@
 module relay;
 import proxy.v5;
 import std;
+import net.datagram_frame;
 import capy;
 import corosio;
 import platform.socket_fast_io;
-import socks5;
 import rules;
 import http.connect;
 import sniff.tcp;
@@ -323,7 +323,7 @@ namespace relay {
 
         // The forward decoder retains and rewrites the original header. Sniff
         // only that complete prefix; replaying it would send a second request.
-        auto ordered_forward_dial(Session& session,io::io_context& context,socks5::Request const& request,
+        auto ordered_forward_dial(Session& session,io::io_context& context,net::ProxyAddress const& request,
             std::string_view header,std::span<std::uint8_t const> first,bool& first_sent) -> capy::task<std::uint8_t> {
             OrderedTcpRequest owner;
             if(!owner.prepare(session,request))co_return 1;
@@ -376,18 +376,7 @@ namespace relay {
             session.done = true;
             co_return;
         }
-        socks5::Request destination;
-        destination.status = socks5::Status::accepted;
-        destination.port = request.destination.port;
-        if (request.destination.kind == http::HostKind::domain) {
-            destination.address_type = 3;
-            destination.address_length = static_cast<std::uint8_t>(request.destination.host.size());
-            std::copy(request.destination.host.begin(), request.destination.host.end(), destination.address.begin());
-        } else {
-            destination.address_type = request.destination.kind == http::HostKind::ipv4 ? 1 : 4;
-            destination.address_length = request.destination.kind == http::HostKind::ipv4 ? 4 : 16;
-            std::copy(request.destination.address.begin(), request.destination.address.end(), destination.address.begin());
-        }
+        auto const destination = http::connect_target(request.destination);
         session.begin_traffic(TrafficProtocol::http_forward,destination.port);
         bool first_sent=false;
         auto first_wire=std::span(reinterpret_cast<std::uint8_t const*>(request.wire.data()),request.wire.size());

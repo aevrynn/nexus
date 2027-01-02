@@ -16,7 +16,6 @@ import platform.ip_address;
 import relay;
 import rules;
 import sniff.udp_quic;
-import socks5;
 import udp;
 import udp.route;
 import utility;
@@ -109,16 +108,6 @@ export namespace cli::tun_enabled {
                 if (error) break;
             }
             co_return sniff::QuicProbeResult{};
-        }
-
-        static auto udp_alias_request(net::UdpEndpoint const& alias) -> socks5::Request {
-            socks5::Request request;
-            request.status = socks5::Status::accepted;
-            request.port = alias.port;
-            request.address_type = alias.family == 4 ? 1 : 4;
-            request.address_length = alias.family == 4 ? 4 : 16;
-            std::copy_n(alias.address.begin(), request.address_length, request.address.begin());
-            return request;
         }
 
         struct UdpAliasTarget {
@@ -441,9 +430,10 @@ export namespace cli::tun_enabled {
             flow->global_outbound = cur_global;
             auto& session = flow->session;
             host.routing.attach_session(session, std::move(*permit), std::move(cur_snap));
-            auto translated = dns::translate_fakeip_request(*session.fakeip, udp_alias_request(alias), session.fakeip_view);
-            if (!translated || !translated->target) { (void)bridge.complete(id, token, false, now); return; }
-            session.fakeip_target = std::move(translated->target);
+            auto target = dns::acquire_fakeip_target(*session.fakeip,
+                std::span(alias.address).first(alias.family == 4 ? 4 : 16), session.fakeip_view);
+            if (!target || !*target) { (void)bridge.complete(id, token, false, now); return; }
+            session.fakeip_target = std::move(*target);
             session.datagram_source = source;
             session.ingress = ingress;
             session.source_interface = host.device_name();
