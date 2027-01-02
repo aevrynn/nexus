@@ -25,10 +25,8 @@ export namespace control_api::http_detail {
             out += '}';
         };
         constexpr auto in = "\"inbound\"", outbound = "\"outbound\"";
-        constexpr auto both = "\"inbound\",\"outbound\"";
         add("direct", outbound);
         add("block", outbound);
-        add("socks5", both);
         add("http-connect", outbound);
         add("mixed", in);
         add("http", in);
