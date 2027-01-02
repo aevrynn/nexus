@@ -1,5 +1,6 @@
 export module http2.server_streams;
 import std;
+import containers.flat_hash_map;
 import http2.client_types;
 import http2.client_state;
 import http2.headers;
@@ -15,14 +16,21 @@ export namespace http2 {
     };
 
     namespace detail {
+        struct PendingTrailers {
+            std::vector<Header> fields;
+            std::size_t charge = 0;
+        };
+
         struct StreamingServerPolicy : ClientPolicy {
             using Parent=ClientPolicy;
             using Parent::Parent;
+            containers::FlatHashMap<std::int32_t, PendingTrailers> pending_trailers;
             std::deque<StreamTicket> ready_accept;
             std::deque<std::uint32_t> pending_reclaim;
             bool reclaim_scan_needed=false;
             auto cleanup() noexcept -> void {
                 Parent::cleanup();
+                pending_trailers.clear();
                 ready_accept.clear();
                 pending_reclaim.clear();
                 reclaim_scan_needed=false;
@@ -112,9 +120,37 @@ export namespace http2 {
                 }
                 return 0;
             }
+            auto drop_trailers(std::int32_t id) noexcept -> void {
+                auto pending = pending_trailers.find(id);
+                if (pending == pending_trailers.end()) return;
+                this->sub_charge(pending->second.charge);
+                pending_trailers.erase(pending);
+            }
+
+            template<class Core>
+            auto provide(Core& core, std::int32_t id, std::uint8_t* output, std::size_t size,
+                std::uint32_t* flags, h2::nghttp2_data_source* source) noexcept -> h2::nghttp2_ssize {
+                auto result = Parent::provide(core, id, output, size, flags, source);
+                if (result < 0 || !(*flags & h2::NGHTTP2_DATA_FLAG_EOF) || pending_trailers.empty())
+                    return result;
+                auto pending = pending_trailers.find(id);
+                if (pending == pending_trailers.end()) return result;
+                auto fields = std::move(pending->second.fields);
+                drop_trailers(id);
+                std::array<h2::nghttp2_nv, 100> wire;
+                std::ranges::transform(fields, wire.begin(), [](auto const& field) {
+                    return Core::nv(field.name, field.value);
+                });
+                *flags |= h2::NGHTTP2_DATA_FLAG_NO_END_STREAM;
+                auto code = h2::nghttp2_submit_trailer(core.native(), id, wire.data(), fields.size());
+                if (code) return this->core_fail(CoreError::http2, code);
+                return result;
+            }
+
             template<class Core>
             auto closed(Core& core,std::int32_t id,std::uint32_t code) noexcept -> int {
                 auto idx=this->find_slot(id);
+                drop_trailers(id);
                 auto rc=Parent::closed(core,id,code);
                 if (!rc && idx && *idx<this->slots.size()) {
                     auto const& slot=this->slots[*idx];
@@ -341,6 +377,51 @@ export namespace http2 {
             return provide_data(ticket, data, true);
         }
 
+        // Publish final response headers after all accepted DATA. The
+        // caller's views are copied before this call returns.
+        auto finish_with_trailers(StreamTicket ticket, std::span<FieldView const> fields) noexcept
+            -> std::expected<void, ClientFailure> {
+            auto* stream = active_stream(ticket);
+            if (!stream || !core_.usable() || stream->closed || stream->failure ||
+                !state().slots[ticket.slot].responded || stream->end_requested) return error();
+            if (fields.empty() || fields.size() > state().limits.header_fields) return error(ClientError::limit);
+
+            auto limit = state().limits.header_bytes;
+            std::size_t bytes = 0;
+            for (auto [name, value] : fields) {
+                if (name.empty() || name.starts_with(':') || name == "content-length")
+                    return error(ClientError::headers);
+                if (name.size() > limit - bytes || value.size() > limit - bytes - name.size() ||
+                    32 > limit - bytes - name.size() - value.size()) return error(ClientError::limit);
+                bytes += name.size() + value.size() + 32;
+            }
+            auto records = fields.size() * sizeof(Header);
+            if (records > std::numeric_limits<std::size_t>::max() - bytes) return error(ClientError::limit);
+            auto charge = bytes + records;
+            if (charge > core_.available()) return error(ClientError::limit);
+            try {
+                detail::PendingTrailers pending{.charge = charge};
+                pending.fields.reserve(fields.size());
+                for (auto [name, value] : fields)
+                    pending.fields.push_back({std::string(name), std::string(value)});
+                state().pending_trailers.emplace(ticket.id, std::move(pending));
+            } catch (...) { return error(ClientError::allocation); }
+            state().add_charge(charge);
+            stream->end_requested = true;
+            if (stream->deferred) {
+                auto code = detail::h2::nghttp2_session_resume_data(core_.native(), ticket.id);
+                if (code) {
+                    state().drop_trailers(ticket.id);
+                    stream->end_requested = false;
+                    state().core_fail(detail::CoreError::http2, code);
+                    stop_native(*core_.failure());
+                    return std::unexpected(ClientFailure{ClientError::http2, code, ticket.id});
+                }
+                stream->deferred = false;
+            }
+            return {};
+        }
+
         auto tx_consumed(StreamTicket ticket) noexcept -> std::expected<bool,ClientFailure> {
             auto stream=active_stream(ticket);
             if (!stream || !core_.usable()) return error();
@@ -380,6 +461,7 @@ export namespace http2 {
                     return;
                 }
                 state().release_stream_body(*stream);
+                state().drop_trailers(ticket.id);
             }
             auto& slot=state().slots[ticket.slot];
             slot.accepted=false;
