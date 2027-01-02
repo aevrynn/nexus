@@ -55,7 +55,7 @@ export namespace config {
     };
     struct InboundMultiplexConfig {
         bool enabled = false;
-        std::string library;
+        std::vector<std::string> libraries;
         kdl::OptionBlock options;
         auto operator==(InboundMultiplexConfig const&) const -> bool = default;
     };

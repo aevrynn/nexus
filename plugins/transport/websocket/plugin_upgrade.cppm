@@ -121,23 +121,34 @@ namespace {
     }
 
 
-    auto prepare(nx_websocket_upgrade_options const* input, std::uint32_t* max_early) noexcept -> void* {
-        if (!input || !max_early) return nullptr;
-        auto const& options = input->http;
-        if ((!options.authority.data && options.authority.size) || !options.path.data ||
-            (!options.headers && options.header_count) || options.header_count > max_extra_fields ||
-            (!input->early_header.data && input->early_header.size)) return nullptr;
+    auto prepare(nx_http_upgrade_options const* options, std::uint32_t* max_early) noexcept -> void* {
+        if (!options || !max_early) return nullptr;
         try {
-            std::vector<Field> headers;
-            headers.reserve(options.header_count);
-            for (auto const& field : std::span(options.headers, options.header_count)) {
-                if (!field.name.data || (!field.value.data && field.value.size)) return nullptr;
-                headers.push_back({std::string(view(field.name)), std::string(view(field.value))});
+            std::optional<std::uint32_t> early;
+            std::string_view early_header;
+            auto fields = http::upgrade_fields(*options, [&](std::string_view name, std::span<nx_option_value const> args) {
+                if (args.size() != 1 || args.front().tag.data) return false;
+                auto const& arg = args.front();
+                if (name == "max-early-data" && !early) {
+                    if (arg.kind == NX_OPTION_UINT && arg.u64 <= max_ws_early_data_bytes)
+                        early = static_cast<std::uint32_t>(arg.u64);
+                    else if (arg.kind == NX_OPTION_INT && arg.i64 >= 0 && arg.i64 <= max_ws_early_data_bytes)
+                        early = static_cast<std::uint32_t>(arg.i64);
+                    return early.has_value();
+                }
+                if (name != "early-data-header-name" || !early_header.empty() || arg.kind != NX_OPTION_STRING ||
+                    !arg.text.data || !arg.text.size) return false;
+                early_header = {arg.text.data, arg.text.size};
+                return true;
+            });
+            if (!fields) return nullptr;
+            auto prepare_profile = options->client ? Profile::client : Profile::server;
+            auto profile = prepare_profile(fields->authority, fields->path, fields->headers, true, early, early_header);
+            if (!profile) {
+                if (profile.error() == Status::path) nx_options_error(options->options, "path");
+                if (profile.error() == Status::host) nx_options_error(options->options, "host");
+                return nullptr;
             }
-            auto prepare_profile = options.client ? Profile::client : Profile::server;
-            auto profile = prepare_profile(view(options.authority), view(options.path), headers, true,
-                input->max_early_data, view(input->early_header));
-            if (!profile) return nullptr;
             auto result = std::make_unique<Profile>(std::move(*profile));
             constexpr std::size_t key_header_overhead = 80;
             auto header_name = result->effective_early_data_header();
@@ -262,12 +273,12 @@ namespace {
 }
 
 export namespace nexus::websocket_wire {
-    extern nx_websocket_upgrade_v1 const upgrade;
+    extern nx_websocket_upgrade_v2 const upgrade;
 }
 
 module :private;
 
 namespace nexus::websocket_wire {
-    nx_websocket_upgrade_v1 const upgrade{NX_WEBSOCKET_UPGRADE_ABI, sizeof(nx_websocket_upgrade_v1),
+    nx_websocket_upgrade_v2 const upgrade{NX_WEBSOCKET_UPGRADE_ABI, sizeof(nx_websocket_upgrade_v2),
         prepare, release, offer, accept, release_output, service};
 }

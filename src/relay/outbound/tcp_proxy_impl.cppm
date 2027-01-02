@@ -337,6 +337,15 @@ namespace relay::tcp_proxy_detail {
             (config.protocol == config::TcpProxyProtocol::http_connect && config.username.contains(':')))
             return std::unexpected("invalid TCP proxy authentication");
         plugin::Handle handle;
+#ifdef NEXUS_PLUGIN_TLS
+        std::unique_ptr<httpupgrade::Profile> transport;
+        if (config.transport) {
+            auto const& authority = config.tls ? config.tls->server_name : config.host;
+            auto compiled = transport_detail::compile_httpupgrade(*config.transport, true, authority);
+            if (!compiled) return std::unexpected(std::move(compiled.error()));
+            transport = std::make_unique<httpupgrade::Profile>(std::move(*compiled));
+        }
+#endif
         if (config.plugin) {
             auto const& tls = config.tls;
             auto loaded = plugin::load(*config.plugin, false, config.udp, tls.has_value(),
@@ -345,7 +354,10 @@ namespace relay::tcp_proxy_detail {
             handle = std::move(*loaded);
             auto check = check_stream_constraints(handle->requirements, {
                 .tls = tls.has_value(), .tls13 = tls && tls->fingerprint != config::TlsFingerprint::tls12,
-                .upgrade = bool(config.transport), .websocket = config.transport && config.transport->websocket,
+                .upgrade = bool(config.transport),
+#ifdef NEXUS_PLUGIN_TLS
+                .framed_upgrade = transport && transport->framed(),
+#endif
                 .http_tunnel = bool(config.http_tunnel), .channel = bool(config.http_channel),
                 .multiplex = config.multiplex && config.multiplex->enabled,
                 .masked = config.finalmask && config.finalmask->has_tcp()
@@ -393,7 +405,7 @@ namespace relay::tcp_proxy_detail {
         auto make = [&]() -> std::expected<TunnelFactory, std::string> {
 #ifdef NEXUS_PLUGIN_TLS
             if (config.tls && !(profile->plugin_profile && profile->plugin_profile->exchange))
-                return prepare_secure(std::move(profile), config, dns_available);
+                return prepare_secure(std::move(profile), config, std::move(transport), dns_available);
             if (config.transport || config.finalmask) {
                 profile->plain = std::make_unique<PlainTransport>();
                 if (config.finalmask) {
@@ -402,11 +414,7 @@ namespace relay::tcp_proxy_detail {
                     if (!transform) return std::unexpected(std::move(transform.error()));
                     profile->plain->transform = std::move(*transform);
                 }
-                if (config.transport) {
-                    auto hu = transport_detail::compile_httpupgrade(*config.transport, true, config.host);
-                    if (!hu) return std::unexpected(std::move(hu.error()));
-                    profile->plain->upgrade = std::make_unique<httpupgrade::Profile>(std::move(*hu));
-                }
+                profile->plain->upgrade = std::move(transport);
             }
 #else
             if (config.tls || config.transport || config.http_tunnel || config.finalmask)

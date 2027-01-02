@@ -12,7 +12,7 @@ import capy;
 export namespace websocket {
     using Clock = std::chrono::steady_clock;
     using UpgradeFailure = httpupgrade::Status;
-    using Handshake = nx_websocket_upgrade_v1;
+    using Handshake = nx_websocket_upgrade_v2;
     struct UpgradeReady {
         std::size_t prefetched = 0;
         std::vector<std::uint8_t> early_data;

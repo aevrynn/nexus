@@ -14,7 +14,8 @@ namespace relay::tcp_proxy_detail {
         quic_ech::Profile ech;
         std::unique_ptr<httpupgrade::Profile> transport;
     };
-    auto prepare_secure(std::unique_ptr<BasicTcpProxyProfile<SecureProfile>>, config::TcpProxyOutbound const&, bool dns_available)
+    auto prepare_secure(std::unique_ptr<BasicTcpProxyProfile<SecureProfile>>, config::TcpProxyOutbound const&,
+                        std::unique_ptr<httpupgrade::Profile>, bool dns_available)
         -> std::expected<TunnelFactory, std::string>;
     auto secure_factory(std::unique_ptr<BasicTcpProxyProfile<SecureProfile>> profile) -> TunnelFactory;
 }

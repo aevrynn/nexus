@@ -23,7 +23,8 @@ import tls.fingerprint;
 
 namespace relay::tcp_proxy_detail {
     auto prepare_secure(std::unique_ptr<BasicTcpProxyProfile<SecureProfile>> p,
-                        config::TcpProxyOutbound const& cfg, bool dns_available)
+                        config::TcpProxyOutbound const& cfg, std::unique_ptr<httpupgrade::Profile> transport,
+                        bool dns_available)
         -> std::expected<TunnelFactory, std::string> {
         auto const& source = *cfg.tls;
         auto const* tunnel = cfg.http_tunnel ? &*cfg.http_tunnel : nullptr;
@@ -34,12 +35,6 @@ namespace relay::tcp_proxy_detail {
             return std::unexpected("transport requires ALPN " + std::string(alpn));
         auto ech = quic_ech::Profile::load(source.ech, source.server_name, dns_available);
         if (!ech) return std::unexpected(std::move(ech.error()));
-        std::unique_ptr<httpupgrade::Profile> transport;
-        if (cfg.transport) {
-            auto compiled = transport_detail::compile_httpupgrade(*cfg.transport, true, source.server_name);
-            if (!compiled) return std::unexpected(std::move(compiled.error()));
-            transport = std::make_unique<httpupgrade::Profile>(std::move(*compiled));
-        }
         net::StreamTransformProfile transform;
         if (cfg.finalmask) {
             if (!cfg.finalmask->has_tcp()) return std::unexpected("missing stream transform options");

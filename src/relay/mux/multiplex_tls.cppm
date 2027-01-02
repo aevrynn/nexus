@@ -89,7 +89,7 @@ namespace relay::multiplex {
             if (!profile.transport && self.direct_) (void)application.try_enable_ktls();
 #endif
             auto& stream = self.stream_.emplace(application);
-            if (profile.transport && !co_await transport_detail::handshake_ws_or_hu(stream, *profile.transport, deadline))
+            if (profile.transport && !co_await transport_detail::handshake_upgrade(stream, *profile.transport, deadline))
                 co_return fail();
             co_return Result::connected;
         }

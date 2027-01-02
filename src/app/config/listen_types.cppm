@@ -61,12 +61,9 @@ export namespace config {
         auto operator==(CarrierTransforms const&) const noexcept -> bool = default;
     };
     struct HttpUpgradeTransport {
-        struct Header { std::string name, value; };
-        std::string host, path = "/";
-        std::vector<Header> headers;
-        bool websocket = false;
-        std::uint32_t max_early_data = 0;
-        std::string early_data_header_name;
+        std::string library;
+        kdl::OptionBlock options;
+        auto operator==(HttpUpgradeTransport const&) const -> bool = default;
     };
     struct HttpTunnelTransport {
         std::string library;

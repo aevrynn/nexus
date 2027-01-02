@@ -141,9 +141,9 @@ export namespace cli::mesh_endpoint::driver {
             if (use_websocket) {
                 auto loaded = relay::plugin_descriptor("module:websocket", {}, NX_TRANSPORT);
                 if (!loaded || plan.output_capacity > 65535) co_return NX_TASK_FAILED;
-                nx_websocket_upgrade_options options{
-                    .http = {.authority = {plan.authority.data, plan.authority.size},
-                             .path = {plan.path.data, plan.path.size}, .client = 1},
+                nx_http_upgrade_options options{
+                    .authority = {plan.authority.data, plan.authority.size},
+                    .path = {plan.path.data, plan.path.size}, .client = 1,
                 };
                 auto requested = httpupgrade::Profile::bind_websocket(nx_protocol_websocket(*loaded),
                     nx_protocol_websocket_upgrade(*loaded), options);

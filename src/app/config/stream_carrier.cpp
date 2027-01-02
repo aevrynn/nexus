@@ -156,8 +156,7 @@ namespace config {
             result.plugin->structured_options = std::move(options);
         }
         if (!port) return error("stream requires a listener");
-        if (!tls && (profile.http_tunnel || (profile.transport && profile.transport->websocket)))
-            return error("gRPC and WebSocket listeners require authenticated TLS");
+        if (!tls && profile.http_tunnel) return error("HTTP tunnel listeners require TLS");
         if (profile.http_channel && profile.multiplex && profile.multiplex->enabled)
             return error("HTTP channel listener cannot use nested multiplexing");
         if (profile.http_channel && profile.http_channel->endpoint.version == http::channel::HttpVersion::http3 &&

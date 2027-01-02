@@ -8,6 +8,7 @@ import std;
 import httpupgrade;
 import httpupgrade.stream;
 import relay.module_loader;
+import relay.plugin_options;
 #ifdef NEXUS_PLUGIN_TLS
 import platform.wall_clock;
 import net.unified_stream;
@@ -43,37 +44,34 @@ namespace relay::transport_detail {
 #endif
     inline auto compile_httpupgrade(HttpUpgradeTransport const& cfg, bool client, std::string_view fallback_host)
         -> std::expected<httpupgrade::Profile, std::string> {
-        auto host = cfg.host.empty() && client ? fallback_host : std::string_view(cfg.host);
-        std::array<nx_http_field, httpupgrade::max_extra_fields> fields;
-        if (cfg.headers.size() > fields.size()) return std::unexpected("too many HTTP Upgrade headers");
-        std::ranges::transform(cfg.headers, fields.begin(), [](auto const& header) {
-            return nx_http_field{{header.name.data(), header.name.size()}, {header.value.data(), header.value.size()}};
-        });
+        auto module = relay::plugin_descriptor(cfg.library, {}, NX_TRANSPORT);
+        if (!module) return std::unexpected(std::move(module.error()));
+        auto* upgrade = nx_protocol_http_upgrade(*module);
+        auto* framed_upgrade = nx_protocol_websocket_upgrade(*module);
+        if (bool(upgrade) == bool(framed_upgrade))
+            return std::unexpected("transport must supply exactly one HTTP upgrade role");
+        plugin::Options fields;
+        if (auto assigned = fields.assign(cfg.options); !assigned)
+            return std::unexpected(std::move(assigned.error()));
         nx_http_upgrade_options options{
-            .authority = {host.data(), host.size()},
-            .path = {cfg.path.data(), cfg.path.size()},
-            .headers = fields.data(),
-            .header_count = cfg.headers.size(),
+            .authority = {fallback_host.data(), fallback_host.size()},
+            .options = fields.get(),
             .client = static_cast<std::uint8_t>(client),
         };
-        auto module = relay::plugin_descriptor(cfg.websocket ? "module:websocket" : "module:httpupgrade", {}, NX_TRANSPORT);
-        if (!module) return std::unexpected(std::move(module.error()));
-        if (cfg.websocket) {
-            auto profile = httpupgrade::Profile::bind_websocket(nx_protocol_websocket(*module),
-                nx_protocol_websocket_upgrade(*module), {options,
-                    {cfg.early_data_header_name.data(), cfg.early_data_header_name.size()}, cfg.max_early_data});
-            if (!profile) return std::unexpected("invalid WebSocket transport profile");
-            return std::move(*profile);
+        auto profile = upgrade ? httpupgrade::Profile::bind(upgrade, options)
+            : httpupgrade::Profile::bind_websocket(nx_protocol_websocket(*module), framed_upgrade, options);
+        if (!profile) {
+            auto field = fields.error();
+            return std::unexpected(field.empty() ? "HTTP upgrade transport rejected its options"
+                                                 : "invalid HTTP upgrade option: " + field);
         }
-        auto profile = httpupgrade::Profile::bind(nx_protocol_http_upgrade(*module), options);
-        if (!profile) return std::unexpected("invalid HTTP Upgrade transport profile");
         return std::move(*profile);
     }
 
     template<class Stream>
-    auto handshake_ws_or_hu(Stream& stream, httpupgrade::Profile const& profile, Clock::time_point deadline)
+    auto handshake_upgrade(Stream& stream, httpupgrade::Profile const& profile, Clock::time_point deadline)
         -> capy::task<bool> {
-        if (profile.websocket()) {
+        if (profile.framed()) {
             auto ws = co_await stream.activate_websocket(profile, deadline);
             co_return ws.has_value();
         }

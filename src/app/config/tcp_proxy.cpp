@@ -333,8 +333,7 @@ namespace config {
                 (!result.tls || result.tls->authentication || result.tls->tls_fragment.enabled ||
                  result.tls->tls_fragment.record_fragment)) return error("HTTP/3 channel requires ordinary TLS");
         }
-        if (!result.tls && (result.http_tunnel || (result.transport && result.transport->websocket)))
-            return error("gRPC and WebSocket require authenticated TLS");
+        if (!result.tls && result.http_tunnel) return error("HTTP tunnels require TLS");
         if (result.tls && (result.transport || result.http_tunnel)) {
             auto const& protocols = result.tls->alpn;
             if (!protocols.empty() && !std::ranges::contains(protocols, result.http_tunnel ? "h2" : "http/1.1"))

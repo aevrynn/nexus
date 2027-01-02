@@ -8,7 +8,7 @@ namespace relay {
         bool tls = false;
         bool tls13 = false;
         bool upgrade = false;
-        bool websocket = false;
+        bool framed_upgrade = false;
         bool http_tunnel = false;
         bool channel = false;
         bool multiplex = false;
@@ -40,12 +40,12 @@ namespace relay {
             return std::unexpected("plugin is incompatible with multiplexing");
         if ((requirements & NX_REQUIRE_NO_FINALMASK) && carrier.masked)
             return std::unexpected("plugin is incompatible with FinalMask");
-        if ((requirements & NX_REQUIRE_NO_WEBSOCKET) && carrier.websocket)
-            return std::unexpected("plugin is incompatible with WebSocket");
+        if ((requirements & NX_REQUIRE_NO_WEBSOCKET) && carrier.framed_upgrade)
+            return std::unexpected("plugin is incompatible with framed HTTP upgrades");
         if ((carrier.http_tunnel && (carrier.upgrade || carrier.channel)) || (carrier.upgrade && carrier.channel))
             return std::unexpected("choose one stream transport");
-        if ((carrier.http_tunnel || carrier.websocket) && !carrier.tls)
-            return std::unexpected("HTTP tunnels and WebSocket require TLS");
+        if ((carrier.http_tunnel || carrier.framed_upgrade) && !carrier.tls)
+            return std::unexpected("HTTP tunnels and framed HTTP upgrades require TLS");
         return {};
     }
 }

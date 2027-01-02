@@ -142,7 +142,9 @@ export namespace websocket {
                 std::array<std::uint8_t, NX_WEBSOCKET_PREFIX> scratch;
                 auto input = std::span(rx_buf_.get() + rx_pos_, rx_len_ - rx_pos_);
                 Frame result{};
-                auto inspected = codec_.inspect(input.data(), input.size(), client_, &result);
+                auto flags = (client_ ? NX_WEBSOCKET_CLIENT : 0u) | (fragmented_ ? NX_WEBSOCKET_FRAGMENTED : 0u) |
+                    (accept_text_ ? NX_WEBSOCKET_ACCEPT_TEXT : 0u) | (stream_fin_ ? NX_WEBSOCKET_STREAM_FIN : 0u);
+                auto inspected = codec_.inspect(input.data(), input.size(), flags, &result);
                 if (inspected == 0) {
                     if (!result.prefix || result.prefix > input.size() || result.prefix > scratch.size())
                         co_return fail(ByteStreamError::protocol);
@@ -158,7 +160,7 @@ export namespace websocket {
                     auto more = co_await exact(std::span(scratch).subspan(copied, result.prefix - copied), deadline, policy);
                     if (!more) co_return fail(more.error());
                     copied += *more;
-                    inspected = codec_.inspect(scratch.data(), copied, client_, &result);
+                    inspected = codec_.inspect(scratch.data(), copied, flags, &result);
                     if (inspected == 1 && (result.prefix <= copied || result.prefix > scratch.size()))
                         co_return fail(ByteStreamError::protocol);
                 }
@@ -209,9 +211,9 @@ export namespace websocket {
                     co_await std::move(operation);
                 if (error) co_return false;
                 if (close_sent_) co_return true;
-                if (opcode==8) close_sent_=output_closed_=true;
+                if (opcode==NX_WEBSOCKET_CLOSE) close_sent_=output_closed_=true;
                 if (!co_await emit(opcode,payload,deadline)) co_return false;
-                if (opcode==8) co_return co_await lower_.close_output(deadline);
+                if (opcode==NX_WEBSOCKET_CLOSE) co_return co_await lower_.close_output(deadline);
                 co_return true;
             }
 
@@ -254,7 +256,7 @@ export namespace websocket {
                 }
                 while (!data.empty()) {
                     auto size=std::min<std::size_t>(data.size(),16384);
-                    if (!co_await emit(2,data.first(size),deadline)) co_return false;
+                    if (!co_await emit(NX_WEBSOCKET_BINARY,data.first(size),deadline)) co_return false;
                     data=data.subspan(size);
                 }
                 co_return true;
@@ -265,7 +267,7 @@ export namespace websocket {
                 auto [error,lock]=deadline ? co_await corosio::timeout(std::move(operation),*deadline) :
                     co_await std::move(operation);
                 if (error || output_closed_ || pending_upgrade_ || upgrade_failed_) co_return false;
-                co_return co_await emit(2,data,deadline);
+                co_return co_await emit(NX_WEBSOCKET_BINARY,data,deadline);
             }
 
             auto close_output(ApplicationDeadline deadline) -> capy::task<bool> {
@@ -280,9 +282,9 @@ export namespace websocket {
                 output_closed_=true;
                 // A WebSocket Close ends both directions. A negotiated empty
                 // binary message ends only this byte-stream direction.
-                if (stream_fin_ && !input_closed_) co_return co_await emit(2,{},deadline);
+                if (stream_fin_ && !input_closed_) co_return co_await emit(NX_WEBSOCKET_BINARY,{},deadline);
                 close_sent_=true;
-                if (!co_await emit(8,normal_close,deadline)) co_return false;
+                if (!co_await emit(NX_WEBSOCKET_CLOSE,normal_close,deadline)) co_return false;
                 co_return co_await lower_.close_output(deadline);
             }
 
@@ -311,14 +313,14 @@ export namespace websocket {
                 while (!remaining_) {
                     auto frame=co_await header(deadline,policy);
                     if (!frame) co_return std::unexpected(frame.error());
-                    if (frame->opcode==0 || frame->opcode==2 || (accept_text_ && frame->opcode==1)) {
-                        if (fragmented_!=(frame->opcode==0)) co_return fail(ByteStreamError::protocol);
-                        if (stream_fin_ && frame->opcode==2 && frame->final && !frame->payload) {
-                            input_closed_=true;
-                            if (output_closed_ && !co_await control(8,normal_close,control_deadline(deadline,policy)))
-                                co_return fail(ByteStreamError::io);
-                            co_return 0;
-                        }
+                    if (frame->action == NX_WEBSOCKET_END_INPUT) {
+                        if (frame->payload) co_return fail(ByteStreamError::protocol);
+                        input_closed_=true;
+                        if (output_closed_ && !co_await control(NX_WEBSOCKET_CLOSE,normal_close,control_deadline(deadline,policy)))
+                            co_return fail(ByteStreamError::io);
+                        co_return 0;
+                    }
+                    if (frame->action == NX_WEBSOCKET_PAYLOAD) {
                         fragmented_=!frame->final;
                         remaining_=frame->payload;
                         position_=0;
@@ -333,24 +335,24 @@ export namespace websocket {
                         }
                         continue;
                     }
-                    if (frame->opcode<8 || frame->opcode>10) co_return fail(ByteStreamError::protocol);
                     std::array<std::uint8_t,125> buffer;
+                    if (frame->payload > buffer.size()) co_return fail(ByteStreamError::protocol);
                     auto payload=std::span(buffer).first(frame->payload);
                     if (!payload.empty()) {
                         auto read=co_await exact(payload,deadline,policy);
                         if (!read) co_return fail(read.error());
-                        if (!client_) codec_.mask(payload.data(), payload.data(), payload.size(), frame->mask, 0);
+                        if (frame->masked) codec_.mask(payload.data(), payload.data(), payload.size(), frame->mask, 0);
                     }
-                    if (frame->opcode==8) {
+                    if (frame->action == NX_WEBSOCKET_REPLY_CLOSE) {
                         if (!codec_.valid_close(payload.data(), payload.size())) co_return fail(ByteStreamError::protocol);
-                        if (!co_await control(8,payload,control_deadline(deadline,policy))) co_return fail(ByteStreamError::io);
+                        if (!co_await control(NX_WEBSOCKET_CLOSE,payload,control_deadline(deadline,policy))) co_return fail(ByteStreamError::io);
                         input_closed_=true;
                         co_return 0;
                     }
-                    if (frame->opcode==9) {
-                        auto answered=co_await control(10,payload,control_deadline(deadline,policy));
+                    if (frame->action == NX_WEBSOCKET_REPLY_PONG) {
+                        auto answered=co_await control(NX_WEBSOCKET_PONG,payload,control_deadline(deadline,policy));
                         if (!answered) co_return fail(ByteStreamError::io);
-                    }
+                    } else if (frame->action != NX_WEBSOCKET_IGNORE) co_return fail(ByteStreamError::protocol);
                 }
                 auto const want=static_cast<std::size_t>(std::min<std::uint64_t>(remaining_,output.size()));
                 std::size_t got=0;

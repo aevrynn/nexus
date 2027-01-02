@@ -34,13 +34,6 @@ export namespace cli {
         constexpr auto same_opt = [](auto const& a, auto const& b, auto cmp) noexcept -> bool {
             return bool(a) == bool(b) && (!a || cmp(*a, *b));
         };
-        inline auto same_http_upgrade(config::HttpUpgradeTransport const& a, config::HttpUpgradeTransport const& b) noexcept -> bool {
-            return a.host == b.host && a.path == b.path && a.websocket == b.websocket &&
-                a.max_early_data == b.max_early_data && a.early_data_header_name == b.early_data_header_name &&
-                std::ranges::equal(a.headers, b.headers, [](auto const& x, auto const& y) noexcept {
-                    return x.name == y.name && x.value == y.value;
-                });
-        }
         inline auto same_outbound(config::QuicAppOutbound const& a, config::QuicAppOutbound const& b)
             noexcept -> bool { return a == b; }
         inline auto same_outbound(config::Http3TunnelPlan const& a, config::Http3TunnelPlan const& b)
@@ -50,7 +43,7 @@ export namespace cli {
             return a.plugin == b.plugin && a.protocol == b.protocol && a.udp == b.udp &&
                 a.http_version == b.http_version && a.multiplex == b.multiplex &&
                 a.finalmask == b.finalmask && a.http_channel == b.http_channel &&
-                same_opt(a.transport, b.transport, same_http_upgrade) && same_opt(a.http_tunnel, b.http_tunnel, std::equal_to<>{}) &&
+                same_opt(a.transport, b.transport, std::equal_to<>{}) && same_opt(a.http_tunnel, b.http_tunnel, std::equal_to<>{}) &&
                 a.connection_rotation_ms == b.connection_rotation_ms && a.max_sessions == b.max_sessions &&
                 a.handshake_timeout_ms == b.handshake_timeout_ms && a.idle_timeout_ms == b.idle_timeout_ms &&
                 a.native_bytes == b.native_bytes && a.tls == b.tls && a.host == b.host &&

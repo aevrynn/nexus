@@ -8,7 +8,7 @@ export namespace nexus::upgrade_wire {
     inline constexpr std::size_t max_ws_early_header_line_bytes=12288;
     inline constexpr std::string_view default_ws_early_data_header="Sec-WebSocket-Protocol";
     enum class Status { incomplete,accepted,malformed,too_large,method,path,host,upgrade,body,status,truncated,closed };
-    struct Field { std::string name,value; };
+    using Field = http::HeaderField;
     struct Parsed { Status status=Status::incomplete; std::size_t consumed=0; };
     namespace detail {
         auto equal_ci(std::string_view a,std::string_view b) noexcept -> bool;
@@ -24,9 +24,9 @@ export namespace nexus::upgrade_wire {
         std::uint32_t max_early_data_=0;
     public:
         static auto client(std::string_view host,std::string_view target="/",std::span<Field const> headers={},bool websocket=false,
-            std::uint32_t max_early_data=0,std::string_view early_data_header_name={}) -> std::expected<Profile,Status>;
+            std::optional<std::uint32_t> configured_early={},std::string_view early_data_header_name={}) -> std::expected<Profile,Status>;
         static auto server(std::string_view host={},std::string_view path="/",std::span<Field const> headers={},bool websocket=false,
-            std::uint32_t max_early_data=0,std::string_view early_data_header_name={}) -> std::expected<Profile,Status>;
+            std::optional<std::uint32_t> configured_early={},std::string_view early_data_header_name={}) -> std::expected<Profile,Status>;
         auto is_client() const noexcept -> bool { return client_; }
         auto websocket() const noexcept -> bool {return websocket_;}
         auto host() const noexcept -> std::string_view { return host_; }
@@ -235,7 +235,8 @@ namespace nexus::upgrade_wire {
     }
 
     auto Profile::client(std::string_view host,std::string_view target,std::span<Field const> headers,bool websocket,
-        std::uint32_t max_early_data,std::string_view early_data_header_name) -> std::expected<Profile,Status> {
+        std::optional<std::uint32_t> configured_early,std::string_view early_data_header_name) -> std::expected<Profile,Status> {
+        auto max_early_data = configured_early.value_or(0);
         if (!detail::valid_host(host)) return std::unexpected(Status::host);
         if (!detail::valid_target(target)) return std::unexpected(Status::path);
         if (!detail::valid_extra_fields(headers)) return std::unexpected(Status::malformed);
@@ -250,7 +251,7 @@ namespace nexus::upgrade_wire {
                 return std::unexpected(Status::malformed);
             std::optional<std::uint32_t> query_ed;
             if (!detail::extract_ed_query(target,clean_target,query_ed)) return std::unexpected(Status::path);
-            if (query_ed && max_early_data==0) max_early_data=*query_ed;
+            if (query_ed && !configured_early) max_early_data=*query_ed;
             auto const eff_hdr=early_data_header_name.empty() ? default_ws_early_data_header : early_data_header_name;
             if (max_early_data>0) {
                 for (auto const& f:headers) if (detail::equal_ci(f.name,eff_hdr)) return std::unexpected(Status::malformed);
@@ -265,7 +266,8 @@ namespace nexus::upgrade_wire {
     }
 
     auto Profile::server(std::string_view host,std::string_view path,std::span<Field const> headers,bool websocket,
-        std::uint32_t max_early_data,std::string_view early_data_header_name) -> std::expected<Profile,Status> {
+        std::optional<std::uint32_t> configured_early,std::string_view early_data_header_name) -> std::expected<Profile,Status> {
+        auto max_early_data = configured_early.value_or(0);
         if (!host.empty() && !detail::valid_host(host)) return std::unexpected(Status::host);
         if (!detail::valid_path(path)) return std::unexpected(Status::path);
         if (!detail::valid_extra_fields(headers)) return std::unexpected(Status::malformed);
@@ -280,7 +282,7 @@ namespace nexus::upgrade_wire {
                 return std::unexpected(Status::malformed);
             std::optional<std::uint32_t> query_ed;
             if (!detail::extract_ed_query(path,clean_path,query_ed)) return std::unexpected(Status::path);
-            if (query_ed && max_early_data==0) max_early_data=*query_ed;
+            if (query_ed && !configured_early) max_early_data=*query_ed;
         }
         Profile result; result.websocket_=websocket; result.host_=host; result.path_=clean_path;
         result.max_early_data_=max_early_data; result.early_data_header_name_=early_data_header_name;

@@ -113,7 +113,7 @@ namespace relay::tcp_proxy_detail {
                     auto const* tls = connector_.negotiated();
                     if (!tls || (tls->alpn && !std::ranges::equal(*tls->alpn, std::string_view{"http/1.1"})))
                         co_return TunnelConnectResult::failed;
-                    if (!co_await transport_detail::handshake_ws_or_hu(*client_,*secure.transport,deadline) || session_.closed || stop_.stop_requested())
+                    if (!co_await transport_detail::handshake_upgrade(*client_,*secure.transport,deadline) || session_.closed || stop_.stop_requested())
                         co_return Clock::now()>=deadline ? TunnelConnectResult::timeout : TunnelConnectResult::failed;
                 }
                 bool sent = false;

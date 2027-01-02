@@ -89,12 +89,11 @@ namespace {
             equal_ci(name,"trailer") || equal_ci(name,"proxy-connection") ||
             (name.size()>=14 && equal_ci(name.substr(0,14),"sec-websocket-"));
     }
-    auto valid_extra_fields(std::span<nx_http_field const> fields) noexcept -> bool {
+    auto valid_extra_fields(std::span<http::HeaderField const> fields) noexcept -> bool {
         if (fields.size()>max_extra_fields) return false;
         for (auto const& field:fields) {
-            auto name = view(field.name);
-            auto value = view(field.value);
-            if ((!field.value.data && field.value.size) || name.empty() ||
+            auto [name, value] = field;
+            if (name.empty() ||
                 !std::ranges::all_of(name, http::header_token) || reserved(name) ||
                 !http::valid_header_field_value(value) ||
                 name.size() > http::max_header_line_bytes - 2 ||
@@ -102,10 +101,9 @@ namespace {
         }
         return true;
     }
-    auto append_fields(std::string& wire,std::span<nx_http_field const> fields) -> bool {
+    auto append_fields(std::string& wire,std::span<http::HeaderField const> fields) -> bool {
         for (auto const& field:fields) {
-            auto name = view(field.name);
-            auto value = view(field.value);
+            auto [name, value] = field;
             if (wire.size()+name.size()+value.size()+4>http::max_header_bytes-2) return false;
             wire.append(name); wire.append(": "); wire.append(value); wire.append("\r\n");
         }
@@ -168,15 +166,23 @@ namespace {
     }
 
     auto prepare(nx_http_upgrade_options const* options) noexcept -> void* {
-        if (!options || (!options->authority.data && options->authority.size) || !options->path.data ||
-            (!options->headers && options->header_count) || options->header_count > max_extra_fields)
-            return nullptr;
-        auto host = view(options->authority);
-        auto path = view(options->path);
-        auto headers = std::span(options->headers, options->header_count);
-        if ((!host.empty() || options->client) && !valid_host(host)) return nullptr;
-        if (!(options->client ? valid_target(path) : valid_path(path)) || !valid_extra_fields(headers)) return nullptr;
+        if (!options) return nullptr;
         try {
+            auto fields = http::upgrade_fields(*options, [](auto, auto) { return false; });
+            if (!fields) return nullptr;
+            auto const& [host, path, headers] = *fields;
+            if ((!host.empty() || options->client) && !valid_host(host)) {
+                nx_options_error(options->options, "host");
+                return nullptr;
+            }
+            if (!(options->client ? valid_target(path) : valid_path(path))) {
+                nx_options_error(options->options, "path");
+                return nullptr;
+            }
+            if (!valid_extra_fields(headers)) {
+                nx_options_error(options->options, "header");
+                return nullptr;
+            }
             auto profile = std::make_unique<Profile>();
             profile->client = options->client != 0;
             profile->host = host;
@@ -188,7 +194,10 @@ namespace {
                 profile->wire = "HTTP/1.1 101 Switching Protocols\r\n";
             }
             profile->wire.append("Connection: Upgrade\r\nUpgrade: websocket\r\n");
-            if (!append_fields(profile->wire, headers)) return nullptr;
+            if (!append_fields(profile->wire, headers)) {
+                nx_options_error(options->options, "header");
+                return nullptr;
+            }
             return profile.release();
         } catch (...) { return nullptr; }
     }
@@ -207,7 +216,7 @@ namespace {
         return int(profile.client ? parse_response(view(header)) : parse_request(view(header), profile));
     }
 
-    constexpr nx_http_upgrade_v1 upgrade{NX_HTTP_UPGRADE_ABI, sizeof(nx_http_upgrade_v1), prepare, release, outgoing, accept};
+    constexpr nx_http_upgrade_v2 upgrade{NX_HTTP_UPGRADE_ABI, sizeof(nx_http_upgrade_v2), prepare, release, outgoing, accept};
     constexpr nx_extension extensions[]{{NX_HTTP_UPGRADE_EXTENSION, &upgrade}};
     constexpr nx_protocol_v4 descriptor{
         .version = NX_PROTOCOL_ABI,

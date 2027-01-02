@@ -93,7 +93,7 @@ namespace relay {
             }
             websocket::TlsByteStream stream(connection);
             if (profile.transport && ((!negotiated.empty() && negotiated != "http/1.1") ||
-                !co_await transport_detail::handshake_ws_or_hu(stream, *profile.transport, deadline) || session.closed))
+                !co_await transport_detail::handshake_upgrade(stream, *profile.transport, deadline) || session.closed))
                 co_return;
             if (profile.policy.multiplex) {
                 co_await admission::serve_multiplex(session, context, policy, profile, plugin::StreamIo(stream), deadline);
@@ -118,11 +118,16 @@ namespace relay {
         if (dynamic && !preflight && !tls_rt.atomic_credential)
             return std::unexpected("missing dynamic TLS credential");
         bool const secure = cfg.authentication || dynamic || tls_rt.atomic_credential || !cfg.certificate_file.empty();
+        if (cfg.transport) {
+            auto compiled = transport_detail::compile_httpupgrade(*cfg.transport, false, {});
+            if (!compiled) return std::unexpected(std::move(compiled.error()));
+            profile.transport = std::move(*compiled);
+        }
         auto const& filter = profile.policy.filter;
         auto requirements = filter ? filter->requirements : NX_REQUIRE_TLS;
         if (auto result = check_stream_constraints(requirements, {
                 .tls = secure, .tls13 = secure,
-                .upgrade = bool(cfg.transport), .websocket = cfg.transport && cfg.transport->websocket,
+                .upgrade = bool(profile.transport), .framed_upgrade = profile.transport && profile.transport->framed(),
                 .http_tunnel = bool(cfg.http_tunnel), .channel = bool(cfg.http_channel),
                 .multiplex = cfg.multiplex && cfg.multiplex->enabled,
                 .masked = cfg.finalmask && cfg.finalmask->has_tcp()
@@ -185,11 +190,6 @@ namespace relay {
         profile->fallback = cfg.fallback;
         profile->overrides.reserve(cfg.fallback_for_alpn.size());
         for (auto const& [alpn, target] : cfg.fallback_for_alpn) profile->overrides.push_back(target);
-        if (cfg.transport) {
-            auto compiled = transport_detail::compile_httpupgrade(*cfg.transport, false, {});
-            if (!compiled) return std::unexpected(std::move(compiled.error()));
-            profile->transport = std::move(*compiled);
-        }
         if (cfg.http_tunnel) {
             auto compiled = http_tunnel::compile(*cfg.http_tunnel, false, {});
             if (!compiled) return std::unexpected(std::move(compiled.error()));

@@ -88,7 +88,9 @@ namespace config {
         auto library = multiplex_library(node);
         if (!library) return std::unexpected(std::move(library.error()));
         InboundMultiplexConfig cfg;
-        cfg.library = std::move(*library);
+        auto explicit_library = !library->empty();
+        cfg.libraries = explicit_library ? std::vector<std::string>{std::move(*library)}
+                                        : std::vector<std::string>{"module:smux", "module:h2mux"};
         glaze::KdlDocument options;
         cfg.enabled = true;
         bool seen_enabled = false, seen_padding = false, seen_max_streams = false;
@@ -109,7 +111,7 @@ namespace config {
                     return error("inbound multiplex max-streams must be 0..4294967295");
                 options.push_back(child);
                 seen_max_streams = true;
-            } else if (!cfg.library.empty()) {
+            } else if (explicit_library) {
                 options.push_back(child);
             } else {
                 return error("unsupported inbound multiplex field: ", child.name);

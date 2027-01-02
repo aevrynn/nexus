@@ -4,7 +4,7 @@ export module websocket.frame;
 import std;
 
 export namespace websocket {
-    using Frames = nx_websocket_v1;
+    using Frames = nx_websocket_v2;
     using Frame = nx_websocket_frame;
     inline constexpr auto prefix_capacity = NX_WEBSOCKET_PREFIX;
 

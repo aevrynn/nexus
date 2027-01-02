@@ -74,11 +74,9 @@ namespace relay::mux_transport {
         }
 
         static auto load(config::InboundMultiplexConfig const& config) -> std::expected<Inbound, std::string> {
-            auto libraries = config.library.empty() ? std::vector<std::string>{"module:smux", "module:h2mux"}
-                                                    : std::vector<std::string>{config.library};
             Inbound result;
-            result.transports.reserve(libraries.size());
-            for (auto const& library : libraries) {
+            result.transports.reserve(config.libraries.size());
+            for (auto const& library : config.libraries) {
                 auto bound = Binding::load(library, config.options, NX_INBOUND);
                 if (!bound) return std::unexpected(std::move(bound.error()));
                 result.transports.push_back(std::move(*bound));

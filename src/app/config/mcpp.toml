@@ -32,7 +32,7 @@ sources = [
     "http_clients.cpp", "state_options.cpp", "extra_parse.cpp", "groups.cpp", "outbound_references.cpp", "reload.cpp",
     "stream_carrier.cpp", "finalmask.cpp", "dns.cpp", "dns_fakeip.cpp", "dns_rule.cpp", "dial.cpp",
     "dependencies.cpp", "udp_capability.cpp", "password_stream.cpp", "quic_application.cpp", "snell.cpp",
-    "tcp_proxy.cpp", "masque.cpp", "httpupgrade.cpp", "stream_transport.cpp", "mux.cpp", "tun.cpp",
+    "tcp_proxy.cpp", "masque.cpp", "stream_transport.cpp", "mux.cpp", "tun.cpp",
     "endpoints.cpp", "endpoints_mesh.cpp", "endpoints_vpn.cpp",
     "endpoints_vpn_extra.cpp", "endpoints_masque.cpp", "ssh.cpp", "naive.cpp",
     "protocols_ext.cpp", "protocols_ext_inbounds.cpp", "services.cpp",

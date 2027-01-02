@@ -1,3 +1,5 @@
+module;
+#include "protocol_http_upgrade.h"
 export module plugin.sdk.http_fields;
 import std;
 
@@ -17,6 +19,60 @@ export namespace http {
     // Views borrow the supplied line. The value from split_header_field is raw;
     // callers can apply their own policy before checking or trimming it.
     struct HeaderField { std::string_view name, value; };
+
+    struct UpgradeFields {
+        std::string_view authority, path;
+        std::vector<HeaderField> headers;
+    };
+
+    // Private options are parsed by the caller. All returned views borrow the
+    // binding inputs and must be copied into the immutable profile as needed.
+    template<class Extra>
+    auto upgrade_fields(nx_http_upgrade_options const& bind, Extra&& extra)
+        -> std::optional<UpgradeFields> {
+        auto text = [](auto value) -> std::string_view {
+            return value.data ? std::string_view(value.data, value.size) : std::string_view{};
+        };
+        auto argument = [](nx_option_value const& value) -> bool {
+            return value.kind == NX_OPTION_STRING && !value.tag.data && value.text.data;
+        };
+        if ((!bind.authority.data && bind.authority.size) || (!bind.path.data && bind.path.size)) return {};
+        UpgradeFields result{text(bind.authority), bind.path.size ? text(bind.path) : "/", {}};
+        auto* options = bind.options;
+        if (!options) return result;
+        if (!nx_options_valid(options)) return {};
+        bool seen_host = false, seen_path = false;
+        for (auto const& node : std::span(options->nodes, options->count)) {
+            auto invalid = [&]() -> std::optional<UpgradeFields> {
+                nx_options_error_at(options, node.name);
+                return {};
+            };
+            if (!node.name.data || node.tag.data || node.property_count || node.child_count ||
+                (!node.arguments && node.argument_count)) return invalid();
+            auto name = text(node.name);
+            if (name == "header") {
+                if (node.argument_count != 2 || !argument(node.arguments[0]) || !argument(node.arguments[1]) ||
+                    result.headers.size() == 64) return invalid();
+                auto key = text(node.arguments[0].text);
+                auto value = text(node.arguments[1].text);
+                if (key.empty() || key.size() > 4096 || value.size() > 4096 ||
+                    !std::ranges::all_of(key, header_token) || !valid_header_field_value(value)) return invalid();
+                result.headers.push_back({key, value});
+            } else if (name == "host" || name == "path") {
+                if (node.argument_count != 1 || !argument(node.arguments[0])) return invalid();
+                auto value = text(node.arguments[0].text);
+                if (name == "host") {
+                    if (std::exchange(seen_host, true) || value.size() > 512) return invalid();
+                    if (!value.empty() || !bind.client) result.authority = value;
+                } else {
+                    if (std::exchange(seen_path, true) || value.empty() || value.front() != '/' || value.size() > 4096)
+                        return invalid();
+                    result.path = value;
+                }
+            } else if (!extra(name, std::span(node.arguments, node.argument_count))) return invalid();
+        }
+        return result;
+    }
 
     [[nodiscard]] constexpr auto redirect_status(unsigned code) noexcept -> bool {
         return code==301 || code==302 || code==303 || code==307 || code==308;
