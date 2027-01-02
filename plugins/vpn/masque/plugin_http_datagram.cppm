@@ -6,6 +6,12 @@ import std;
 import plugin.masque.headers;
 import plugin.masque.capsule;
 
+export namespace plugin::masque {
+    extern nx_http_datagram_v1 const http_datagrams;
+}
+
+module :private;
+
 namespace {
     using namespace plugin::masque;
 
@@ -54,7 +60,7 @@ namespace {
         return response && response->status == 200 ? 0 : -1;
     }
 
-    auto decode(std::uint8_t const* input, std::size_t size, std::size_t* offset) noexcept -> int {
+    auto decode_payload(std::uint8_t const* input, std::size_t size, std::size_t* offset) noexcept -> int {
         if (!size || !input || !offset) return -1;
         auto bytes = Bytes(input, size);
         Integer reader;
@@ -73,8 +79,8 @@ namespace {
     }
 }
 
-export namespace plugin::masque {
-    inline constexpr nx_http_datagram_v1 http_datagrams{
-        NX_HTTP_DATAGRAM_ABI, sizeof(nx_http_datagram_v1), target, request, reply, accept, decode, prefix
+namespace plugin::masque {
+    constinit nx_http_datagram_v1 const http_datagrams{
+        NX_HTTP_DATAGRAM_ABI, sizeof(nx_http_datagram_v1), target, request, reply, accept, decode_payload, prefix
     };
 }
