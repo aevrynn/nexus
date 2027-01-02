@@ -465,7 +465,7 @@ routing {{ final "ss"; }}
     }
     final "ss"
 }'''))
-        with (nexus_process(nexus_bin, cfg_srv, ready=b"SS-2022 listening on "),
+        with (nexus_process(nexus_bin, cfg_srv, ready=b"shadowsocks listening on "),
               nexus_process(nexus_bin, cfg_tun_ss, ready=b"TUN listening on nx-e2e1")):
             tcp_echo_check(socket.AF_INET, "10.88.0.2", tcp4_port, b"tun-ss-v4-tcp-" * 32)
             udp_echo_check(socket.AF_INET, "10.88.0.2", udp4_port, b"tun-ss-v4-udp")
