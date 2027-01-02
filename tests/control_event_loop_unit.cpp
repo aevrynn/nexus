@@ -463,7 +463,6 @@ namespace {
         std::atomic<bool> stop{false};
         capy::run_async(echo_ctx.get_executor())(echo_accept_loop(echo_ctx, echo_acc, stop));
         std::jthread echo_thr([&] { echo_ctx.run_for(5s); });
-
         auto run_uid_server = [&](std::uint32_t match_uid, bool expect_ok) {
             auto srv = relay::Server::create();
             require(srv.has_value(), "uid srv create");
