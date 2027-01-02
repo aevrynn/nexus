@@ -39,7 +39,7 @@ auto main() -> int {
     config::PluginSpec spec{.library="module:shadowsocks", .options="2022-blake3-aes-128-gcm"};
     auto invalid = (*server)->add_tcp_proxy({.protocol=Protocol::plugin, .plugin=spec});
     if (invalid || invalid.error() != "invalid TCP proxy outbound options") return 6;
-    auto bad_key = (*server)->prepare_keyed_inbound(spec, {}, Traffic::shadowsocks, Traffic::shadowsocks_uot);
+    auto bad_key = (*server)->prepare_keyed_inbound(spec, {}, Traffic::plugin, Traffic::plugin_udp);
     if (bad_key || bad_key.error().empty()) return 7;
     auto ss_start = (*server)->start(0, relay::Inbound::plugin);
     if (ss_start || ss_start.error() != std::errc::invalid_argument) return 9;
@@ -52,9 +52,9 @@ auto main() -> int {
             .port=port, .bootstrap_index=bootstrap, .tcp_options=options});
     };
     auto listener = relay::Server::create();
-    if (!listener || !(*listener)->prepare_keyed_inbound(spec, {}, Traffic::shadowsocks, Traffic::shadowsocks_uot))
+    if (!listener || !(*listener)->prepare_keyed_inbound(spec, {}, Traffic::plugin, Traffic::plugin_udp))
         return 8;
-    if ((*listener)->prepare_keyed_inbound(spec, {}, Traffic::shadowsocks, Traffic::shadowsocks_uot)) return 4;
+    if ((*listener)->prepare_keyed_inbound(spec, {}, Traffic::plugin, Traffic::plugin_udp)) return 4;
 #else
     auto builtin = relay::plugin_descriptor(spec.library, {}, 0);
     auto missing = (*server)->add_tcp_proxy({.protocol=Protocol::plugin, .plugin=spec, .host="127.0.0.1", .port=443});

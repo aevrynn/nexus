@@ -68,6 +68,13 @@ auto main() -> int {
     auto mlkem_b64 = encoding::encode_base64url(*mlkem_pub, false);
     auto vless_enc = std::format("mlkem768x25519plus.native.0rtt.{}.{}", pbk_b64, mlkem_b64);
 
+    auto preserves_proof = [&](config::TcpProxyTls const& tls) {
+        return tls.authentication && std::ranges::any_of(tls.authentication->options.nodes(), [&](auto const& node) {
+            auto value = config::kdl::scalar(node);
+            return node.name == "mldsa65-verify" && value && *value == pqv_b64;
+        });
+    };
+
     // 1. VLESS share URI: REALITY + ML-DSA-65 (`pqv`) + zero-TLS VLESS Encryption (`encryption`).
     auto uris = std::format(
         "vless://11111111-1111-1111-1111-111111111111@198.51.100.10:443?security=reality&sni=edge.example&fp=chrome&pbk={}&sid=a1b2&pqv={}#pq-reality\n"
@@ -82,23 +89,14 @@ auto main() -> int {
         if (parsed) {
             check(parsed->tcp_proxy_outbounds.size() == 2, "parsed 2 VLESS outbounds");
             if (parsed->tcp_proxy_outbounds.size() == 2) {
-                auto const& r = *parsed->tcp_proxy_outbounds[0].config.tls;
-                check(r.reality && !r.reality->mldsa65_verify.empty(), "REALITY mldsa65_verify preserved");
-                if (r.reality)
-                    check(std::ranges::equal(r.reality->mldsa65_verify, dsa->public_key), "REALITY mldsa65_verify bytes match");
+                auto const& r = parsed->tcp_proxy_outbounds[0].config.tls;
+                check(r && preserves_proof(*r), "REALITY mldsa65_verify preserved");
                 auto const& e = parsed->tcp_proxy_outbounds[1].config;
                 check(endpoint_options::Profile(*e.plugin).text("encryption") == vless_enc, "zero-TLS VLESS encryption preserved");
                 check(!e.tls, "zero-TLS VLESS has no TLS block");
             }
         }
     }
-
-    auto preserves_proof = [&](config::TcpProxyTls const& tls) {
-        return tls.authentication && std::ranges::any_of(tls.authentication->options.nodes(), [&](auto const& node) {
-            auto value = config::kdl::scalar(node);
-            return node.name == "mldsa65-verify" && value && *value == pqv_b64;
-        });
-    };
 
     // 2. Clash YAML import with reality-opts.mldsa65-verify + zero-TLS encryption.
     auto clash = std::format(

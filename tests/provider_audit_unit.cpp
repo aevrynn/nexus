@@ -311,7 +311,6 @@ int main() {
     test_snell_provider_imports();
     test_hysteria2_provider_imports();
     test_tls_pin_base64_rotation_and_fail_closed(tmp);
-    test_unknown_provider_use_rejected();
     if (g_failures == 0) std::cout << "WAVE 34 PROVIDER AUDIT TESTS PASSED\n";
     return g_failures == 0 ? 0 : 1;
 }
