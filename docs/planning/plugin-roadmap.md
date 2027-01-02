@@ -506,9 +506,10 @@ QUIC 应用和 HTTP/3 数据报监听通过同一个 Proxy v5 接口装配工作
 
 | 现状 | 边界与验收 |
 | --- | --- |
-| Shadowsocks、AnyTLS 使用的 UDP-over-TCP v2 建链前言仍由宿主编码和增量解析 | 由两插件共用 SDK 编解码，通过通用数据报流前言能力表接入。只有建立承载时跨表，宿主借出有界缓冲并保留前言之后的报文。覆盖分片、连帧、TCP/UDP 共存、TUN 与 sing-box 互通。 |
+| Shadowsocks、AnyTLS 的 UDP-over-TCP v2 建链前言已迁出宿主 | 两插件共用 SDK 编解码，通过通用数据报流前言能力表接入。只有建立承载时跨表，宿主借出有界缓冲并保留前言之后的报文。协议测试覆盖分片和连帧，Linux TUN 通过 Shadowsocks UDP，AnyTLS 双向回环和 Nexus 出站对 sing-box UDP 已通过。sing-box 出站对 Nexus 的 UDP 在迁移前后的产物均超时，TCP 双向已通过，需单独定位。 |
 | SOCKS5 的握手、用户名密码和 UDP ASSOCIATE 封帧仍在宿主 | 把协议线格式与会话状态交给随包 C++ 模块。复用通用 TCP/UDP 接受器、认证、报文队列和路由，`mixed` 只负责选择输入角色。验证本地监听、出站、UDP 源地址绑定、IPv6 与 GUI 入口。 |
-| SNTP 请求、响应验证与周期任务已移出各端默认发行图，显式启用 `ntp` 构建时仍在宿主 | 由可选服务通过通用数据报拨号、计时与校时能力采样。宿主管理进程内偏移的发布和撤销，按通用权限限制修改时钟偏移的服务。验证冷启动、异常样本、停止和多配置代次。 |
+| `reverse-tunnel` 的注册、鉴权、帧和心跳仍随默认发行版编入宿主 | C++ 服务通过同一个执行器范围绑定控制和暴露两个 TCP 端口，异步连接远端控制或本地目标。复用运行时监听、拨号、借用缓冲和计时。服务保留帧状态、连接替换、流 ID 和心跳。宿主在发布配置前取得监听资源，停机与切网时取消任务并收齐回调。验收端口冲突、重连、流量限额、半关闭和排空。 |
+| SNTP 请求、响应验证与周期任务已移出各端默认发行图，显式启用 `ntp` 构建时仍在宿主 | 移除顶层 `ntp` 和常驻线程，改用可选 `sntp` 服务。复用直连数据报、套接字保护、解析和定时。唯一授权的服务为所属运行实例提交有界、会过期的偏移。验收无服务冷启动、响应校验、超时、切网、停止及多个实例隔离。[上游对照与时钟边界](../decisions/0010-protocol-plugin-boundary.md#剩余适配的边界) |
 
 #### 发行和体积归因
 
@@ -524,5 +525,15 @@ Release 使用全量 `-O3` 与 Full LTO，无 PGO。`nxd` 与随包库均按去�
 Bloaty 记录 Linux `.text` 减少 2.21 MiB，`.rodata` 减少 150 KiB，`.eh_frame` 减少 118 KiB。Android 对应减少 1.88 MiB、143 KiB 和 98.7 KiB。用发行对象重新链接生成 map，两端 `.text` 与发行文件逐字节一致。Linux `relay-runtime` 归因 3,718,865 B，其中可识别的协程恢复、销毁和清理函数占 1,999,007 B。Android 对应为 3,266,848 B 和 1,763,664 B。Full LTO 内联后的代码按输出函数归因，共享定义及未匹配符号单列。两端动态宿主的链接输入均未包含协议插件实现或 `app-provider`，宿主二进制也没有 MASQUE 的 URI 模板。
 
 Linux 用包内 ID 与外部库路径检查独立装载，观察到 27 个模块各自的真实进程映射。按文件体积计，直连为 17,671,720 B，VLESS 加 XHTTP 为 18,167,256 B，Tailscale 加 WireGuard 为 18,775,832 B，MASQUE 为 17,965,184 B。升级回归覆盖结构化选项、预读、半关闭、WebSocket 分片及交错 Ping、Pong。固定 sing-box `testing` 提交 `6ce13cc0689d78a035b90d350103a7a5ac3f592c` 和 Xray 提交 `b1ed35bdafa1625a8764fe8df95009fc66df0841` 用于本轮互通。两种 Linux 事件后端均通过复用与池回归。安装布局、配置重载、ABI 拒绝和 SDK 归档也已核对。[装载回归](../../tests/protocol_plugin_e2e.py) · [Xray 互通](../../tests/interop_xray.py) · [sing-box 互通](../../tests/interop_singbox_xray.py)
+
+移出 UDP-over-TCP 建链前言和默认 SNTP 后，使用相同档位重做两端发行归因。两端链接 map 的 `.text` 与发行文件逐字节一致。
+
+| 产物 | Linux x86_64 | Android ARM64 |
+| --- | ---: | ---: |
+| `nxd` 文件 | 17,642,344 B（−13.33%） | 15,200,944 B（−13.38%） |
+| `nxd` 的 `.text` | 14,898,669 B | 12,553,684 B |
+| `relay-runtime` 的 `.text` | 3,718,357 B | 3,266,900 B |
+| 随包 27 个模块 | 7,909,488 B | 3,864,664 B |
+| 服务合计 | 25,551,832 B | 19,065,608 B |
 
 Android 调试 APK 核对了同一组模块的摘要、导出和 16 KiB 对齐。ARM64 QEMU 通过 XHTTP H1/H2/H3 的 TCP 与 UDP、gRPC 和 XHTTP 池回收、SMUX、H2Mux、DERP 和 Tailscale 的注册、MagicDNS 及双向 UDP。TUN 描述符回归覆盖双栈 UDP、套接字保护和退出。Android 实体设备的 VPN 切网和生命周期，以及 Windows 和 Apple 的原生发行构建待对应环境验证。[APK 校验](../../tests/android_protocol_modules.py) · [Mesh 回归](../../tests/sdk_mesh.py) · [移动 TUN 回归](../../tests/tun_mobile_e2e.py)

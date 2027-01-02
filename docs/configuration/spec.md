@@ -53,7 +53,7 @@ Nexus 主配置使用 KDL 2.0。`nxd check`、`nxd run` 和重载只接受原生
 | `sessions-per-listener` | 否 | `0..1` | 无符号整数 `0..4294967295`（默认 `0` = 不限；低内存环境可按需设置每监听器活跃会话预算）。 | 本文 §2 |
 | `tcp-splice-pipes` | 否 | `0..1` | 整数 `0..65535`（Linux `splice(2)` 管道池大小；Linux 运行期默认 `64`，`0` 禁用）。 | 本文 §2 |
 | `certificate` | 否 | `0..1` | 全局回退 TLS 根证书库：`ca-file` / `store "system"\|"custom"`。 | [services.md](services.md#2-certificate-与-ntp) |
-| `ntp` | 否 | `0..1` | 内置 SNTPv4 时钟偏移校准：`server` / `interval-ms` / `timeout-ms`。 | [services.md](services.md#2-certificate-与-ntp) |
+| `ntp` | 否 | `0..1` | 显式启用 `ntp` 构建功能时可配置 SNTPv4 时间校准。 | [services.md](services.md#2-certificate-与-ntp) |
 | `log` | 否 | `0..1` | 结构化日志级别、格式、隐私脱敏、环形缓冲、分域级别与 `sink`（最多 4 路）。 | [services.md](services.md#3-log-结构化日志与环形缓冲) |
 | `state` | 否 | `0..1` | 持久状态目录 `directory`、可清理缓存目录 `cache-directory`、FakeIP 落盘模式与缓存字节预算。 | [services.md](services.md#4-state-持久化状态与缓存预算) |
 | `control` | 否 | `0..1` | 本地 IPC `socket` + `read-uid`、策略组状态目录、HTTP 控制面 `http-listen`、Bearer Token、`/metrics`、Web 控制台与流控上限。 | [services.md](services.md#5-control-本地-ipc-与-http-控制面) |
