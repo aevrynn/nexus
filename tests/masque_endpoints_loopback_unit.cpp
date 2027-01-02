@@ -9,6 +9,8 @@ import crypto;
 import logging;
 import logging.cli;
 import relay.http3_datagrams.client;
+import relay.http3_datagrams.network;
+import proxy.v5;
 import relay;
 import tls.fingerprint;
 import tls.server_credential;
@@ -19,6 +21,7 @@ import cli.proxy_services;
 import cli.mesh_outbound;
 import cli.tun_enabled;
 import quic.transport_options;
+#include "../include/nexus/protocol_quic_tunnel.h"
 #include "masque_edge_case_tests.hpp"
 #include "masque_loopback_client.hpp"
 
@@ -257,7 +260,7 @@ advertise-routes "10.99.0.0/24"
                     allow-ip "10.99.0.0/24"
                 }}
             }}
-        )kdl", system ? "true" : "false", system ? "10.99.0.8/29" : "10.99.0.0/29", env.bearer_file);
+        )kdl", system ? "true" : "false", env.bearer_file, system ? "10.99.0.8/29" : "10.99.0.0/29");
         auto parsed = config::parse_kdl(kdl);
         require(parsed.has_value(), parsed ? "" : parsed.error());
         require(parsed->certificate_providers.size() == 1 && parsed->endpoints.size() == 2, "parsed provider & endpoints");
@@ -465,6 +468,7 @@ auto main(int argc, char** argv) -> int {
         std::cout << "masque-endpoints-loopback-unit: system TUN PASS\n";
         return 0;
     }
+    masque_r2_b2_detail::packet_device_rollback(require);
     test_kdl_and_validation(env);
     test_masque_server_client_loopback(env);
     masque_r2_b2_detail::run_masque_r2_b2_tests(env, require);

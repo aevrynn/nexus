@@ -2,6 +2,43 @@
 #pragma once
 
 namespace masque_r2_b2_detail {
+    template<class Require>
+    auto packet_device_rollback(Require require) -> void {
+        namespace h3 = relay::http3_datagrams;
+        struct FakeDevice {
+            std::uint8_t& attached;
+            auto open(h3::Network const& network) -> bool {
+                auto host = network.addresses.front().address.bytes[3];
+                if (host == 2) return false;
+                attached = host;
+                return true;
+            }
+            auto close() noexcept -> void { attached = 0; }
+            auto healthy() const noexcept -> bool { return true; }
+            auto read(std::span<std::uint8_t>) noexcept -> std::optional<std::size_t> { return 0; }
+            auto write(h3::Bytes) noexcept -> h3::Write { return h3::Write::sent; }
+            auto device_name() const -> std::string { return {}; }
+            auto set_wake(void (*)(void*) noexcept, void*) noexcept -> void {}
+        };
+        std::uint8_t attached = 0;
+        auto device = pro::make_proxy<h3::DeviceFacade, FakeDevice>(attached);
+        h3::PacketPort port(&device, {}, {}, 1, NX_IP_SERVER);
+        nx_ip_prefix address{.address = {.family = 4, .bytes = {10, 99, 0, 1}}, .prefix = 24};
+        nx_ip_network network{.revision = 1, .mtu = 1280, .addresses = &address, .address_count = 1};
+        auto publish = [&] { return port.api()->publish(port.api()->context, 1, &network); };
+        require(publish() == 0 && attached == 1, "attach original packet device");
+        ++network.revision;
+        address.address.bytes[3] = 2;
+        require(publish() < 0 && attached == 1 && port.network.revision == 1 && !port.failed,
+                "failed device attachment restores the previous revision");
+        address.address.bytes[3] = 3;
+        require(publish() == 0 && attached == 3 && port.network.revision == 2,
+                "retry failed packet device revision");
+        ++network.revision;
+        network.flags = NX_IP_WITHDRAWN;
+        require(publish() == 0 && !attached && port.network.withdrawn, "withdraw packet device lease");
+    }
+
     template<class EnvT, class RequireFn>
     inline auto run_masque_r2_b2_tests(EnvT const& env, RequireFn&& require) -> void {
         // Write two secret files so we can test secret rotation detection.
