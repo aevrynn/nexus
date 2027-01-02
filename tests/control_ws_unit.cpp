@@ -381,7 +381,7 @@ namespace {
                 return std::string(args[1]);
             };
             for (std::string_view cursor : {"0", "18446744073709551615", "184467440737095516150"})
-                require(poll_logs(check_args, cursor) == ("since=" + cursor), "log cursor preserved");
+                require(poll_logs(check_args, cursor) == std::string("since=").append(cursor), "log cursor preserved");
         }
         auto backlog_cmd = [&](std::span<std::string_view const> args) -> std::expected<std::string, std::string> {
             auto since = parse_kv(args, "since=");
