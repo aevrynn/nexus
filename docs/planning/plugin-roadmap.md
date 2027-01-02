@@ -508,7 +508,7 @@ QUIC 应用和 HTTP/3 数据报监听通过同一个 Proxy v5 接口装配工作
 | --- | --- |
 | Shadowsocks、AnyTLS 的 UDP-over-TCP v2 建链前言已迁出宿主 | 两插件共用 SDK 编解码，通过通用数据报流前言能力表接入。只有建立承载时跨表，宿主借出有界缓冲并保留前言之后的报文。协议测试覆盖分片和连帧，Linux TUN 通过 Shadowsocks UDP。AnyTLS 修复将端口 0 的 UoT 标记误判为普通 TCP 目标的兼容问题，与固定 sing-box testing 提交的 TCP 和 UDP 双向转发通过。 |
 | SOCKS5 入站和出站的协商、用户名密码、CONNECT 与 UDP ASSOCIATE 线格式在同一个 C++ 模块。宿主负责本地认证、路由、控制流与套接字生命周期。数据报首次准入时解码一次，保留解析结果用于等待和重试。`mixed` 通过绑定模块识别首字节 | 配置层把 SOCKS5 语法糖绑定到交互式请求模块，宿主缓存模块能力表。原生 SOCKS5 出站使用通用地址与载荷传递。本地监听、出站、UDP 源地址绑定、IPv6 与 GUI 入口沿用同一模块装配。[交互式请求](../../include/nexus/protocol_proxy_request.h) · [数据报套接字角色](../../include/nexus/protocol_packet_stream.h) |
-| 原生报文路径移除内部 UoT 封帧 | SOCKS5、Shadowsocks 原生 UDP、IP、QUIC 和 HTTP/3 传递地址及借用载荷。共享路由按发送结果提交回包授权，接收缓冲保留到下次读取。原生过滤器采用 `nx_packet_filter_v2`，真实字节流数据报保留各自的线格式。[数据报边界](../decisions/0010-protocol-plugin-boundary.md#剩余适配的边界) |
+| 原生报文路径移除内部 UoT 封帧 | SOCKS5、Shadowsocks 原生 UDP、IP、QUIC 和 HTTP/3 传递地址及借用载荷。共享路由按发送结果提交回包授权，接收缓冲保留到下次读取。出站过滤器采用 `nx_packet_filter_v2`，入站采用 `nx_packet_listener_v2`。实际使用字节流的协议保留各自的线格式。[数据报边界](../decisions/0010-protocol-plugin-boundary.md#剩余适配的边界) |
 | 反向隧道已迁入 `reversetunnel` C++ 服务插件 | 同一个执行器范围绑定控制和暴露两个 TCP 端口，复用宿主运行时监听、拨号、缓冲与定时。注册、鉴权、帧处理、心跳、重连、流 ID 和队列在插件内。启动期验证绑定冲突并回滚，切网保留端口与排空旧任务。Linux 服务回归覆盖并发、TCP 半关闭和切网重连。[服务配置](../configuration/services.md#15-反向隧道) · [主动服务契约](../../include/nexus/protocol_services.h) |
 | SNTP 的请求、校验、采样和重试通过 `sntp` 模块实现。顶层 `ntp`、专用线程和进程级偏移已移除 | 服务复用直连数据报、套接字保护、解析和定时。TLS、QUIC、加密 DNS 和报文校验读取所属实例的时钟。验收无服务冷启动、响应校验、超时、切网、停止及多个实例隔离。[服务配置](../configuration/services.md#2-certificate-与时钟服务) · [上游对照与时钟边界](../decisions/0010-protocol-plugin-boundary.md#剩余适配的边界) |
 
@@ -559,14 +559,14 @@ Linux 在两种后端通过包内 ID 和绝对路径装载，Android ARM64 QEMU 
 
 迁移 SNTP 后，Linux x86_64 的 `nxd` 为 17,577,768 B，Android ARM64 为 15,140,080 B。与上一轮 SOCKS5 入站版本相比，宿主 `.text` 分别增加 12,848 B 和 7,268 B。新增体积包含服务作用域的时钟权限、到期撤销和转发时钟接线，采样实现随包独立发布，分别为 202,016 B 和 62,144 B。两端链接 map 与发行文件的 `.text` 逐字节一致，采样实现未进入动态宿主的链接输入。Linux 观察到 30 个模块的实际进程映射。Linux 的 epoll、io_uring 及 Android ARM64 QEMU 均验证了域名解析、连接 UDP、无权限拒绝、无效应答丢弃和切网重采样。Linux 回环通过实测确认 TLS 读取所属实例时钟，时钟测试覆盖到期和实例间隔离。
 
-原生 UDP 路径移除内部 UoT 封帧后，两端重新以 `-O3` 和 Full LTO 生成发行文件。Bloaty 对照 SNTP 版记录 Linux 与 Android 的 `.text` 分别增加 25,704 B 和 20,980 B。链接 map 的 `.text` 与发行文件逐字节一致。原生路径省去逐包的流封帧与解析，接收侧复用缓冲或移交已有报文，落入实际字节流承载时仍执行其编解码。
+原生 UDP 路径移除内部 UoT 封帧后，两端重新以 `-O3` 和 Full LTO 生成发行文件。Bloaty 对照 SNTP 版记录 Linux 与 Android 的 `.text` 分别增加 22,824 B 和 26,372 B。链接 map 的 `.text` 与发行文件逐字节一致。原生路径省去逐包的流封帧与解析，接收侧复用缓冲或移交已有报文。Shadowsocks 入站在认证后一次解出目的地址，宿主直接将该地址交给路由、DNS 和嗅探。等待中的报文以结构体保留地址，省去独立的地址缓冲分配。
 
 | 产物 | Linux x86_64 | Android ARM64 |
 | --- | ---: | ---: |
-| `nxd` 文件 | 17,606,760 B | 15,164,656 B |
-| `nxd` 的 `.text` | 14,871,237 B | 12,522,272 B |
-| 随包 30 个模块 | 8,538,968 B | 4,050,096 B |
-| 服务合计 | 26,145,728 B | 19,214,752 B |
+| `nxd` 文件 | 17,603,688 B | 15,169,520 B |
+| `nxd` 的 `.text` | 14,868,357 B | 12,527,664 B |
+| 随包 30 个模块 | 8,539,416 B | 4,050,336 B |
+| 服务合计 | 26,143,104 B | 19,219,856 B |
 
 Linux 两种后端通过独立 C++ 过滤器的直接与嵌套 UDP、零载荷、32,000 B 载荷、错误来源和窗口越界检查。双栈 TUN 通过原生 Shadowsocks，其中 io_uring 同时启用有序选路。发行包解包后通过插件装载与流量回归。Android ARM64 QEMU 通过 SOCKS5、Shadowsocks、HTTP/3、Tailscale MagicDNS 和 DERP、TUN 描述符与双栈 FakeIP。Shadowsocks 原生 UDP 与固定的 sing-box `testing` 和 Xray 提交通过三种算法的双向互通。[插件回归](../../tests/protocol_plugin_e2e.py) · [TUN 回归](../../tests/tun_inbound_e2e.py) · [上游互通](../../tests/interop_ss2022_udp.py)
 
