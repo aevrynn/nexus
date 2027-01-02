@@ -69,7 +69,7 @@ routing {{ final "up"; }}
 
     for transport, module in (
         ("", None),
-        ('transport "websocket" { path "/ws"; host "localhost"; }', None),
+        ('transport "websocket" { path "/ws"; host "localhost"; }', "nxd-websocket.so"),
         ('transport "httpupgrade" { path "/up"; host "localhost"; }', "nxd-httpupgrade.so"),
         ('transport "grpc" { service-name "rpc"; authority "localhost"; }', "nxd-grpc.so"),
     ):

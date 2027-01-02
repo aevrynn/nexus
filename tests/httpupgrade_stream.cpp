@@ -4,6 +4,9 @@ import httpupgrade.stream;
 import capy;
 import corosio;
 
+import relay.module_loader;
+#include "support/http_upgrade_profile.hpp"
+
 namespace h=httpupgrade;
 namespace io = ::corosio;
 using namespace std::chrono_literals;
@@ -45,7 +48,7 @@ auto memory(bool uring) -> bool {
     auto fail=[uring](std::string_view stage) {
         std::cerr << "HTTPUpgrade memory " << stage << " failed: backend=" << uring << '\n'; return false;
     };
-    auto client=h::Profile::client("cover.example","/tunnel"),server=h::Profile::server("cover.example","/tunnel");
+    auto client=upgrade_test::profile(true, "cover.example","/tunnel"),server=upgrade_test::profile(false, "cover.example","/tunnel");
     if (!client || !server) return fail("profile");
     for (auto const* profile:{&*client,&*server}) for (auto chunk:{1u,3u,4096u}) {
         auto context=io::make_io_context(uring);
@@ -99,7 +102,7 @@ auto lifecycle(bool uring,bool stop) -> bool {
     auto context=io::make_io_context(uring);
     io::local_stream_socket incoming(context),peer(context);
     if (io::connect_pair(incoming,peer)) return false;
-    auto profile=h::Profile::server(); if (!profile) return false;
+    auto profile=upgrade_test::profile(false); if (!profile) return false;
     Pending result;
     capy::run_async(context.get_executor())(pending(incoming,*profile,h::Clock::now()+(stop ? 5s : 50ms),result));
     context.run_for(stop ? 10ms : 200ms);
@@ -127,7 +130,7 @@ auto abandon_child(io::io_context& context,h::Profile const& profile,AbandonStat
     state.returned=true;
 }
 auto abandonment(bool uring) -> bool {
-    auto profile=h::Profile::server(); if (!profile) return false;
+    auto profile=upgrade_test::profile(false); if (!profile) return false;
     AbandonState state;
     {
         auto context=io::make_io_context(uring);

@@ -1,13 +1,12 @@
 module;
 #include "../../../../include/nexus/protocol_services.h"
+#include "../../../../include/nexus/protocol_websocket_upgrade.h"
 export module cli.svc_listener_http;
 import std;
 import capy;
 import corosio;
-import encoding.base64;
 import http.connect;
 import http.header;
-import httpupgrade;
 import net.tcp_connect;
 import platform.socket_options;
 import tls.profiles;
@@ -24,7 +23,7 @@ export namespace cli::service_listener {
     [[nodiscard]] inline auto token(std::string_view value, std::string_view wanted) noexcept -> bool {
         for (;;) {
             auto comma = value.find(',');
-            if (httpupgrade::detail::equal_ci(http::trim_header_ows(value.substr(0, comma)), wanted)) return true;
+            if (http::ascii_equal_ci(http::trim_header_ows(value.substr(0, comma)), wanted)) return true;
             if (comma == value.npos) return false;
             value.remove_prefix(comma + 1);
         }
@@ -32,17 +31,12 @@ export namespace cli::service_listener {
 
     struct Upgrade {
         int status{400};
-        std::string proof;
-        bool subprotocol{};
+        std::unique_ptr<void, void (*)(void*)> response_owner{nullptr, nullptr};
+        std::string_view websocket_response;
 
         [[nodiscard]] auto response(this Upgrade const& self, nx_service_plan const& plan) -> std::string {
-            if (self.status == 101) {
-                constexpr std::string_view start = "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: ";
-                if (self.proof.empty()) return std::format("{}{}\r\n\r\n", start, view(plan.upgrade));
-                auto out = std::format("{}websocket\r\nSec-WebSocket-Accept: {}\r\n", start, self.proof);
-                if (self.subprotocol) out += std::format("Sec-WebSocket-Protocol: {}\r\n", view(plan.subprotocol));
-                return out + "\r\n";
-            }
+            if (self.status == 101)
+                return std::format("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: {}\r\n\r\n", view(plan.upgrade));
             std::string_view status;
             switch (self.status) {
             case 200: status = "200 OK"; break;
@@ -59,8 +53,7 @@ export namespace cli::service_listener {
     };
 
     [[nodiscard]] inline auto negotiate(nx_service_listener_v2 const& api, void const* config,
-                                        nx_service_plan const& plan, http::HeaderView const& header) -> Upgrade {
-        using httpupgrade::detail::equal_ci;
+                                        nx_service_plan const& plan, websocket::Handshake const* ws_api, http::HeaderView const& header) -> Upgrade {
         auto first = header.first;
         if (!first.ends_with(" HTTP/1.1")) return {};
         first.remove_suffix(9);
@@ -72,48 +65,44 @@ export namespace cli::service_listener {
             .method = http_text(first.substr(0, split)), .target = http_text(first.substr(split + 1)),
             .headers = fields.data(), .version = 1, .secure = static_cast<std::uint8_t>(plan.certificate.size != 0)
         };
-        std::optional<std::string_view> protocol, key, version;
-        bool connection = false, subprotocol = false;
+        std::optional<std::string_view> protocol;
+        bool connection = false;
         for (http::HeaderFieldCursor cursor(header.field_lines);;) {
             auto step = cursor.next();
             if (step.status == http::HeaderFieldStatus::end) break;
             if (step.status != http::HeaderFieldStatus::field) return {};
             auto [name, value] = step.field;
             fields[request.count++] = {http_text(name), http_text(value)};
-            if (equal_ci(name, "upgrade")) {
-                if (protocol && !equal_ci(*protocol, value)) return {};
+            if (http::ascii_equal_ci(name, "upgrade")) {
+                if (protocol && !http::ascii_equal_ci(*protocol, value)) return {};
                 protocol = value;
                 request.protocol = http_text(value);
-            } else if (equal_ci(name, "host")) request.authority = http_text(value);
-            else if (equal_ci(name, "connection")) connection |= token(value, "upgrade");
-            else if (equal_ci(name, "transfer-encoding")) return {};
-            else if (equal_ci(name, "content-length") && value != "0") return {};
-            else if (equal_ci(name, "sec-websocket-key")) {
-                if (key) return {};
-                key = value;
-            } else if (equal_ci(name, "sec-websocket-version")) {
-                if (version) return {};
-                version = value;
-            } else if (equal_ci(name, "sec-websocket-protocol") && plan.subprotocol.size)
-                subprotocol |= token(value, view(plan.subprotocol));
+            } else if (http::ascii_equal_ci(name, "host")) request.authority = http_text(value);
+            else if (http::ascii_equal_ci(name, "connection")) connection |= token(value, "upgrade");
+            else if (http::ascii_equal_ci(name, "transfer-encoding")) return {};
+            else if (http::ascii_equal_ci(name, "content-length") && value != "0") return {};
         }
         auto status = api.route(config, &request);
         if (status != 101) return {.status = status};
-        bool ws = protocol && (plan.flags & NX_SERVICE_WEBSOCKET) && equal_ci(*protocol, "websocket");
-        if (!protocol || (!ws && !equal_ci(*protocol, view(plan.upgrade)))) return {.status = 426};
+        bool ws = protocol && (plan.flags & NX_SERVICE_WEBSOCKET) && http::ascii_equal_ci(*protocol, "websocket");
+        if (!protocol || (!ws && !http::ascii_equal_ci(*protocol, view(plan.upgrade)))) return {.status = 426};
         if (!connection) return {};
         if (!ws) return {.status = 101};
-        if (!version) return {};
-        if (*version != "13") return {.status = 426};
-        std::array<std::uint8_t, 16> decoded;
-        if (!key || !encoding::decode_base64_exact({key->data(), key->size()}, decoded)) return {};
-        auto proof = websocket::detail::proof(*key);
-        if (!proof) return {};
-        return {101, std::move(*proof), subprotocol};
+        if (!ws_api) return {};
+        nx_websocket_upgrade_output output{};
+        auto decision = ws_api->service(websocket::detail::sha1, fields.data(), request.count,
+            http_text(view(plan.subprotocol)), &output);
+        Upgrade result{.status = decision, .response_owner = {output.owner, ws_api->release_output}};
+        if (decision == 101) {
+            if (!output.header.data || !output.header.size || output.header.size > http::max_header_bytes)
+                return {};
+            result.websocket_response = {output.header.data, output.header.size};
+        }
+        return result;
     }
 
     inline auto read_upgrade(Stream& stream, nx_service_listener_v2 const& api, void const* config,
-                             nx_service_plan const& plan, Clock::time_point deadline) -> capy::task<Upgrade> {
+                             nx_service_plan const& plan, websocket::Handshake const* ws_api, Clock::time_point deadline) -> capy::task<Upgrade> {
         http::HeaderBoundary boundary;
         std::string input;
         std::array<std::uint8_t, 4096> buffer;
@@ -124,7 +113,7 @@ export namespace cli::service_listener {
         }
         auto header = http::inspect_header(input);
         if (header.status != http::HeaderStatus::complete) co_return Upgrade{};
-        auto result = negotiate(api, config, plan, header);
+        auto result = negotiate(api, config, plan, ws_api, header);
         if (result.status == 101 && input.size() > header.consumed) {
             auto prefix = bytes(input).subspan(header.consumed);
             if (!stream.transport.prepend_owned(std::vector(prefix.begin(), prefix.end()))) co_return Upgrade{};

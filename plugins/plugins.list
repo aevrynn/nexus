@@ -18,5 +18,6 @@ service/tor tor
 proxy/trojan trojan
 proxy/tuic tuic-core
 proxy/vless vless-client
+transport/websocket websocket plugin.sdk.bytes plugin.sdk.http_fields
 vpn/wireguard wireguard
 transport/xhttp xhttp

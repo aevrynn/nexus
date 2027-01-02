@@ -1,10 +1,15 @@
 module;
 #include "../../../../include/nexus/protocol_services.h"
+#include "../../../../include/nexus/protocol_websocket.h"
+#include "../../../../include/nexus/protocol_websocket_upgrade.h"
 export module cli.svc_listener_state;
 import std;
 import cli.svc_json;
 import http.header;
 import rulefile;
+import relay.module_loader;
+import websocket.frame;
+import websocket.handshake;
 import platform.os_fs;
 import tls.profiles;
 import tls.server_credential;
@@ -44,6 +49,8 @@ export namespace cli::service_listener {
     // creating a key file or starting the service.
     struct Binding {
         nx_service_plan plan{};
+        websocket::Frames const* frames = nullptr;
+        websocket::Handshake const* handshake = nullptr;
         std::optional<tls::ServerCredential> credential;
         std::vector<Destination> destinations;
 
@@ -53,6 +60,14 @@ export namespace cli::service_listener {
             auto& plan = result.plan;
             if (!nx_service_listener_valid(&api) || api.plan(configuration, &plan) != NX_READY ||
                 !valid(plan, api)) return std::unexpected("invalid service listener plan");
+            if (plan.flags & NX_SERVICE_WEBSOCKET) {
+                auto module = relay::plugin_descriptor("module:websocket", {}, NX_TRANSPORT);
+                if (!module) return std::unexpected(std::move(module.error()));
+                result.frames = nx_protocol_websocket(*module);
+                result.handshake = nx_protocol_websocket_upgrade(*module);
+                if (!nx_websocket_valid(result.frames) || !nx_websocket_upgrade_valid(result.handshake))
+                    return std::unexpected("missing WebSocket roles");
+            }
 #ifndef MCPP_FEATURE_MESH_ENDPOINT
             if (plan.flags & NX_SERVICE_PEER_DIRECTORY)
                 return std::unexpected("endpoint peer directory unavailable in this build");

@@ -13,6 +13,8 @@ import tls.profiles;
 import tls.server_credential;
 import tls.corosio_server_handshake;
 import cli.mesh_outbound;
+import websocket.frame;
+import websocket.handshake;
 
 namespace cli::service_listener {
     namespace {
@@ -22,6 +24,8 @@ namespace cli::service_listener {
             void* config;
             nx_service_plan plan;
             nx_service_channel_v1 channel;
+            websocket::Frames const* frames;
+            websocket::Handshake const* upgrade;
             std::optional<tls::ServerCredential> credential;
             std::vector<Destination> destinations;
             std::vector<mesh_outbound::ActivityPin> endpoint_pins;
@@ -39,7 +43,7 @@ namespace cli::service_listener {
                 : io(executor), api(listener), config(application), plan(binding.plan),
                   channel{NX_SERVICE_CHANNEL_ABI, sizeof(nx_service_channel_v1), this, send,
                           (plan.flags & NX_SERVICE_PEER_DIRECTORY) ? known_peer : nullptr, json_fields},
-                  credential(std::move(binding.credential)), destinations(std::move(binding.destinations)),
+                  frames(binding.frames), upgrade(binding.handshake), credential(std::move(binding.credential)), destinations(std::move(binding.destinations)),
                   lookup_peer(known), acceptor(io) {
                 endpoint_pins.reserve(plan.peer_endpoint_count);
                 for (auto tag:std::span(plan.peer_endpoints,plan.peer_endpoint_count))
@@ -244,7 +248,7 @@ namespace cli::service_listener {
                 }
                 Upgrade decision{.status = 101};
                 if (self.plan.upgrade.size) {
-                    decision = co_await read_upgrade(stream, self.api, self.config, self.plan, deadline);
+                    decision = co_await read_upgrade(stream, self.api, self.config, self.plan, self.upgrade, deadline);
                     if (!decision.status) co_return;
                 }
                 if (self.cancellation.stop_requested()) co_return;
@@ -258,6 +262,8 @@ namespace cli::service_listener {
                     co_return;
                 }
 
+                if (!decision.websocket_response.empty())
+                    stream.use_websocket(*self.frames, self.plan.flags & NX_SERVICE_TEXT_FRAMES);
                 auto id = self.next_id++;
                 self.clients.try_emplace(id, &connection);
                 pending.leave();
@@ -267,9 +273,11 @@ namespace cli::service_listener {
                     ~Membership() { listener.clients.erase(id); }
                 } member{self, id};
                 if (self.plan.upgrade.size) {
-                    auto wire = decision.response(self.plan);
+                    std::string plain;
+                    auto wire = decision.websocket_response;
+                    if (wire.empty()) { plain = decision.response(self.plan); wire = plain; }
                     if (!co_await stream.transport.send(bytes(wire), deadline)) co_return;
-                    if (!decision.proof.empty()) stream.use_websocket(self.plan.flags & NX_SERVICE_TEXT_FRAMES);
+                    decision.response_owner.reset();
                 }
                 if (self.cancellation.stop_requested()) co_return;
                 std::unique_ptr<void, decltype(self.api.close)> session{self.api.open(self.config, id), self.api.close};

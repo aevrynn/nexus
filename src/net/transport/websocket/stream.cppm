@@ -1,3 +1,5 @@
+module;
+#include "../../../../include/nexus/protocol_websocket.h"
 export module websocket.stream;
 import std;
 import websocket.handshake;
@@ -23,6 +25,7 @@ export namespace websocket {
             static constexpr std::size_t kRxChunkSize=16640; // >= tls::ApplicationStreamReader::kMinDirectReadBuffer (16624)
             using Result=std::expected<std::size_t,ByteStreamError>;
             Lower& lower_;
+            Frames const& codec_;
             capy::async_mutex writer_;
             capy::async_event upgrade_ready_;
             std::optional<httpupgrade::Profile> deferred_profile_;
@@ -46,15 +49,6 @@ export namespace websocket {
             auto fail(ByteStreamError error) -> std::unexpected<ByteStreamError> {
                 lower_.cancel();
                 return std::unexpected(error);
-            }
-
-            auto max_fit_early_bytes() const noexcept -> std::size_t {
-                if (!deferred_profile_) return 0;
-                constexpr std::size_t kWsOverhead=80; // Sec-WebSocket-Version + Key + CRLFs
-                auto const base=deferred_profile_->wire().size()+kWsOverhead+deferred_profile_->effective_early_data_header().size()+4;
-                if (base>=http::max_header_bytes) return 0;
-                auto const avail=std::min<std::size_t>(http::max_header_bytes-base,httpupgrade::max_ws_early_header_line_bytes-deferred_profile_->effective_early_data_header().size()-4);
-                return std::min<std::size_t>(deferred_profile_->max_early_data(),(avail*3)/4);
             }
 
             // Caller MUST hold writer_ lock.
@@ -137,29 +131,39 @@ export namespace websocket {
 
             auto header(ApplicationDeadline deadline,ReadTimeoutPolicy policy)
                 -> capy::task<std::expected<Frame,ByteStreamError>> {
-                std::array<std::uint8_t,8> bytes;
-                auto head=co_await exact(std::span(bytes).first(2),deadline,policy);
-                if (!head) co_return std::unexpected(head.error());
-                bool final=(bytes[0]&0x80)!=0;
-                bool masked=(bytes[1]&0x80)!=0;
-                unsigned opcode=bytes[0]&0x0f;
-                std::uint64_t length=bytes[1]&0x7f;
-                auto extension=length==126 ? 2u : length==127 ? 8u : 0u;
-                if ((bytes[0]&0x70) || masked==client_ || (opcode>=8 && (!final || extension)))
+                // Inspect directly from the stable receive buffer when the
+                // complete frame prefix is present. Retain only the prefix
+                // when the lower reader returns a fragment.
+                if (rx_pos_ == rx_len_) {
+                    auto read = co_await fill_rx(deadline, policy);
+                    if (!read) co_return std::unexpected(read.error());
+                    if (!*read) co_return fail(ByteStreamError::protocol);
+                }
+                std::array<std::uint8_t, NX_WEBSOCKET_PREFIX> scratch;
+                auto input = std::span(rx_buf_.get() + rx_pos_, rx_len_ - rx_pos_);
+                Frame result{};
+                auto inspected = codec_.inspect(input.data(), input.size(), client_, &result);
+                if (inspected == 0) {
+                    if (!result.prefix || result.prefix > input.size() || result.prefix > scratch.size())
+                        co_return fail(ByteStreamError::protocol);
+                    rx_pos_ += result.prefix;
+                    co_return result;
+                }
+                if (inspected != 1 || result.prefix <= input.size() || result.prefix > scratch.size())
                     co_return fail(ByteStreamError::protocol);
-                if (extension) {
-                    auto extended=co_await exact(std::span(bytes).first(extension),deadline,policy);
-                    if (!extended) co_return fail(extended.error());
-                    length=0;
-                    for (auto byte:std::span(bytes).first(extension)) length=(length<<8)|byte;
-                    if ((extension==2 && length<126) || (extension==8 && length<65536) || length>1024*1024)
+                auto copied = input.size();
+                std::ranges::copy(input, scratch.begin());
+                rx_pos_ = rx_len_;
+                while (inspected == 1) {
+                    auto more = co_await exact(std::span(scratch).subspan(copied, result.prefix - copied), deadline, policy);
+                    if (!more) co_return fail(more.error());
+                    copied += *more;
+                    inspected = codec_.inspect(scratch.data(), copied, client_, &result);
+                    if (inspected == 1 && (result.prefix <= copied || result.prefix > scratch.size()))
                         co_return fail(ByteStreamError::protocol);
                 }
-                Frame result{opcode,length,{},final};
-                if (masked) {
-                    auto mask=co_await exact(result.mask,deadline,policy);
-                    if (!mask) co_return fail(mask.error());
-                }
+                if (inspected != 0 || !result.prefix || result.prefix != copied)
+                    co_return fail(ByteStreamError::protocol);
                 co_return result;
             }
 
@@ -170,25 +174,23 @@ export namespace websocket {
                 // Callers hold the writer. The frame remains contiguous at
                 // the lower stream even when writes or control replies yield.
                 if (payload.size() > 65535u) { lower_.cancel(); return failed_write(); }
-                auto off = header_size(payload.size());
-                auto const hdr_len = off + (client_ ? 4u : 0u);
-                auto const size=hdr_len+payload.size();
-                if (tx_capacity_<size) {
-                    auto const cap=std::max(size,std::min<std::size_t>(tx_capacity_*2,65535+8));
-                    tx_buf_=std::make_unique_for_overwrite<std::uint8_t[]>(cap);
-                    tx_capacity_=cap;
+                std::array<std::uint8_t, NX_WEBSOCKET_PREFIX> prefix;
+                std::array<std::uint8_t,4> mask;
+                auto* key = client_ ? mask.data() : nullptr;
+                if (client_ && !crypto::random_bytes(mask)) { lower_.cancel(); return failed_write(); }
+                auto off = codec_.prefix(static_cast<std::uint8_t>(opcode), payload.size(), key, prefix.data());
+                if (!off || off > prefix.size()) { lower_.cancel(); return failed_write(); }
+                auto size = off + payload.size();
+                if (tx_capacity_ < size) {
+                    auto cap = std::max(size, std::min<std::size_t>(tx_capacity_ * 2, 65535 + NX_WEBSOCKET_PREFIX));
+                    tx_buf_ = std::make_unique_for_overwrite<std::uint8_t[]>(cap);
+                    tx_capacity_ = cap;
                 }
-                auto* p=tx_buf_.get();
-                write_header(p, opcode, payload.size(), client_);
-                std::array<std::uint8_t,4> mask{};
-                if (client_) {
-                    if (!crypto::random_bytes(mask)) {lower_.cancel();return failed_write();}
-                    std::memcpy(p+off,mask.data(),4);
-                    off+=4;
-                }
+                auto* p = tx_buf_.get();
+                std::memcpy(p, prefix.data(), off);
                 if (!payload.empty()) {
-                    if (client_) xor_mask(p+off,payload,mask);
-                    else std::memcpy(p+off,payload.data(),payload.size());
+                    if (client_) codec_.mask(p + off, payload.data(), payload.size(), key, 0);
+                    else std::memcpy(p + off, payload.data(), payload.size());
                 }
                 return lower_.send(std::span<std::uint8_t const>(p,size),deadline);
             }
@@ -214,12 +216,12 @@ export namespace websocket {
             }
 
         public:
-            BinaryFrames(Lower& lower,bool client,std::vector<std::uint8_t> early_rx={},bool stream_fin=false,
+            BinaryFrames(Lower& lower, Frames const& codec, bool client,std::vector<std::uint8_t> early_rx={},bool stream_fin=false,
                          bool accept_text=false)
-                :lower_(lower),early_rx_(std::move(early_rx)),client_(client),accept_text_(accept_text),stream_fin_(stream_fin) {}
+                :lower_(lower),codec_(codec),early_rx_(std::move(early_rx)),client_(client),accept_text_(accept_text),stream_fin_(stream_fin) {}
 
             BinaryFrames(Lower& lower,httpupgrade::Profile profile,Clock::time_point deadline)
-                :lower_(lower),deferred_profile_(std::move(profile)),deferred_deadline_(deadline),
+                :lower_(lower),codec_(*profile.frames()),deferred_profile_(std::move(profile)),deferred_deadline_(deadline),
                  client_(true),pending_upgrade_(true) {}
 
             auto cancel() noexcept -> void {
@@ -246,7 +248,7 @@ export namespace websocket {
                     co_await std::move(operation);
                 if (error || output_closed_ || upgrade_failed_) co_return false;
                 if (pending_upgrade_) {
-                    auto const early_len=std::min(data.size(),max_fit_early_bytes());
+                    auto const early_len=std::min<std::size_t>(data.size(), deferred_profile_->max_early_data());
                     if (!co_await finish_deferred_upgrade_locked(data.first(early_len),deadline)) co_return false;
                     data=data.subspan(early_len);
                 }
@@ -311,17 +313,17 @@ export namespace websocket {
                     if (!frame) co_return std::unexpected(frame.error());
                     if (frame->opcode==0 || frame->opcode==2 || (accept_text_ && frame->opcode==1)) {
                         if (fragmented_!=(frame->opcode==0)) co_return fail(ByteStreamError::protocol);
-                        if (stream_fin_ && frame->opcode==2 && frame->final && !frame->length) {
+                        if (stream_fin_ && frame->opcode==2 && frame->final && !frame->payload) {
                             input_closed_=true;
                             if (output_closed_ && !co_await control(8,normal_close,control_deadline(deadline,policy)))
                                 co_return fail(ByteStreamError::io);
                             co_return 0;
                         }
                         fragmented_=!frame->final;
-                        remaining_=frame->length;
+                        remaining_=frame->payload;
                         position_=0;
-                        mask_=frame->mask;
-                        masked_=!client_;
+                        std::copy_n(frame->mask, 4, mask_.begin());
+                        masked_=frame->masked != 0;
                         if constexpr (message_only) {
                             if (remaining_>output.size()) co_return fail(ByteStreamError::protocol);
                             if (!remaining_ && !fragmented_) {
@@ -333,14 +335,14 @@ export namespace websocket {
                     }
                     if (frame->opcode<8 || frame->opcode>10) co_return fail(ByteStreamError::protocol);
                     std::array<std::uint8_t,125> buffer;
-                    auto payload=std::span(buffer).first(frame->length);
+                    auto payload=std::span(buffer).first(frame->payload);
                     if (!payload.empty()) {
                         auto read=co_await exact(payload,deadline,policy);
                         if (!read) co_return fail(read.error());
-                        if (!client_) xor_mask(payload.data(),payload,frame->mask);
+                        if (!client_) codec_.mask(payload.data(), payload.data(), payload.size(), frame->mask, 0);
                     }
                     if (frame->opcode==8) {
-                        if (!close_payload_valid(payload)) co_return fail(ByteStreamError::protocol);
+                        if (!codec_.valid_close(payload.data(), payload.size())) co_return fail(ByteStreamError::protocol);
                         if (!co_await control(8,payload,control_deadline(deadline,policy))) co_return fail(ByteStreamError::io);
                         input_closed_=true;
                         co_return 0;
@@ -357,7 +359,7 @@ export namespace websocket {
                     if (!read) co_return std::unexpected(read.error());
                     if (!*read || *read>want) co_return fail(ByteStreamError::protocol);
                     got=*read;
-                    if (masked_) xor_mask(output.data(),output.first(got),mask_,position_);
+                    if (masked_) codec_.mask(output.data(), output.data(), got, mask_.data(), position_);
                 } else {
                     if (rx_pos_==rx_len_) {
                         auto filled=co_await fill_rx(deadline,policy);
@@ -366,7 +368,7 @@ export namespace websocket {
                     }
                     got=std::min(want,rx_len_-rx_pos_);
                     auto const* src=rx_buf_.get()+rx_pos_;
-                    if (masked_) xor_mask(output.data(),std::span(src,got),mask_,position_);
+                    if (masked_) codec_.mask(output.data(), src, got, mask_.data(), position_);
                     else std::memcpy(output.data(),src,got);
                     rx_pos_+=got;
                 }
@@ -423,6 +425,7 @@ export namespace websocket {
         }
         auto activate_websocket(httpupgrade::Profile const& profile,Clock::time_point deadline)
             -> capy::task<std::expected<std::size_t,UpgradeFailure>> {
+            if (!profile.frames()) co_return std::unexpected(UpgradeFailure::upgrade);
             if (profile.is_client() && profile.max_early_data()>0) {
                 frames_=std::make_unique<detail::BinaryFrames<Lower>>(lower_,profile,deadline);
                 co_return std::size_t{0};
@@ -430,7 +433,7 @@ export namespace websocket {
             auto ready=co_await websocket::upgrade_early(lower_,profile,deadline);
             if (!ready) co_return std::unexpected(ready.error());
             auto const count=ready->prefetched+ready->early_data.size();
-            frames_=std::make_unique<detail::BinaryFrames<Lower>>(lower_,profile.is_client(),std::move(ready->early_data),ready->stream_fin);
+            frames_=std::make_unique<detail::BinaryFrames<Lower>>(lower_,*profile.frames(),profile.is_client(),std::move(ready->early_data),ready->stream_fin);
             co_return count;
         }
         auto read(std::span<std::uint8_t> data,ApplicationDeadline deadline={},
@@ -460,6 +463,7 @@ export namespace websocket {
         auto cancel() noexcept -> void {if (frames_) frames_->cancel(); lower_.cancel();}
         auto activate_websocket(httpupgrade::Profile const& profile,Clock::time_point deadline)
             -> capy::task<std::expected<std::size_t,UpgradeFailure>> {
+            if (!profile.frames()) co_return std::unexpected(UpgradeFailure::upgrade);
             if (profile.is_client() && profile.max_early_data()>0) {
                 frames_=std::make_unique<detail::BinaryFrames<Lower>>(lower_,profile,deadline);
                 co_return std::size_t{0};
@@ -467,7 +471,7 @@ export namespace websocket {
             auto ready=co_await websocket::upgrade_early(lower_,profile,deadline);
             if (!ready) co_return std::unexpected(ready.error());
             auto const count=ready->prefetched+ready->early_data.size();
-            frames_=std::make_unique<detail::BinaryFrames<Lower>>(lower_,profile.is_client(),std::move(ready->early_data),ready->stream_fin);
+            frames_=std::make_unique<detail::BinaryFrames<Lower>>(lower_,*profile.frames(),profile.is_client(),std::move(ready->early_data),ready->stream_fin);
             co_return count;
         }
         auto read(std::span<std::uint8_t> data,ApplicationDeadline deadline={},

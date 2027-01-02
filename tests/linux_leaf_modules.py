@@ -83,6 +83,9 @@ async def verify_leaf_modules(binary, root, reject, running, loaded):
     await verify_transport(binary, root, reject, running, loaded, "httpupgrade",
                            'path "/upgrade"; host "localhost";')
 
+    await verify_transport(binary, root, reject, running, loaded, "websocket",
+                           'path "/ws"; host "localhost"; max-early-data 256;')
+
 
 async def verify_transport(binary, root, reject, running, loaded, kind, options):
     folder = root / kind

@@ -59,6 +59,9 @@ NX_MODULE(tuic)
 #ifdef MCPP_FEATURE_VLESS_CLIENT
 NX_MODULE(vless)
 #endif
+#ifdef MCPP_FEATURE_WEBSOCKET
+NX_MODULE(websocket)
+#endif
 #ifdef MCPP_FEATURE_WIREGUARD
 NX_MODULE(wireguard)
 #endif

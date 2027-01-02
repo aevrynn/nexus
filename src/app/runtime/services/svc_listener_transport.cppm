@@ -111,12 +111,14 @@ export namespace cli::service_listener {
     struct Stream {
         Transport transport;
         std::unique_ptr<websocket::detail::BinaryFrames<Transport>> websocket;
+        websocket::Frames const* frames = nullptr;
 
         explicit Stream(Socket& socket) : transport(socket) {}
 
-        auto use_websocket(this Stream& self, bool text) -> void {
+        auto use_websocket(this Stream& self, websocket::Frames const& codec, bool text) -> void {
             self.websocket = std::make_unique<websocket::detail::BinaryFrames<Transport>>(
-                self.transport, false, std::vector<std::uint8_t>{}, false, text);
+                self.transport, codec, false, std::vector<std::uint8_t>{}, false, text);
+            self.frames = &codec;
         }
 
         auto read(this Stream& self, std::span<std::uint8_t> out) -> capy::task<Read> {
@@ -133,16 +135,18 @@ export namespace cli::service_listener {
         std::unique_ptr<std::uint8_t[]> storage;
         Bytes wire;
 
-        Packet(Bytes prefix, Bytes body, bool ws, std::span<std::uint8_t> local = {}) {
+        Packet(Bytes prefix, Bytes body, websocket::Frames const* codec, std::span<std::uint8_t> local = {}) {
             auto payload = prefix.size() + body.size();
-            auto header = ws ? websocket::detail::header_size(payload) : 0;
+            std::array<std::uint8_t, websocket::prefix_capacity> scratch;
+            auto header = codec ? websocket::prefix(*codec, scratch, payload) : 0;
+            if (codec && !header) throw std::length_error("cannot frame service message");
             auto size = header + payload;
             if (size > local.size()) {
                 storage = std::make_unique_for_overwrite<std::uint8_t[]>(size);
                 local = {storage.get(), size};
             }
             wire = local.first(size);
-            if (ws) websocket::detail::write_header(local.data(), 2, payload, false);
+            if (header) std::memcpy(local.data(), scratch.data(), header);
             auto out = local.data() + header;
             if (!prefix.empty()) std::memcpy(out, prefix.data(), prefix.size());
             if (!body.empty()) std::memcpy(out + prefix.size(), body.data(), body.size());
@@ -163,16 +167,16 @@ export namespace cli::service_listener {
             return !self.first_ && (!self.more_ || self.more_->empty());
         }
 
-        [[nodiscard]] auto push(this WriteQueue& self, Bytes prefix, Bytes body, bool ws, std::size_t limit)
+        [[nodiscard]] auto push(this WriteQueue& self, Bytes prefix, Bytes body, websocket::Frames const* codec, std::size_t limit)
             -> bool {
             if (self.empty()) {
-                self.first_.emplace(prefix, body, ws, self.local_);
+                self.first_.emplace(prefix, body, codec, self.local_);
                 return true;
             }
             auto count = self.first_.has_value() + (self.more_ ? self.more_->size() : 0);
             if (limit && count - self.writing_ >= limit) return false;
             if (!self.more_) self.more_.emplace();
-            self.more_->emplace_back(prefix, body, ws);
+            self.more_->emplace_back(prefix, body, codec);
             return true;
         }
 
@@ -214,7 +218,7 @@ export namespace cli::service_listener {
             if (finish && self.pending_request) self.pending_request->request_stop();
             bool idle = self.queue.empty();
             if ((!prefix.empty() || !body.empty()) &&
-                !self.queue.push(prefix, body, bool(self.stream.websocket), limit)) return 0;
+                !self.queue.push(prefix, body, self.stream.frames, limit)) return 0;
             if (idle) self.wake.set();
             return 1;
         }

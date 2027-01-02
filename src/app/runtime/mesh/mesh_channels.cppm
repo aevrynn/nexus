@@ -1,5 +1,7 @@
 module;
 #include "../../../../include/nexus/protocol_mesh.h"
+#include "../../../../include/nexus/protocol_websocket.h"
+#include "../../../../include/nexus/protocol_websocket_upgrade.h"
 export module cli.mesh_channels;
 import std;
 import capy;
@@ -18,6 +20,7 @@ import net.socket_stream;
 import net.unified_stream;
 import platform.socket_options;
 import relay;
+import relay.module_loader;
 import tls.byte_stream;
 import tls.connector;
 import tls.profiles;
@@ -136,8 +139,15 @@ export namespace cli::mesh_endpoint::driver {
             auto use_websocket=bool(plan.flags&NX_MESH_WEBSOCKET);
             std::optional<httpupgrade::Profile> upgrade;
             if (use_websocket) {
-                auto requested=httpupgrade::Profile::client(view(plan.authority),view(plan.path),{},true);
-                if (!requested || plan.output_capacity>65535) co_return NX_TASK_FAILED;
+                auto loaded = relay::plugin_descriptor("module:websocket", {}, NX_TRANSPORT);
+                if (!loaded || plan.output_capacity > 65535) co_return NX_TASK_FAILED;
+                nx_websocket_upgrade_options options{
+                    .http = {.authority = {plan.authority.data, plan.authority.size},
+                             .path = {plan.path.data, plan.path.size}, .client = 1},
+                };
+                auto requested = httpupgrade::Profile::bind_websocket(nx_protocol_websocket(*loaded),
+                    nx_protocol_websocket_upgrade(*loaded), options);
+                if (!requested) co_return NX_TASK_FAILED;
                 upgrade.emplace(std::move(*requested));
             }
             tls::ClientProfile const* profile{};

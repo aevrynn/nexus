@@ -126,6 +126,13 @@ platforms = ["linux", "android", "windows"]
 dependencies = ["plugin.sdk.http_fields"]
 type.httpupgrade = { transport = ["vless", "vless-client", "trojan", "trojan-client", "anytls", "anytls-client"] }
 
+[module.websocket]
+family = "transport"
+feature = "websocket"
+platforms = ["linux", "android", "windows"]
+dependencies = ["plugin.sdk.bytes", "plugin.sdk.http_fields"]
+type.websocket = { transport = ["vless", "vless-client", "trojan", "trojan-client", "anytls", "anytls-client", "derp-server", "tailscale", "netbird"] }
+
 [module.xhttp]
 family = "transport"
 feature = "xhttp"

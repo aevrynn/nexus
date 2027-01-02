@@ -8,6 +8,8 @@ module;
 #include "../../include/nexus/protocol_http_channel.h"
 #include "../../include/nexus/protocol_http_record.h"
 #include "../../include/nexus/protocol_http_upgrade.h"
+#include "../../include/nexus/protocol_websocket.h"
+#include "../../include/nexus/protocol_websocket_upgrade.h"
 #include "../../include/nexus/protocol_ip_listener.h"
 #include "../../include/nexus/protocol_listener.h"
 #include "../../include/nexus/protocol_mesh.h"
@@ -147,8 +149,12 @@ namespace relay::contract {
         auto* record = nx_protocol_http_record(api);
         auto* tunnel = nx_protocol_http_tunnel(api);
         auto* upgrade = nx_protocol_http_upgrade(api);
+        auto* frames = nx_protocol_websocket(api);
+        auto* ws_handshake = nx_protocol_websocket_upgrade(api);
         if (api->capabilities & NX_TRANSPORT) {
-            if (api->capabilities != NX_TRANSPORT || (!channel && !tunnel && !upgrade) ||
+            if (api->capabilities != NX_TRANSPORT || (!channel && !tunnel && !upgrade && !frames) ||
+                (frames && (!nx_websocket_valid(frames) || !nx_websocket_upgrade_valid(ws_handshake))) ||
+                (ws_handshake && !frames) ||
                 (upgrade && !nx_http_upgrade_valid(upgrade)) ||
                 (channel && !nx_http_channel_valid(channel)) || (record && !nx_http_record_valid(record)) || (tunnel && !nx_http_tunnel_valid(tunnel)) ||
                 api->open || api->handshake || api->encode || api->decode || api->close ||
@@ -156,7 +162,7 @@ namespace relay::contract {
                 api->release || api->resource || api->lifecycle || api->result || api->principal)
                 return "invalid HTTP transport ABI";
             return {};
-        } else if (channel || record || tunnel || upgrade) {
+        } else if (channel || record || tunnel || upgrade || frames || ws_handshake) {
             return "HTTP transport capability requires a transport descriptor";
         }
         if (auto* factory = nx_protocol_configure(api); factory && !nx_configure_valid(factory))

@@ -31,10 +31,13 @@ export namespace http {
     class HeaderBoundary {
         std::size_t scan_=0;
     public:
-        [[nodiscard]] auto inspect(std::string_view input) noexcept -> HeaderBoundaryStatus {
+        [[nodiscard]] auto inspect(std::string_view input, std::size_t* consumed = nullptr) noexcept -> HeaderBoundaryStatus {
             auto end=input.find("\r\n\r\n",std::min(scan_,input.size()));
-            if (end!=input.npos)
-                return end+4<=max_connect_header_bytes ? HeaderBoundaryStatus::complete : HeaderBoundaryStatus::too_large;
+            if (end != input.npos) {
+                if (end + 4 > max_connect_header_bytes) return HeaderBoundaryStatus::too_large;
+                if (consumed) *consumed = end + 4;
+                return HeaderBoundaryStatus::complete;
+            }
             if (input.size()>=max_connect_header_bytes) return HeaderBoundaryStatus::too_large;
             scan_=input.size()>3 ? input.size()-3 : 0;
             return HeaderBoundaryStatus::incomplete;

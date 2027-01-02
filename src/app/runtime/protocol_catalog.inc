@@ -72,6 +72,9 @@
 #if defined(MCPP_FEATURE_ANYTLS) || defined(MCPP_FEATURE_ANYTLS_CLIENT) || defined(MCPP_FEATURE_TROJAN) || defined(MCPP_FEATURE_TROJAN_CLIENT) || defined(MCPP_FEATURE_VLESS) || defined(MCPP_FEATURE_VLESS_CLIENT)
         {"httpupgrade", "httpupgrade", NX_TRANSPORT},
 #endif
+#if defined(MCPP_FEATURE_ANYTLS) || defined(MCPP_FEATURE_ANYTLS_CLIENT) || defined(MCPP_FEATURE_DERP_SERVER) || defined(MCPP_FEATURE_NETBIRD) || defined(MCPP_FEATURE_TAILSCALE) || defined(MCPP_FEATURE_TROJAN) || defined(MCPP_FEATURE_TROJAN_CLIENT) || defined(MCPP_FEATURE_VLESS) || defined(MCPP_FEATURE_VLESS_CLIENT)
+        {"websocket", "websocket", NX_TRANSPORT},
+#endif
 #if defined(MCPP_FEATURE_XHTTP_VLESS) || defined(MCPP_FEATURE_XHTTP_VLESS_CLIENT)
         {"xhttp", "xhttp", NX_TRANSPORT},
 #endif

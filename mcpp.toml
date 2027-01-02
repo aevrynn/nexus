@@ -181,7 +181,7 @@ endpoint-system-tun = { implies = ["ip-port"], sources = [
     "src/app/runtime/endpoints/endpoint_system_tun.cpp",
     "!src/app/runtime/endpoints/endpoint_system_tun_disabled.cppm",
 ] }
-mesh-endpoint = { implies = ["ip-port", "relay-runtime/mesh-outbound", "tls", "http2-client", "net-core/websocket", "service-json"], sources = [
+mesh-endpoint = { implies = ["ip-port", "relay-runtime/mesh-outbound", "tls", "http2-client", "protocols/websocket", "net-core/websocket", "service-json"], sources = [
     "src/app/runtime/mesh/mesh_workers.cppm", "src/app/runtime/mesh/mesh_link.cppm",
     "src/app/runtime/mesh/mesh_channels.cppm", "src/app/runtime/mesh/mesh_http.cppm",
     "src/app/runtime/mesh/mesh_device.cppm", "src/app/runtime/mesh/mesh_management.cppm",
@@ -297,7 +297,7 @@ dns-mdns = { implies = ["dns/mdns"], sources = [
 ] }
 derp-server = ["crypto", "service-listener", "protocols/derp-server"]
 service-json = { sources = ["src/app/runtime/services/svc_json.cppm"] }
-service-listener = { implies = ["tls", "net-core/websocket", "service-json"], sources = [
+service-listener = { implies = ["tls", "protocols/websocket", "net-core/websocket", "service-json"], sources = [
     "src/app/runtime/services/svc_listener.cpp", "src/app/runtime/services/svc_listener_transport.cppm",
     "src/app/runtime/services/svc_listener_http.cppm", "src/app/runtime/services/svc_listener_state.cppm",
 ] }

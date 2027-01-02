@@ -7,6 +7,10 @@ export namespace http {
     inline constexpr std::size_t max_header_fields = 100;
 
     [[nodiscard]] auto header_token(char c) noexcept -> bool;
+    [[nodiscard]] inline auto ascii_equal_ci(std::string_view left, std::string_view right) noexcept -> bool {
+        auto lower = [](char ch) noexcept { return ch >= 'A' && ch <= 'Z' ? char(ch + ('a' - 'A')) : ch; };
+        return std::ranges::equal(left, right, [&](char a, char b) noexcept { return lower(a) == lower(b); });
+    }
     [[nodiscard]] auto trim_header_ows(std::string_view value) noexcept -> std::string_view;
     [[nodiscard]] auto valid_header_field_value(std::string_view value) noexcept -> bool;
 

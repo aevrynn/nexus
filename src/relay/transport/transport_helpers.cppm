@@ -1,6 +1,8 @@
 // Relay transports share TLS setup, HTTP upgrades and HTTP tunnel adaptation.
 module;
 #include "../../../include/nexus/protocol_http_upgrade.h"
+#include "../../../include/nexus/protocol_websocket.h"
+#include "../../../include/nexus/protocol_websocket_upgrade.h"
 module relay:transport_helpers;
 import std;
 import httpupgrade;
@@ -42,34 +44,30 @@ namespace relay::transport_detail {
     inline auto compile_httpupgrade(HttpUpgradeTransport const& cfg, bool client, std::string_view fallback_host)
         -> std::expected<httpupgrade::Profile, std::string> {
         auto host = cfg.host.empty() && client ? fallback_host : std::string_view(cfg.host);
-        if (!cfg.websocket) {
-            auto loaded = relay::plugin_descriptor("module:httpupgrade", {}, NX_TRANSPORT);
-            if (!loaded) return std::unexpected(std::move(loaded.error()));
-            auto* table = nx_protocol_http_upgrade(*loaded);
-            std::array<nx_http_field, httpupgrade::max_extra_fields> fields;
-            if (cfg.headers.size() > fields.size()) return std::unexpected("too many HTTP Upgrade headers");
-            std::ranges::transform(cfg.headers, fields.begin(), [](auto const& header) {
-                return nx_http_field{{header.name.data(), header.name.size()}, {header.value.data(), header.value.size()}};
-            });
-            nx_http_upgrade_options options{
-                .authority = {host.data(), host.size()},
-                .path = {cfg.path.data(), cfg.path.size()},
-                .headers = fields.data(),
-                .header_count = cfg.headers.size(),
-                .client = static_cast<std::uint8_t>(client),
-            };
-            auto profile = httpupgrade::Profile::bind(table, options);
-            if (!profile) return std::unexpected("invalid HTTP Upgrade transport profile");
+        std::array<nx_http_field, httpupgrade::max_extra_fields> fields;
+        if (cfg.headers.size() > fields.size()) return std::unexpected("too many HTTP Upgrade headers");
+        std::ranges::transform(cfg.headers, fields.begin(), [](auto const& header) {
+            return nx_http_field{{header.name.data(), header.name.size()}, {header.value.data(), header.value.size()}};
+        });
+        nx_http_upgrade_options options{
+            .authority = {host.data(), host.size()},
+            .path = {cfg.path.data(), cfg.path.size()},
+            .headers = fields.data(),
+            .header_count = cfg.headers.size(),
+            .client = static_cast<std::uint8_t>(client),
+        };
+        auto module = relay::plugin_descriptor(cfg.websocket ? "module:websocket" : "module:httpupgrade", {}, NX_TRANSPORT);
+        if (!module) return std::unexpected(std::move(module.error()));
+        if (cfg.websocket) {
+            auto profile = httpupgrade::Profile::bind_websocket(nx_protocol_websocket(*module),
+                nx_protocol_websocket_upgrade(*module), {options,
+                    {cfg.early_data_header_name.data(), cfg.early_data_header_name.size()}, cfg.max_early_data});
+            if (!profile) return std::unexpected("invalid WebSocket transport profile");
             return std::move(*profile);
         }
-        std::vector<httpupgrade::Field> fields;
-        fields.reserve(cfg.headers.size());
-        for (auto const& h : cfg.headers) fields.push_back({h.name, h.value});
-        auto built = client
-            ? httpupgrade::Profile::client(host, cfg.path, fields, cfg.websocket, cfg.max_early_data, cfg.early_data_header_name)
-            : httpupgrade::Profile::server(cfg.host, cfg.path, fields, cfg.websocket, cfg.max_early_data, cfg.early_data_header_name);
-        if (!built) return std::unexpected("invalid WebSocket transport profile");
-        return std::move(*built);
+        auto profile = httpupgrade::Profile::bind(nx_protocol_http_upgrade(*module), options);
+        if (!profile) return std::unexpected("invalid HTTP Upgrade transport profile");
+        return std::move(*profile);
     }
 
     template<class Stream>

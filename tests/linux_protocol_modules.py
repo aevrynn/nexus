@@ -347,6 +347,7 @@ routing {{ final "direct"; }}
                 assert rows["ssh"]["roles"] == ["outbound"]
                 assert rows["openvpn-server"]["roles"] == ["endpoint"]
             required = (name, "nxd-wireguard.so") if kind in ("tailscale", "netbird") else (name,)
+            if kind == "derp": required += ("nxd-websocket.so",)
             loaded(pid, *required)
 
     for kind in ("trojan", "tuic", "hysteria2"):
