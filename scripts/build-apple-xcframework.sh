@@ -70,8 +70,12 @@ build_dylib() {
 }
 
 MACOS_DYLIB="$(build_dylib "$ROOT/mcpp/darwin-arm64" aarch64-macos nexus-core-apple)"
-IOS_SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
-IOS_DYLIB="$(SDKROOT="$IOS_SDK" build_dylib "$ROOT/mcpp/ios-arm64" aarch64-ios nexus-core-ios)"
+IOS_DYLIB="$(
+    if [[ -n "${NEXUS_IOS_DEVELOPER_DIR:-}" ]]; then export DEVELOPER_DIR="$NEXUS_IOS_DEVELOPER_DIR"; fi
+    SDKROOT="$(xcrun --sdk iphoneos --show-sdk-path)"
+    export SDKROOT
+    build_dylib "$ROOT/mcpp/ios-arm64" aarch64-ios nexus-core-ios
+)"
 
 verify_dylib() {
     local dylib="$1"
