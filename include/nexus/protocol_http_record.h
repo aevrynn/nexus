@@ -1,6 +1,6 @@
 #ifndef NEXUS_PROTOCOL_HTTP_RECORD_H
 #define NEXUS_PROTOCOL_HTTP_RECORD_H
-#include "protocol_plugin.h"
+#include "protocol_http.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -36,6 +36,42 @@ NX_SDK_INLINE const nx_http_record_v1 *nx_protocol_http_record(const nx_protocol
 }
 NX_SDK_INLINE int nx_http_record_valid(const nx_http_record_v1 *api) {
     return api && api->version == NX_HTTP_RECORD_ABI && api->size >= sizeof(*api) && api->prefix && api->inspect;
+}
+
+/* Header rules for an HTTP byte tunnel. Fields include HTTP/2 pseudo-fields
+   in wire order. Outgoing views remain valid through synchronous submit.
+   Exchange state is initially zero and may move between calls. */
+#define NX_HTTP_TUNNEL_EXTENSION "nexus.http.tunnel"
+#define NX_HTTP_TUNNEL_ABI 1u
+#define NX_HTTP_TUNNEL_FIELDS 8u
+#define NX_HTTP_TUNNEL_LITE 1u
+#define NX_HTTP_TUNNEL_REQUEST 0u
+#define NX_HTTP_TUNNEL_RESPONSE 1u
+#define NX_HTTP_TUNNEL_TRAILERS 2u
+
+typedef struct nx_http_tunnel_response {
+    uint32_t status;
+    uint8_t initial, ended, has_status;
+} nx_http_tunnel_response;
+
+typedef struct nx_http_tunnel_v1 {
+    uint32_t version, size;
+    void *(*prepare)(nx_http_text service, nx_http_text authority, int secure);
+    void (*release)(void *profile);
+    /* TRAILERS borrows status_text through submission. Other kinds ignore it. */
+    size_t (*headers)(const void *profile, unsigned kind, nx_http_text status_text, nx_http_field *out);
+    /* Accepted requests return zero; absent peer timeout returns -1 in timeout_ns. */
+    int (*request)(const void *profile, const nx_http_field *, size_t, int64_t *timeout_ns);
+    int (*response)(nx_http_tunnel_response *, unsigned flags, const nx_http_field *, size_t, int end_stream);
+    int (*end)(nx_http_tunnel_response *, unsigned flags);
+} nx_http_tunnel_v1;
+
+NX_SDK_INLINE const nx_http_tunnel_v1 *nx_protocol_http_tunnel(const nx_protocol_v4 *api) {
+    return (const nx_http_tunnel_v1 *)nx_protocol_extension(api, NX_HTTP_TUNNEL_EXTENSION, NX_HTTP_TUNNEL_ABI);
+}
+NX_SDK_INLINE int nx_http_tunnel_valid(const nx_http_tunnel_v1 *api) {
+    return api && api->version == NX_HTTP_TUNNEL_ABI && api->size >= sizeof(*api) &&
+        api->prepare && api->release && api->headers && api->request && api->response && api->end;
 }
 
 #ifdef __cplusplus

@@ -103,7 +103,8 @@ export namespace grpc {
         Role role_;
         RequestProfile profile_;
         MessageLimits limits_;
-        ResponseHeaders response_;
+        nx_http_tunnel_response response_{};
+        unsigned response_flags_;
         nx_http_record record_{};
         std::int32_t stream_=0;
         std::optional<Failure> failure_;
@@ -117,7 +118,7 @@ export namespace grpc {
         bool close_requested_=false,deferred_=false,trailer_submitted_=false;
         KeepaliveState keepalive_;
         GrpcPolicy(Role role,RequestProfile const& profile,ResponsePolicy policy,Limits limits)
-            : role_(role),profile_(profile),limits_(limits),response_(policy),keepalive_(limits) {}
+            : role_(role),profile_(profile),limits_(limits),response_flags_(policy == ResponsePolicy::sing_box_lite ? NX_HTTP_TUNNEL_LITE : 0),keepalive_(limits) {}
         auto fail(Error error,int code=0) noexcept -> int {
             if (!failure_) failure_=Failure{error,code}; return h2::NGHTTP2_ERR_CALLBACK_FAILURE;
         }
@@ -130,9 +131,9 @@ export namespace grpc {
         auto memory_charge() const noexcept -> std::size_t { return 0; }
         auto cleanup() noexcept -> void { outgoing_.clear(); std::vector<std::uint8_t>{}.swap(input_); input_offset_=0; record_ = {}; }
         auto accepts_header(std::int32_t id) const noexcept -> bool { return id==stream_; }
-        static auto nv(FieldView field) noexcept -> h2::nghttp2_nv {
-            return {reinterpret_cast<std::uint8_t*>(const_cast<char*>(field.name.data())),
-                reinterpret_cast<std::uint8_t*>(const_cast<char*>(field.value.data())),field.name.size(),field.value.size(),0};
+        static auto nv(nx_http_field field) noexcept -> h2::nghttp2_nv {
+            return {reinterpret_cast<std::uint8_t*>(const_cast<char*>(field.name.data)),
+                reinterpret_cast<std::uint8_t*>(const_cast<char*>(field.value.data)), field.name.size, field.value.size, 0};
         }
         template<class Core> auto resume(Core& core) noexcept -> bool {
             if (!deferred_) return true;
@@ -159,8 +160,12 @@ export namespace grpc {
                 if (self.role_==Role::server) {
                     *flags|=h2::NGHTTP2_DATA_FLAG_NO_END_STREAM;
                     if (!self.trailer_submitted_) {
-                        auto trailer=nv({"grpc-status",self.final_status_});
-                        auto rc=h2::nghttp2_submit_trailer(session,stream,&trailer,1);
+                        std::array<nx_http_field, NX_HTTP_TUNNEL_FIELDS> fields;
+                        auto final = self.profile_.outgoing(NX_HTTP_TUNNEL_TRAILERS, fields, self.final_status_);
+                        if (final.empty()) return self.fail(Error::headers);
+                        std::array<h2::nghttp2_nv, NX_HTTP_TUNNEL_FIELDS> wire;
+                        std::ranges::transform(final, wire.begin(), nv);
+                        auto rc = h2::nghttp2_submit_trailer(session, stream, wire.data(), final.size());
                         if (rc) return self.fail(Error::http2,rc);
                         self.trailer_submitted_=true;
                     }
@@ -183,21 +188,29 @@ export namespace grpc {
             return 0;
         }
         template<class Core> auto receive_headers(Core& core,bool end) noexcept -> int {
-            std::array<FieldView,100> fields{}; std::size_t count=0;
-            for (auto const& field:core.headers().fields()) fields[count++]={field.name,field.value};
-            auto values=std::span(fields).first(count);
-            if (role_==Role::server) {
+            std::array<nx_http_field, 100> fields;
+            std::size_t count = 0;
+            for (auto const& field : core.headers().fields()) fields[count++] = {text(field.name), text(field.value)};
+            auto& tunnel = *profile_.tunnel();
+            if (role_ == Role::server) {
                 if (ready_) return fail(Error::headers);
-                auto request=parse_request_headers(values,profile_);
-                if (request.status!=HeaderStatus::accepted) return fail(Error::headers,static_cast<int>(request.status));
-                peer_timeout_=request.timeout; ready_=true;
-                auto response=response_fields(); std::array<h2::nghttp2_nv,2> wire{nv(response[0]),nv(response[1])};
-                auto source=core.provider(); auto rc=h2::nghttp2_submit_response2(core.native(),stream_,wire.data(),wire.size(),&source);
-                if (rc) return fail(Error::http2,rc);
+                std::int64_t timeout = -1;
+                auto status = tunnel.request(profile_.context(), fields.data(), count, &timeout);
+                if (status) return fail(Error::headers, status);
+                if (timeout >= 0) peer_timeout_ = std::chrono::nanoseconds(timeout);
+                ready_ = true;
+                std::array<nx_http_field, NX_HTTP_TUNNEL_FIELDS> response;
+                auto outgoing = profile_.outgoing(NX_HTTP_TUNNEL_RESPONSE, response);
+                if (outgoing.empty()) return fail(Error::headers);
+                std::array<h2::nghttp2_nv, NX_HTTP_TUNNEL_FIELDS> wire;
+                std::ranges::transform(outgoing, wire.begin(), nv);
+                auto source = core.provider();
+                auto rc = h2::nghttp2_submit_response2(core.native(), stream_, wire.data(), outgoing.size(), &source);
+                if (rc) return fail(Error::http2, rc);
             } else {
-                auto status=response_.receive(values,end);
-                if (status!=HeaderStatus::accepted) return fail(Error::headers,static_cast<int>(status));
-                ready_=response_.initial();
+                auto status = tunnel.response(&response_, response_flags_, fields.data(), count, end);
+                if (status) return fail(Error::headers, status);
+                ready_ = response_.initial;
             }
             remote_end_|=end; return 0;
         }
@@ -216,8 +229,8 @@ export namespace grpc {
             }
             if (frame->hd.type==h2::NGHTTP2_DATA && end) {
                 if (self.role_==Role::client) {
-                    auto status=self.response_.data_end();
-                    if (status!=HeaderStatus::accepted) return self.fail(Error::headers,static_cast<int>(status));
+                    auto status = self.profile_.tunnel()->end(&self.response_, self.response_flags_);
+                    if (status) return self.fail(Error::headers, status);
                 }
                 self.remote_end_=true;
             }
@@ -367,9 +380,13 @@ export namespace grpc {
             auto started=self->core_.start(role==Role::client ? http2::detail::Role::client : http2::detail::Role::server,http2::detail::CoreLimits{limits.input_window,limits.input_window,100,8192,1,4096,4096,64});
             if (!started) return std::unexpected(started.error());
             if (role==Role::client) {
-                auto fields=profile.request_fields(); std::array<h2::nghttp2_nv,7> wire{};
-                std::ranges::transform(fields,wire.begin(),detail::GrpcPolicy::nv); auto source=self->core_.provider();
-                auto id=h2::nghttp2_submit_request2(self->core_.native(),nullptr,wire.data(),wire.size(),&source,nullptr);
+                std::array<nx_http_field, NX_HTTP_TUNNEL_FIELDS> fields;
+                auto request = profile.outgoing(NX_HTTP_TUNNEL_REQUEST, fields);
+                if (request.empty()) return std::unexpected(Failure{Error::headers});
+                std::array<h2::nghttp2_nv, NX_HTTP_TUNNEL_FIELDS> wire;
+                std::ranges::transform(request, wire.begin(), detail::GrpcPolicy::nv);
+                auto source = self->core_.provider();
+                auto id = h2::nghttp2_submit_request2(self->core_.native(), nullptr, wire.data(), request.size(), &source, nullptr);
                 if (id<0) return std::unexpected(Failure{Error::http2,id});
                 self->core_.policy().stream_=id;
             }
@@ -394,7 +411,8 @@ export namespace grpc {
             return value.local_end_&&(value.remote_end_||(value.role_==Role::server&&value.closed_))&&!value.failure_;
         }
         auto peer_timeout() const noexcept -> std::optional<std::chrono::nanoseconds> { return state().peer_timeout_; }
-        auto remote_status() const noexcept -> std::optional<std::uint32_t> { return state().response_.remote_status(); }
+        auto remote_status() const noexcept -> std::optional<std::uint32_t> { auto const& response = state().response_;
+            return response.has_status ? std::optional{response.status} : std::nullopt; }
         auto queued_bytes() const noexcept -> std::size_t { return state().outgoing_bytes_; }
         auto retained_output_bytes() const noexcept -> std::size_t { return state().outgoing_reserved_; }
         auto uncredited_bytes() const noexcept -> std::size_t { return state().uncredited_; }

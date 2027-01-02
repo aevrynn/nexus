@@ -1,6 +1,6 @@
 import std;
-import grpc.headers;
-namespace g=grpc;
+import plugin.grpc.headers;
+namespace g=nexus::grpc_wire;
 auto main() -> int {
     auto profile=g::RequestProfile::create("nexus.Service","cover.example",false);
     if (!profile || profile->path()!="/nexus.Service/Tun") return 1;

@@ -80,8 +80,7 @@ namespace relay::transport_detail {
         auto loaded = relay::plugin_descriptor("module:grpc", {}, NX_TRANSPORT);
         if (!loaded) return std::unexpected(std::move(loaded.error()));
         auto* codec = nx_protocol_http_record(*loaded);
-        if (!nx_http_record_valid(codec)) return std::unexpected("invalid gRPC record transport");
-        auto req = grpc::RequestProfile::create(cfg.service_name, authority, true, codec);
+        auto req = grpc::RequestProfile::create(cfg.service_name, authority, true, codec, nx_protocol_http_tunnel(*loaded));
         auto resp = cfg.response_policy == GrpcTransport::ResponsePolicy::standard
             ? grpc::ResponsePolicy::standard : grpc::ResponsePolicy::sing_box_lite;
         grpc::Limits lim{cfg.input_window, cfg.message_bytes, cfg.hunk_bytes,

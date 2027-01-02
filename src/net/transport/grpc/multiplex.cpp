@@ -1,3 +1,5 @@
+module;
+#include "../../../../include/nexus/protocol_http_record.h"
 module grpc.multiplex;
 import std;
 import grpc.session;
@@ -228,11 +230,16 @@ namespace grpc {
         bool const was_empty = state().open_streams == 0;
         auto added = state().add(0, &request);
         if (!added) return std::unexpected(Failure{Error::allocation});
-        auto fields = request.request_fields();
-        std::array<h2::nghttp2_nv, 7> wire{};
-        std::ranges::transform(fields, wire.begin(), detail::GrpcPolicy::nv);
+        std::array<nx_http_field, NX_HTTP_TUNNEL_FIELDS> fields;
+        auto outgoing = request.outgoing(NX_HTTP_TUNNEL_REQUEST, fields);
+        if (outgoing.empty()) {
+            state().erase_slot(added->slot);
+            return std::unexpected(Failure{Error::headers});
+        }
+        std::array<h2::nghttp2_nv, NX_HTTP_TUNNEL_FIELDS> wire;
+        std::ranges::transform(outgoing, wire.begin(), detail::GrpcPolicy::nv);
         auto source = core_.provider();
-        auto id = h2::nghttp2_submit_request2(core_.native(), nullptr, wire.data(), wire.size(), &source, nullptr);
+        auto id = h2::nghttp2_submit_request2(core_.native(), nullptr, wire.data(), outgoing.size(), &source, nullptr);
         if (id < 0) {
             state().erase_slot(added->slot);
             if (h2::nghttp2_is_fatal(id)) { state().core_fail(http2::detail::CoreError::http2, id); abort_failed(); }
