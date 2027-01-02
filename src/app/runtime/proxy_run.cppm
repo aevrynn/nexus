@@ -132,7 +132,7 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
             listener_users=std::move(*mounted);
             if (listener_users) udp->set_dynamic_users(listener_users);
         }
-        if (std::ranges::any_of(config->services.plugins, &config::PluginService::clock_source))
+        if (std::ranges::any_of(config->services.plugins, [](auto const& service) { return service.clock_source; }))
             config->wall_clock = runtime_clock = std::make_shared<platform::WallClock>();
         cert_provider_configs=config->certificate_providers;
         if (auto ok=cert_providers.prepare(cert_provider_configs); !ok) return log_failure(logs,logging::Domain::core,"certificate-provider",ok.error());
