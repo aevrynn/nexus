@@ -332,6 +332,7 @@ export const EN = {
   'diag.role.outbound': 'Outbound',
   'diag.role.endpoint': 'Endpoint',
   'diag.role.service': 'Service',
+  'diag.role.transport': 'Transport',
   'diag.state.builtin': 'Built in',
   'diag.state.present': 'File found',
   'diag.state.missing': 'Missing',

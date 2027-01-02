@@ -334,6 +334,7 @@ export const ZH: Record<I18nKey, string> = {
   'diag.role.outbound': '出站',
   'diag.role.endpoint': '端点',
   'diag.role.service': '服务',
+  'diag.role.transport': '传输',
   'diag.state.builtin': '内置',
   'diag.state.present': '已发现文件',
   'diag.state.missing': '缺失',
