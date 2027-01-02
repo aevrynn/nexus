@@ -12,13 +12,13 @@ export namespace relay::quic_app {
             Host& host;
             Listener listener;
             Worker(Host&, std::size_t index, std::size_t count);
-            ~Worker() override;
+            ~Worker();
             auto prepare(corosio::endpoint local, unsigned index, unsigned count)
-                -> std::expected<std::uint16_t, std::string> override {
+                -> std::expected<std::uint16_t, std::string> {
                 return listener.prepare(local, index, count);
             }
-            auto start() -> void override { listener.start(); }
-            auto run_loop() noexcept -> void override {
+            auto start() -> void { listener.start(); }
+            auto run_loop() noexcept -> void {
                 run_worker(*this);
                 routing.stop();
                 listener.drain();

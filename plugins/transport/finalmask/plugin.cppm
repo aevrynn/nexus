@@ -3,6 +3,7 @@ module;
 #include <nexus/protocol_stream_transform.h>
 export module plugin.finalmask;
 import std;
+import plugin.sdk.flat_hash_map;
 import plugin.finalmask.udp_config;
 import plugin.finalmask.options;
 import plugin.finalmask.tcp;
@@ -167,7 +168,7 @@ namespace {
 
     class Noise {
         UdpNoiseConfig const& profile_;
-        std::unordered_map<Peer, std::uint64_t, PeerHash> peers_;
+        containers::FlatHashMap<Peer, std::uint64_t, PeerHash> peers_;
         std::deque<Peer> insertion_order_;
 
     public:
@@ -187,7 +188,7 @@ namespace {
                 insertion_order_.pop_front();
             }
             insertion_order_.push_back(peer);
-            try { peers_.emplace(peer, at); }
+            try { peers_.try_emplace(peer, at); }
             catch (...) { insertion_order_.pop_back(); throw; }
             return true;
         }

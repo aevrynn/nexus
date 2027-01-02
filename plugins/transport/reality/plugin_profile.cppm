@@ -2,6 +2,7 @@ module;
 #include <nexus/protocol_tls_auth.h>
 export module plugin.reality.profile;
 import std;
+import plugin.sdk.flat_hash_map;
 import plugin.sdk.bytes;
 
 export namespace nexus::reality {
@@ -23,8 +24,7 @@ export namespace nexus::reality {
         };
         static constexpr std::size_t capacity = 65536;
         std::mutex mutex_;
-        std::pmr::unsynchronized_pool_resource nodes_;
-        std::pmr::unordered_map<Key, std::uint64_t, Hash> expiry_{&nodes_};
+        containers::FlatHashMap<Key, std::uint64_t, Hash> expiry_;
         std::deque<Key> order_;
     public:
         auto admit(Input input, std::uint64_t now, std::uint64_t lifetime) -> bool {

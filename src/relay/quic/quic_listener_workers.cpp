@@ -18,7 +18,7 @@ namespace relay {
             threads_.reserve(count);
             for (unsigned index = 0; index < count; ++index) {
                 auto worker = make(index, count);
-                auto active = worker->routing.activate_context();
+                auto active = worker->activate_context();
                 if (!active) {
                     stop();
                     workers_.clear();
@@ -39,9 +39,9 @@ namespace relay {
             stopping_.store(false, std::memory_order_release);
             for (auto& worker : workers_) worker->start();
             for (unsigned index = 0; index < count; ++index) {
-                threads_.emplace_back([worker = workers_[index].get(), index, count] {
+                threads_.emplace_back([this, index, count] {
                     platform::apply_worker_affinity(index, count);
-                    worker->run_loop();
+                    workers_[index]->run_loop();
                 });
             }
         } catch (std::exception const& e) {
@@ -59,7 +59,7 @@ namespace relay {
     auto QuicListenerWorkers::queue_outbound_probe(std::shared_ptr<OutboundProbe> const& probe) -> bool {
         std::lock_guard guard(probes_);
         if (stopping() || !healthy()) return false;
-        for (auto const& worker : workers_) if (worker->try_queue_probe(probe)) return true;
+        for (auto& worker : workers_) if (worker->try_queue_probe(probe)) return true;
         return false;
     }
 
@@ -77,7 +77,7 @@ namespace relay {
         if (stopping_.exchange(true, std::memory_order_acq_rel)) return;
         {
             std::lock_guard guard(probes_);
-            for (auto const& worker : workers_) worker->post_wake();
+            for (auto& worker : workers_) worker->post_wake();
         }
         for (auto& thread : threads_) if (thread.joinable()) thread.join();
         for (auto index = threads_.size(); index < workers_.size(); ++index) workers_[index]->run_loop();

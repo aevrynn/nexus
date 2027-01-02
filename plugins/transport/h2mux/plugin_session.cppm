@@ -3,6 +3,7 @@ module;
 #include <nexus/protocol_multiplex_transport.h>
 export module plugin.h2mux.session;
 import std;
+import plugin.sdk.flat_hash_map;
 import plugin.sdk.sing_mux;
 import plugin.h2mux.profile;
 
@@ -32,8 +33,7 @@ namespace nexus::h2mux {
         class Session {
             static constexpr std::size_t max_prefix = 262, output_capacity = 16384, padding_room = 772;
             Profile const& profile_;
-            std::pmr::unsynchronized_pool_resource nodes_;
-            std::pmr::unordered_map<Id, Channel> channels_{&nodes_};
+            containers::FlatHashMap<Id, Channel> channels_;
             std::unique_ptr<void, void (*)(void*)> h2_;
             PrefaceInput preface_;
             PaddingInput padding_;

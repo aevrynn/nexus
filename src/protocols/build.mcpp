@@ -73,8 +73,9 @@ namespace {
             folder.insert(0, plugins);
             for (std::string dep; fields >> dep;) {
                 constexpr std::string_view prefix = "plugin.sdk.";
-                // net-core exports the shared H1 field parser in static graphs.
-                if (dep == "plugin.sdk.http_fields") continue;
+                // Static graphs already get these units from net-core or containers.
+                if (dep == "plugin.sdk.http_fields" || dep == "plugin.sdk.flat_hash_map" ||
+                    dep == "plugin.sdk.swiss_group") continue;
                 if (dep.starts_with(prefix))
                     sdk.insert("../../include/nexus/" + dep.substr(prefix.size()) + ".cppm");
                 else if (dep == "argon2" && !add_argon2(root)) {

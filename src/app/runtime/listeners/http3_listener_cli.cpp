@@ -67,8 +67,8 @@ namespace cli::quic_application {
         -> std::expected<std::uint16_t, std::string> {
         if (count != 1) return std::unexpected("HTTP/3 tunnel requires exactly one worker");
         auto bound = profile.workers.start(accounting, local, count,
-            [&](unsigned index, unsigned count) -> std::unique_ptr<relay::QuicWorker> {
-                return std::make_unique<Http3Worker>(profile.workers, accounting, index, count, profile.config,
+            [&](unsigned index, unsigned count) {
+                return relay::QuicListenerWorkers::make<Http3Worker>(profile.workers, accounting, index, count, profile.config,
                     profile.credential ? &*profile.credential : nullptr, profile.atomic_credential,
                     profile.ip ? &profile.ip : nullptr, profile.ech_keys);
             });

@@ -10,12 +10,6 @@ export namespace relay {
     // Packet, stream and socket callbacks keep their concrete types.
     class QuicWorker {
     public:
-        virtual ~QuicWorker() = default;
-        virtual auto prepare(corosio::endpoint, unsigned index, unsigned count)
-            -> std::expected<std::uint16_t, std::string> = 0;
-        virtual auto start() -> void = 0;
-        virtual auto run_loop() noexcept -> void = 0;
-
         using Clock = std::chrono::steady_clock;
         struct Activity { bool sessions, tasks; };
         enum class Progress { idle, ready, stop };
@@ -29,6 +23,7 @@ export namespace relay {
         }
         auto post_wake() noexcept -> void { (void)wake->notify(); }
         auto close_wake() noexcept -> void { wake->close(); }
+        auto activate_context() -> std::expected<void, std::error_code> { return routing.activate_context(); }
         auto try_queue_probe(std::shared_ptr<OutboundProbe> const& probe) -> bool {
             return wake->with_lock_and_notify([&] {
                 if (!routing.queue_outbound_probe(probe)) return false;
@@ -145,6 +140,8 @@ export namespace relay {
         }
 
     protected:
+        ~QuicWorker() = default;
+
         template<class Worker>
         static auto run_worker(Worker& w) noexcept -> void {
             static constexpr Operations ops{

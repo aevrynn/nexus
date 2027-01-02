@@ -70,16 +70,14 @@ export namespace nexus::grpc_wire {
                 if (!bind->client || number > std::numeric_limits<std::size_t>::max()) return invalid();
                 plan.max_sessions = static_cast<std::size_t>(number);
             } else {
-                constexpr std::array<std::pair<std::string_view, std::size_t nx_http_tunnel_plan::*>, 5> sizes{{
-                    {"input-window", &nx_http_tunnel_plan::input_window},
-                    {"message-bytes", &nx_http_tunnel_plan::record_bytes},
-                    {"hunk-bytes", &nx_http_tunnel_plan::payload_bytes},
-                    {"output-bytes", &nx_http_tunnel_plan::output_bytes},
-                    {"library-bytes", &nx_http_tunnel_plan::library_bytes},
-                }};
-                auto member = std::ranges::find(sizes, key, &decltype(sizes)::value_type::first);
-                if (member == sizes.end() || !number || number > std::numeric_limits<std::int32_t>::max()) return invalid();
-                plan.*member->second = static_cast<std::size_t>(number);
+                if (!number || number > std::numeric_limits<std::int32_t>::max()) return invalid();
+                auto size = static_cast<std::size_t>(number);
+                if (key == "input-window") plan.input_window = size;
+                else if (key == "message-bytes") plan.record_bytes = size;
+                else if (key == "hunk-bytes") plan.payload_bytes = size;
+                else if (key == "output-bytes") plan.output_bytes = size;
+                else if (key == "library-bytes") plan.library_bytes = size;
+                else return invalid();
             }
         }
         auto invalid = [&](char const* key) {

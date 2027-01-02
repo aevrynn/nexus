@@ -71,19 +71,19 @@ export namespace cli::quic_application {
             self.workers.record("HTTP/3 tunnel listener failed");
         }
         auto prepare(corosio::endpoint local, unsigned, unsigned)
-            -> std::expected<std::uint16_t, std::string> override {
+            -> std::expected<std::uint16_t, std::string> {
             auto bound = listener.prepare(local, false);
             if (!bound) return std::unexpected(bound.error().message());
             return bound->port();
         }
-        auto start() -> void override { listener.start(); }
-        auto run_loop() noexcept -> void override {
+        auto start() -> void { listener.start(); }
+        auto run_loop() noexcept -> void {
             run_worker(*this);
             listener.set_wake(nullptr);
             if (!listener.clean() || listener.failed()) workers.record("HTTP/3 tunnel listener failed");
             routing.stop();
         }
-        ~Http3Worker() override {
+        ~Http3Worker() {
             if (ip_port && *ip_port) (*ip_port)->set_wake(nullptr, nullptr);
             close_wake();
             listener.set_wake(nullptr);

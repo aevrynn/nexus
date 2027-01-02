@@ -1,8 +1,8 @@
 proxy/anytls anytls
 service/derp derp-server plugin.sdk.box plugin.sdk.stun plugin.sdk.bytes
-transport/finalmask finalmask plugin.sdk.bytes
+transport/finalmask finalmask plugin.sdk.bytes plugin.sdk.flat_hash_map plugin.sdk.swiss_group
 transport/grpc grpc
-transport/h2mux h2mux plugin.sdk.sing_mux
+transport/h2mux h2mux plugin.sdk.sing_mux plugin.sdk.flat_hash_map plugin.sdk.swiss_group
 transport/httpupgrade httpupgrade plugin.sdk.http_fields
 proxy/hysteria2 hysteria2-core
 vpn/masque masque-core
@@ -10,10 +10,10 @@ proxy/naive naive-client
 vpn/netbird netbird plugin.sdk.box plugin.sdk.stun plugin.sdk.bytes
 vpn/openconnect openconnect plugin.sdk.bytes
 vpn/openvpn openvpn plugin.sdk.bytes
-transport/reality reality plugin.sdk.bytes
+transport/reality reality plugin.sdk.bytes plugin.sdk.flat_hash_map plugin.sdk.swiss_group
 proxy/shadowsocks ss2022-client
 proxy/shadowtls shadowtls
-transport/smux smux plugin.sdk.sing_mux
+transport/smux smux plugin.sdk.sing_mux plugin.sdk.flat_hash_map plugin.sdk.swiss_group
 proxy/snell snell argon2
 proxy/ssh ssh plugin.sdk.bytes
 service/ssmapi ssmapi plugin.sdk.bytes

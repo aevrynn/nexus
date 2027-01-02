@@ -137,28 +137,28 @@ type.websocket = { transport = ["vless", "vless-client", "trojan", "trojan-clien
 family = "transport"
 feature = "finalmask"
 platforms = ["linux", "android", "windows"]
-dependencies = ["plugin.sdk.bytes"]
+dependencies = ["plugin.sdk.bytes", "plugin.sdk.flat_hash_map", "plugin.sdk.swiss_group"]
 type.finalmask = { transport = ["vless", "vless-client", "trojan", "trojan-client", "anytls", "anytls-client", "tuic", "tuic-client", "hy2-cli", "hy2-client"] }
 
 [module.reality]
 family = "transport"
 feature = "reality"
 platforms = ["linux", "android", "windows"]
-dependencies = ["plugin.sdk.bytes"]
+dependencies = ["plugin.sdk.bytes", "plugin.sdk.flat_hash_map", "plugin.sdk.swiss_group"]
 type.reality = { transport = ["vless", "vless-client", "xhttp-vless", "xhttp-vless-client"] }
 
 [module.smux]
 family = "transport"
 feature = "smux"
 platforms = ["linux", "android", "windows"]
-dependencies = ["plugin.sdk.sing_mux"]
+dependencies = ["plugin.sdk.sing_mux", "plugin.sdk.flat_hash_map", "plugin.sdk.swiss_group"]
 type.smux = { transport = ["vless", "vless-client", "trojan", "trojan-client", "ss2022", "ss2022-client"] }
 
 [module.h2mux]
 family = "transport"
 feature = "h2mux"
 platforms = ["linux", "android", "windows"]
-dependencies = ["plugin.sdk.sing_mux"]
+dependencies = ["plugin.sdk.sing_mux", "plugin.sdk.flat_hash_map", "plugin.sdk.swiss_group"]
 type.h2mux = { transport = ["vless", "vless-client", "trojan", "trojan-client", "ss2022", "ss2022-client"] }
 
 [module.xhttp]

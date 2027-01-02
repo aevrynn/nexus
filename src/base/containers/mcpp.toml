@@ -9,4 +9,5 @@ nexus-pgo-plugin = { path = "../../../mcpp/pgo-plugin", host-module = true }
 beman-inplace-vector = { version = "=0.1.1", embed = true, exclude = ["mcpp_generated/*.c"] }
 
 [build]
-sources = ["inplace_vector.cppm", "indexed_heap.cppm", "swiss_group.cppm", "flat_hash_map.cppm", "flat_hash_set.cppm", "flat_id_map.cppm", "cache_index.cppm", "ring_queue.cppm", "lru_slab.cppm"]
+sources = ["inplace_vector.cppm", "indexed_heap.cppm", "swiss_group.cppm", "flat_hash_map.cppm", "flat_hash_set.cppm", "flat_id_map.cppm", "cache_index.cppm", "ring_queue.cppm", "lru_slab.cppm",
+    "../../../include/nexus/swiss_group.cppm", "../../../include/nexus/flat_hash_map.cppm"]

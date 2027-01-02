@@ -28,8 +28,8 @@ namespace relay::quic_app {
         if (count > 1 && !platform::supports_reuse_port()) count = 1;
         if (count > 1 && profile_.binding->mask)
             return std::unexpected("QUIC UDP masks require a single listener worker");
-        return workers_.start(parent_, local, count, [this](unsigned index, unsigned count) -> std::unique_ptr<QuicWorker> {
-            return std::make_unique<Worker>(*this, index, count);
+        return workers_.start(parent_, local, count, [this](unsigned index, unsigned count) {
+            return QuicListenerWorkers::make<Worker>(*this, index, count);
         });
     }
 

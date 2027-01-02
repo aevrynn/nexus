@@ -2,6 +2,7 @@ module;
 #include <nexus/protocol_multiplex_transport.h>
 export module plugin.smux.session;
 import std;
+import plugin.sdk.flat_hash_map;
 import plugin.smux.config;
 import plugin.smux.input;
 import plugin.smux.output;
@@ -56,8 +57,7 @@ namespace nexus::smux {
         class Session {
             static constexpr std::size_t max_buffer = 4 * 1024 * 1024, address_size = 262;
             Config const& config_;
-            std::pmr::unsynchronized_pool_resource nodes_;
-            std::pmr::unordered_map<StreamId, Child> children_{&nodes_};
+            containers::FlatHashMap<StreamId, Child> children_;
             std::deque<StreamId> accepted_;
             std::deque<Control> control_;
             OutputQueue output_;
