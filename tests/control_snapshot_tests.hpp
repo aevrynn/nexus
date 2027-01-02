@@ -63,7 +63,7 @@ void test_control_snapshots() {
         endpoints.contains(R"("peers":0,"addresses":["first\naddress","second"])") &&
         endpoints.contains(R"("endpoints":)") && combined.ends_with(endpoints.substr(endpoints.find(R"("endpoints":)"))), "standalone and group endpoint objects match");
 
-    WsPeer peer{};
+    auto peer = make_peer();
     std::vector<SnapshotFields> requested;
     auto fetch = [&](SnapshotFields fields, std::optional<std::uint64_t>) {
         requested.push_back(fields);
@@ -84,7 +84,7 @@ void test_control_snapshots() {
     push_ws_snapshots(peer, kWsChanMetrics, fetch);
     require(requested.size() == 2 && requested.back() == (SnapshotFields::meta | SnapshotFields::listeners),
         "metrics do not collect connection rows");
-    WsPeer endpoint_peer{};
+    auto endpoint_peer = make_peer();
     snap.endpoints = outbounds.endpoints;
     snap.instance = "test";
     snap.control_generation = 42;
@@ -101,12 +101,15 @@ void test_control_snapshots() {
     require(changed && changed->payload.contains(R"("control_generation":"43")"), "new generation invalidates endpoint identity");
     for (std::size_t n : {125, 126, 65535, 65536}) {
         std::string data(n - 2, 'x');
-        WsPeer output{};
-        auto expected = encode_ws_frame(1, "[" + data + "]");
-        output.max_out_bytes = expected.size();
+        auto output = make_peer();
+        output.max_out_bytes = n + (n < 126 ? 2 : n <= 65535 ? 4 : 10);
         queue_ws_text(output, "[", data, "]");
-        require(output.out == expected && !output.closing, "split payload fits exact WS budget");
+        auto wire = output.out;
+        auto frame = pop_server_frame(wire);
+        require(frame && frame->opcode == 1 && frame->payload == "[" + data + "]" && wire.empty() &&
+            output.out.size() == output.max_out_bytes && !output.closing, "split payload fits exact WS budget");
+        auto before = output.out;
         queue_ws_text(output, "x");
-        require(output.out == expected && output.closing, "over-budget frame appends no bytes");
+        require(output.out == before && output.closing, "over-budget frame appends no bytes");
     }
 }

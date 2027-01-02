@@ -88,7 +88,7 @@ namespace {
         if (!(opcode <= NX_WEBSOCKET_BINARY || (opcode >= NX_WEBSOCKET_CLOSE && opcode <= NX_WEBSOCKET_PONG)))
             return -1;
         result->prefix += extension + (masked ? 4 : 0);
-        if (count < result->prefix) return 1;
+        if (count < 2 + extension) return 1;
         if (extension) {
             length = 0;
             for (std::size_t i = 0; i < extension; ++i) length = (length << 8) | input[2 + i];
@@ -96,6 +96,7 @@ namespace {
                 return -1;
         }
         if (length > max_payload) return -2;
+        if (count < result->prefix) return 1;
         if (opcode <= NX_WEBSOCKET_BINARY) {
             if (bool(flags & NX_WEBSOCKET_FRAGMENTED) != (opcode == 0) ||
                 (opcode == NX_WEBSOCKET_TEXT && !(flags & NX_WEBSOCKET_ACCEPT_TEXT))) return -1;

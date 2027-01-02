@@ -82,8 +82,6 @@ namespace {
         return {reinterpret_cast<std::uint8_t const*>(s.data()), reinterpret_cast<std::uint8_t const*>(s.data()) + s.size()};
     }
 
-#include "control_snapshot_tests.hpp"
-
     auto handshake(std::string_view key) -> WsUpgradeResult {
         return prepare_ws_upgrade(std::format("Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {}", key), true);
     }
@@ -93,6 +91,8 @@ namespace {
         require(frames != nullptr, "WebSocket transport available");
         return {.frames = frames};
     }
+
+#include "control_snapshot_tests.hpp"
 
     void test_accept_hash_and_origin() {
         // Official RFC 6455 §1.3 test vector.
