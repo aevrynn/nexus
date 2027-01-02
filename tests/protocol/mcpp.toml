@@ -19,7 +19,7 @@ sources = ["finalmask_fixture_config.cppm", "finalmask_udp_fixture.cppm"]
 
 [test]
 discover = [
-    "vision.cpp", "vless.cpp", "vless_mux.cpp", "xudp.cpp", "trojan.cpp", "../uot.cpp",
+    "vision.cpp", "vless.cpp", "vless_mux.cpp", "xudp.cpp", "trojan.cpp", "uot.cpp",
     "anytls.cpp", "anytls_settings.cpp", "anytls_padding.cpp", "anytls_pool.cpp", "anytls_streams.cpp",
     "wireguard.cpp", "wireguard_blake2s.cpp",
     "crypto.cpp", "crypto_mlkem.cpp", "reality_auth.cpp", "reality_server_auth.cpp",
