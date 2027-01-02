@@ -433,11 +433,11 @@ namespace relay {
                 if (!co_await reader.read_byte(first)) {
                     session.close(); session.done = true; co_return false;
                 }
-                if (first == 5 && mode == ProxyHandshake::mixed && request_api) {
+                if (mode == ProxyHandshake::mixed && request_api && request_api->matches(first) == 1) {
                     --reader.pos;
                     co_return co_await proxy_admit(session, context, policy, credentials, reader, *request_api, traffic);
                 }
-                if (first!=5 && first!=4 && mode!=ProxyHandshake::plugin) {
+                if (mode != ProxyHandshake::plugin && first > 0x20 && first < 0x7f) {
                     co_await http_handshake(session,context,policy,first,credentials,reader.tail());
                     co_return false;
                 }

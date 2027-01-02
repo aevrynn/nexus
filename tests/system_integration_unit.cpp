@@ -415,10 +415,10 @@ routing { final "g"; }
         require(srv.has_value() && (*srv)->enable_traffic_stats(8), "30B Server with traffic stats");
         corosio::io_context io;
         relay::Session s1(io), s2(io), s3(io), s4(io);
-        s1.traffic = (*srv)->track_traffic(relay::TrafficProtocol::socks5, relay::ConnectPath::tunnel, {}, 443, true);
-        s2.traffic = (*srv)->track_traffic(relay::TrafficProtocol::socks5, relay::ConnectPath::tunnel, {}, 443, true);
-        s3.traffic = (*srv)->track_traffic(relay::TrafficProtocol::socks5, relay::ConnectPath::tunnel, {}, 443, true);
-        s4.traffic = (*srv)->track_traffic(relay::TrafficProtocol::socks5, relay::ConnectPath::tunnel, {}, 443, true);
+        s1.traffic = (*srv)->track_traffic(relay::TrafficProtocol::plugin, relay::ConnectPath::tunnel, {}, 443, true);
+        s2.traffic = (*srv)->track_traffic(relay::TrafficProtocol::plugin, relay::ConnectPath::tunnel, {}, 443, true);
+        s3.traffic = (*srv)->track_traffic(relay::TrafficProtocol::plugin, relay::ConnectPath::tunnel, {}, 443, true);
+        s4.traffic = (*srv)->track_traffic(relay::TrafficProtocol::plugin, relay::ConnectPath::tunnel, {}, 443, true);
         s1.set_traffic_group("auto"); s1.record_traffic_route({relay::TrafficRouteMode::indexed, 2, {}, {}, {}}, relay::ConnectPath::tunnel);
         s2.set_traffic_group("man");  s2.record_traffic_route({relay::TrafficRouteMode::indexed, 2, {}, {}, {}}, relay::ConnectPath::tunnel);
         s3.set_traffic_group("auto"); s3.record_traffic_route({relay::TrafficRouteMode::indexed, 3, {}, {}, {}}, relay::ConnectPath::tunnel);

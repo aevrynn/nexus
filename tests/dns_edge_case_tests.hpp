@@ -296,7 +296,8 @@ namespace dns_r2_b2_detail {
             auto dns_tr = cli::prepare_dns_transports(*cfg, {}, *shared_ob);
             require(dns_tr && dns_tr->size() == 1, "R2 prepare_dns_transports");
             require(cli::configure_outbounds(**srv, *cfg, *dns_tr, *shared_ob).has_value(), "R2 configure_outbounds");
-            auto bound = (*srv)->start(0, relay::Inbound::socks5, 1, false);
+            if (!(*srv)->set_proxy_request("module:socks5")) std::abort();
+            auto bound = (*srv)->start(0, relay::Inbound::request, 1, false);
             require(bound.has_value(), "R2 start server");
 
             // Confirm VPN DNS snapshot is completely empty BEFORE first DNS query (M-2)!

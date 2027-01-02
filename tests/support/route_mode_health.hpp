@@ -131,7 +131,7 @@ routing { final "auto-grp"; })kdl";
 
     auto srv = relay::Server::create();
     std::vector<cli::run_detail::Listener> listeners;
-    listeners.push_back({std::move(*srv), 1080, relay::Inbound::socks5});
+    listeners.push_back({std::move(*srv), 1080, relay::Inbound::request});
     std::optional<config::Config> running = *parsed;
     cli::run_detail::ControlOperations ops;
     cli::LocalControl ctrl;
@@ -441,11 +441,11 @@ auto test_outbound_traffic() -> void {
         return std::move(*server);
     };
     auto first = bind({"local", "drop", "a", "b"});
-    auto flow = first->track_traffic(relay::TrafficProtocol::socks_udp, relay::ConnectPath::datagrams, {}, 443);
+    auto flow = first->track_traffic(relay::TrafficProtocol::plugin_udp, relay::ConnectPath::datagrams, {}, 443);
     flow.count(true, 7, true, 2);
     flow.count(false, 8, true, 3);
     auto second = bind({"local", "drop", "b", "a"});
-    auto next = second->track_traffic(relay::TrafficProtocol::socks5, relay::ConnectPath::direct, {}, 443);
+    auto next = second->track_traffic(relay::TrafficProtocol::plugin, relay::ConnectPath::direct, {}, 443);
     next.count(true, 6, false);
     next.count(false, 3, true, 3);
     flow.count(true, 2, true, 2);

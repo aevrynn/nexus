@@ -198,7 +198,8 @@ routing {{ final "g"; }})kdl", port);
             (*srv)->set_runtime_mode(gen1_mode);
             check((*srv)->set_route_snapshots(snapshots, 0), "F3-M6B set_route_snapshots");
             auto tcp_adm = std::make_shared<relay::TcpAdmission>();
-            auto staged_p = (*srv)->stage_tcp(tcp_adm, 1, port, relay::Inbound::socks5, 1, false, std::nullopt, nullptr);
+            if (!(*srv)->set_proxy_request("module:socks5")) std::abort();
+            auto staged_p = (*srv)->stage_tcp(tcp_adm, 1, port, relay::Inbound::request, 1, false, std::nullopt, nullptr);
             check(staged_p.has_value() && *staged_p == port, "F3-M6B stage gen1 TCP listener");
             check(tcp_adm->publish(1, []() noexcept {}), "F3-M6B publish gen1 TCP admission");
 

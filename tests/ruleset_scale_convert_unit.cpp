@@ -255,10 +255,10 @@ namespace {
         if (!active_srv || !retired_srv) return;
 
         std::vector<cli::run_detail::Listener> active_listeners;
-        active_listeners.push_back({std::move(*active_srv), 1081, relay::Inbound::socks5});
+        active_listeners.push_back({std::move(*active_srv), 1081, relay::Inbound::request});
         std::vector<std::unique_ptr<cli::run_detail::RetiredTcpGeneration>> retired_tcp;
         auto gen = std::make_unique<cli::run_detail::RetiredTcpGeneration>();
-        gen->listeners.push_back({std::move(*retired_srv), 1080, relay::Inbound::socks5});
+        gen->listeners.push_back({std::move(*retired_srv), 1080, relay::Inbound::request});
         retired_tcp.push_back(std::move(gen));
 
         std::optional<config::Config> running;
@@ -270,7 +270,7 @@ namespace {
 
         {
             auto reg = retired_tcp.front()->listeners.front().server->track_traffic(
-                relay::TrafficProtocol::socks5, relay::ConnectPath::direct, std::nullopt, 443, true);
+                relay::TrafficProtocol::plugin, relay::ConnectPath::direct, std::nullopt, 443, true);
             reg.count(true, 4096, false);
             reg.count(false, 8192, false);
             auto during = cli::run_detail::build_control_api_snapshot(active_listeners, running, 1, names, nullptr, nullptr,
@@ -301,7 +301,7 @@ namespace {
 
         {
             auto reg2 = active_listeners.front().server->track_traffic(
-                relay::TrafficProtocol::socks5, relay::ConnectPath::tunnel, std::nullopt, 443, true);
+                relay::TrafficProtocol::plugin, relay::ConnectPath::tunnel, std::nullopt, 443, true);
             reg2.count(true, 1024, true);
             reg2.count(false, 2048, true);
             auto combined = cli::run_detail::build_control_api_snapshot(active_listeners, running, 1, names, nullptr, nullptr,

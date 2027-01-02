@@ -120,8 +120,10 @@ namespace {
         require((*s1)->uses_shared_context() && (*s2)->uses_shared_context(), "uses_shared_context");
         require((*s1)->set_indexed_routes({}, 0).has_value() && (*s2)->set_indexed_routes({}, 0).has_value(), "routes");
 
-        auto p1 = (*s1)->start(0, relay::Inbound::socks5, 1);
-        auto p2 = (*s2)->start(0, relay::Inbound::socks5, 1);
+        if (!(*s1)->set_proxy_request("module:socks5")) std::abort();
+        auto p1 = (*s1)->start(0, relay::Inbound::request, 1);
+        if (!(*s2)->set_proxy_request("module:socks5")) std::abort();
+        auto p2 = (*s2)->start(0, relay::Inbound::request, 1);
         require(p1.has_value() && p2.has_value(), "shared listeners start");
 
         std::atomic<bool> loop_pause{false}, loop_paused{false}, loop_stop{false};
@@ -470,7 +472,8 @@ namespace {
                 {{}, {rules::ProgramActionKind::reject}},
             }};
             require((*srv)->set_ordered_tcp(r, 0, 50, true, false).has_value(), "uid ordered rules");
-            auto lp = (*srv)->start(0, relay::Inbound::socks5, 1);
+            if (!(*srv)->set_proxy_request("module:socks5")) std::abort();
+            auto lp = (*srv)->start(0, relay::Inbound::request, 1);
             require(lp.has_value(), "uid srv start");
             std::atomic<bool> sstop{false};
             std::jthread sthr([&] { while (!sstop) (*srv)->poll(5ms); (*srv)->stop(); });

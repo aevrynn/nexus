@@ -367,7 +367,7 @@ namespace relay {
                 flow->session.relay_idle_timeout_ms = *idle_timeout_ms_;
                 flow->session.datagram_source = endpoint_to_udp(client);
                 flow->session.relaying = true;
-                flow->session.begin_traffic(TrafficProtocol::socks_udp, target_port_);
+                flow->session.begin_traffic(TrafficProtocol::fixed_udp, target_port_);
                 flow->session.select_traffic_path(ConnectPath::datagrams);
                 auto outbound = decide_route(*flow, payload);
                 if (!outbound) { flow->session.close(); return; }

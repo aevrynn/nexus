@@ -168,6 +168,7 @@ namespace {
         relay::Server server;
         require(server.set_session_limit(256) && server.enable_traffic_stats(64), "handoff limits & traffic stats");
         server.enable_single_acceptor_handoff_for_test(true);
+        if (!server.set_proxy_request("module:socks5")) std::abort();
         auto port = server.start(0, relay::Inbound::mixed, 4);
         require(port.has_value() && *port != 0, "handoff 4-worker mixed start");
 
@@ -241,7 +242,8 @@ namespace {
         server.set_memory_shed(shed);
         require(server.set_session_limit(4) && server.enable_traffic_stats(8), "quota/shed setup");
         server.enable_single_acceptor_handoff_for_test(true);
-        auto port = server.start(0, relay::Inbound::socks5, 4);
+        if (!server.set_proxy_request("module:socks5")) std::abort();
+        auto port = server.start(0, relay::Inbound::request, 4);
         require(port.has_value() && *port != 0, "quota/shed 4-worker start");
         io::io_context ctx; bool ok = false;
         auto run = [&]() -> capy::task<> {
@@ -271,7 +273,8 @@ namespace {
         auto admission = std::make_shared<relay::TcpAdmission>();
         relay::Server gen1;
         gen1.enable_single_acceptor_handoff_for_test(true);
-        auto port1 = gen1.stage_tcp(admission, 1, 0, relay::Inbound::socks5, 4, false, {});
+        if (!gen1.set_proxy_request("module:socks5")) std::abort();
+        auto port1 = gen1.stage_tcp(admission, 1, 0, relay::Inbound::request, 4, false, {});
         require(port1.has_value() && *port1 != 0 && admission->publish(1), "handoff stage gen1");
 
         auto run_batch = [&](std::uint16_t port, std::string user, std::string pass) {
@@ -288,8 +291,9 @@ namespace {
 
         relay::Server gen2;
         gen2.enable_single_acceptor_handoff_for_test(true);
-        require(gen2.set_socks5_credentials("alice", "secret").has_value(), "gen2 credentials");
-        auto port2 = gen2.stage_tcp(admission, 2, *port1, relay::Inbound::socks5, 4, false, {}, &gen1);
+        require(gen2.set_listener_credentials("alice", "secret").has_value(), "gen2 credentials");
+        if (!gen2.set_proxy_request("module:socks5")) std::abort();
+        auto port2 = gen2.stage_tcp(admission, 2, *port1, relay::Inbound::request, 4, false, {}, &gen1);
         require(port2.has_value() && *port2 == *port1 && admission->publish(2), "handoff stage gen2 reuse single fd");
         gen1.begin_drain();
         run_batch(*port2, "alice", "secret");
@@ -308,7 +312,8 @@ namespace {
             relay::Server server;
             require(server.enable_traffic_stats(64), "drain traffic stats");
             server.enable_single_acceptor_handoff_for_test(true);
-            auto port = server.start(0, relay::Inbound::socks5, 4);
+            if (!server.set_proxy_request("module:socks5")) std::abort();
+            auto port = server.start(0, relay::Inbound::request, 4);
             require(port.has_value() && *port != 0, "drain start");
             std::atomic_bool stop_hammer{false};
             std::thread hammer([&, p = *port] {

@@ -64,8 +64,8 @@ namespace relay {
 
     auto traffic_protocol_name(TrafficProtocol protocol) noexcept -> std::string_view {
         switch (protocol) {
-        case TrafficProtocol::socks5: return "socks5"; case TrafficProtocol::http_connect: return "http-connect";
-        case TrafficProtocol::http_forward: return "http-forward"; case TrafficProtocol::socks_udp: return "socks5-udp";
+        case TrafficProtocol::fixed_udp: return "fixed-udp"; case TrafficProtocol::http_connect: return "http-connect";
+        case TrafficProtocol::http_forward: return "http-forward";
         case TrafficProtocol::plugin: return "plugin"; case TrafficProtocol::plugin_udp: return "plugin-udp";
         case TrafficProtocol::tun_tcp: return "tun-tcp"; case TrafficProtocol::tun_udp: return "tun-udp";
         case TrafficProtocol::http3_ip: return "http3-ip"; case TrafficProtocol::redirect: return "redirect";

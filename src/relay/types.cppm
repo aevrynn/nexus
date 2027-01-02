@@ -130,7 +130,7 @@ export namespace relay {
         ::support_copy<pro::lifetime_requirement::nothrow>
         ::build {};
     using MeshLink = pro::proxy<MeshLinkFacade>;
-    enum class Inbound { socks5, mixed, admission, redirect, tproxy, http, fixed_tcp, fixed_udp, plugin };
+    enum class Inbound { request, mixed, admission, redirect, tproxy, http, fixed_tcp, fixed_udp, plugin };
     struct RoutingOnly {};
     enum class RuleFormat { kdl, beve, srs, nxmm, json, domain_list, ipcidr_list, classical, adguard };
     enum class RouteAction { direct, block, proxy };

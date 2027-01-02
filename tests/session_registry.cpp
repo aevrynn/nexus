@@ -99,7 +99,8 @@ auto reentrant_close(bool stopping) -> bool {
     if (!std::ranges::all_of(owners,[](auto const& session) {return !session || session->closed;})) return false;
     owners.clear();
     if (!registry->empty()) return false;
-    auto port=server.start(0); if (!port) return false;
+    if (!server.set_proxy_request("module:socks5")) std::abort();
+    auto port=server.start(0, p::Inbound::request); if (!port) return false;
     server.stop();
     return true;
 }
@@ -220,7 +221,7 @@ auto test_traffic_registry_children_and_ids() -> bool {
     parent->attach_child(child_a);
     parent->attach_child(child_b);
 
-    auto* p_slot = parent->add({.destination_port = 80, .protocol = p::TrafficProtocol::socks5, .can_close = true, .group_tag = "grp"});
+    auto* p_slot = parent->add({.destination_port = 80, .protocol = p::TrafficProtocol::plugin, .can_close = true, .group_tag = "grp"});
     auto* a_slot = child_a->add({.destination_port = 443, .protocol = p::TrafficProtocol::plugin, .can_close = true, .group_tag = "grp"});
     auto* b_slot = child_b->add({.destination_port = 8443, .protocol = p::TrafficProtocol::plugin, .can_close = false, .group_tag = "other"});
     if (!p_slot || !a_slot || !b_slot) return false;
@@ -283,7 +284,7 @@ auto test_traffic_registry_children_and_ids() -> bool {
             thread_ids[t].reserve(kPerThread);
             gate.arrive_and_wait();
             for (int i = 0; i < kPerThread; ++i) {
-                auto* s = local.add({.destination_port = 443, .protocol = p::TrafficProtocol::socks5});
+                auto* s = local.add({.destination_port = 443, .protocol = p::TrafficProtocol::plugin});
                 if (!s) return;
                 thread_ids[t].push_back(s->connection.id);
                 local.remove(*s);
@@ -350,7 +351,7 @@ auto test_concurrent_detach_child_snapshot_monotonic() -> bool {
             workers.emplace_back([&, c = children[i]] {
                 start_gate.arrive_and_wait();
                 for (int s = 0; s < kSessionsPerChild; ++s) {
-                    auto* slot = c->add({.destination_port = 443, .protocol = p::TrafficProtocol::socks5});
+                    auto* slot = c->add({.destination_port = 443, .protocol = p::TrafficProtocol::plugin});
                     if (!slot) { mono_ok.store(false, std::memory_order_relaxed); return; }
                     slot->direct_upload.fetch_add(kUp, std::memory_order_relaxed);
                     slot->proxy_download.fetch_add(kDown, std::memory_order_relaxed);
@@ -378,7 +379,7 @@ auto test_concurrent_detach_child_snapshot_monotonic() -> bool {
     held.reserve(5000);
     for (int cycle = 0; cycle < 2; ++cycle) {
         for (int i = 0; i < 5000; ++i) {
-            auto* s = uncapped.add({.destination_port = 443, .protocol = p::TrafficProtocol::socks5});
+            auto* s = uncapped.add({.destination_port = 443, .protocol = p::TrafficProtocol::plugin});
             if (!s) return false;
             s->direct_upload.fetch_add(10, std::memory_order_relaxed);
             held.push_back(s);

@@ -163,8 +163,8 @@ export namespace cli {
                 }
             }
             for (auto const& in : cfg->inbounds) {
-                if (in.type == config::Inbound::socks5 || in.type == config::Inbound::mixed) {
-                    if (auto request = relay::plugin::load_proxy_request("module:socks5"); !request)
+                if (auto* library = in.request_module()) {
+                    if (auto request = relay::plugin::load_proxy_request(library); !request)
                         return std::unexpected(in.name + ": " + request.error());
                 }
                 if (in.http && in.http->plugin) {

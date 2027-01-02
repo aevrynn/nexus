@@ -223,7 +223,7 @@ routing {{
         std::vector<cli::run_detail::Listener> listeners;
         for (int i = 0; i < 2; ++i) {
             auto s = relay::Server::create(); check(bool(s), "Bug7 create server");
-            listeners.push_back({std::move(*s), 0, relay::Inbound::socks5});
+            listeners.push_back({std::move(*s), 0, relay::Inbound::request});
         }
         relay::RouteSnapshots snapshots;
         route_config::RuleFileInput ri1(cfg_p.string());
@@ -279,12 +279,12 @@ routing {{
         std::vector<cli::run_detail::Listener> act(2); act[0].server = std::move(*relay::Server::create()); act[1].server = std::move(*relay::Server::create());
         std::vector<std::unique_ptr<cli::run_detail::RetiredTcpGeneration>> ret;
         auto g = std::make_unique<cli::run_detail::RetiredTcpGeneration>();
-        for (int i = 0; i < 2; ++i) { auto s = std::move(*relay::Server::create()); check(s->enable_traffic_stats(0), "stats"); g->listeners.push_back({std::move(s), static_cast<std::uint16_t>(1080 + i), relay::Inbound::socks5}); }
-        g->listeners[0].server->track_traffic(relay::TrafficProtocol::socks5, relay::ConnectPath::direct, std::nullopt, 443, true).count(true, 100, false);
+        for (int i = 0; i < 2; ++i) { auto s = std::move(*relay::Server::create()); check(s->enable_traffic_stats(0), "stats"); g->listeners.push_back({std::move(s), static_cast<std::uint16_t>(1080 + i), relay::Inbound::request}); }
+        g->listeners[0].server->track_traffic(relay::TrafficProtocol::plugin, relay::ConnectPath::direct, std::nullopt, 443, true).count(true, 100, false);
         g->bucket_cap = 2; g->deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60); ret.push_back(std::move(g));
         cli::run_detail::ControlOperations ops; cli::LocalControl ctrl; std::optional<config::Config> rcfg; std::vector<relay::TrafficBytes> rec;
         auto pub = [](config::Config const&, std::string_view, std::string_view, bool) -> std::expected<bool, std::string> { return true; };
-        { auto t1 = ret.front()->listeners[1].server->track_traffic(relay::TrafficProtocol::socks5, relay::ConnectPath::direct, std::nullopt, 443, true); t1.count(true, 200, false);
+        { auto t1 = ret.front()->listeners[1].server->track_traffic(relay::TrafficProtocol::plugin, relay::ConnectPath::direct, std::nullopt, 443, true); t1.count(true, 200, false);
             auto id = ret.front()->listeners[1].server->traffic_snapshot().active.front().id;
             auto t1_id = std::to_string(id);
             auto hs = cli::run_detail::build_control_api_snapshot(act, rcfg, 1, {}, nullptr, nullptr, ops, ctrl, nullptr, control_api::SnapshotFields::connections, std::nullopt, ret);

@@ -18,7 +18,7 @@ export namespace relay {
 
     struct HostTcpListener {
         std::uint16_t port=0;
-        Inbound inbound=Inbound::socks5;
+        Inbound inbound=Inbound::request;
         unsigned workers=1;
         bool ipv6=false;
         std::optional<std::array<std::uint8_t,16>> address;

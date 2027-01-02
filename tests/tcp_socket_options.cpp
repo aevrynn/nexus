@@ -218,7 +218,8 @@ namespace {
         if (!(*back)->set_fixed_tcp_target("127.0.0.1", echo_port)) return false;
         (*front)->set_detour_target(back->get());
         auto back_port = (*back)->start(0, relay::Inbound::fixed_tcp, 1, false);
-        auto front_port = (*front)->start(0, relay::Inbound::socks5, 1, false);
+        if (!(*front)->set_proxy_request("module:socks5")) std::abort();
+        auto front_port = (*front)->start(0, relay::Inbound::request, 1, false);
         if (!back_port || !front_port) return false;
 
         bool echoed = false;
@@ -256,7 +257,8 @@ namespace {
         if (!back2 || !front2 || !(*back2)->set_fixed_tcp_target("127.0.0.1", 1)) return false;
         (*front2)->set_detour_target(back2->get());
         auto bp2 = (*back2)->start(0, relay::Inbound::fixed_tcp, 1, false);
-        auto fp2 = (*front2)->start(0, relay::Inbound::socks5, 1, false);
+        if (!(*front2)->set_proxy_request("module:socks5")) std::abort();
+        auto fp2 = (*front2)->start(0, relay::Inbound::request, 1, false);
         if (!bp2 || !fp2) return false;
         (*back2)->stop();
         back2->reset(); // Destroy target completely while front2 is still accepting!

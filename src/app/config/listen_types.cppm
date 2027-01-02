@@ -174,6 +174,9 @@ export namespace config {
         std::optional<PluginSpec> plugin;
         ListenOptions listen{};
         std::optional<std::size_t> detour_index;
+        [[nodiscard]] auto request_module() const noexcept -> char const* {
+            return type == Inbound::socks5 || type == Inbound::mixed ? "module:socks5" : nullptr;
+        }
         [[nodiscard]] auto native_listener() const noexcept -> bool {
             return keyed && plugin && plugin->native_datagrams;
         }

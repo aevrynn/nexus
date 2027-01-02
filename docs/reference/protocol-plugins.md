@@ -316,7 +316,7 @@ outbounds {
 
 协商后使用独立 UDP 套接字的出站可以提供 `nx_datagram_socket_v1`。宿主以无目标地址的 `NX_UDP` 开启关联，从握手暂存区取得远端数据报地址。宿主拥有控制流、受保护套接字和来源过滤。模块只写入可借用的首部缓冲，接收时报告来源与载荷偏移。TCP 握手结束后，应用数据沿宿主的流转发路径传输。[数据报套接字角色](../../include/nexus/protocol_packet_stream.h)
 
-明文监听器可以通过 `nx_proxy_request_v1` 交替读取请求前缀、写回握手结果或提交目标。宿主提供凭据核验和用户配额，保留握手后预读的字节。路由或绑定结束时，插件将宿主结果编码成线格式。UDP 编解码与出站共用，宿主持有套接字和来源授权。[交互式请求角色](../../include/nexus/protocol_proxy_request.h)
+明文监听器可以通过 `nx_proxy_request_v2` 交替读取请求前缀、写回握手结果或提交目标。混合监听先把首字节交给模块的 `matches`，命中后按交互式请求处理。宿主提供凭据核验和用户配额，保留握手后预读的字节。路由或绑定结束时，插件将宿主结果编码成线格式。UDP 编解码与出站共用，宿主持有套接字和来源授权。[交互式请求角色](../../include/nexus/protocol_proxy_request.h)
 
 - `requirements` 中的 `NX_SETUP_TLS` 要求通过验证的 TLS 承载。设置 `NX_SETUP_PASSWORD` 时需要 `host-password-file`。宿主通过 `options->passwords` 提供一个仅可取摘要的密码来源，此时 `options` 不能再声明其他文件。只能在准备期间调用，不能保存上下文或路径。宿主去掉最后一个 LF 或 CRLF，再校验 1 到 4096 字节的长度。模块必须清除临时摘要和配置中持有的派生值。
 - `step` 使用 `NX_READ`、`NX_READ_PREFIX`、`NX_WRITE` 和 `NX_WAIT`，共享一个连接截止时间。`NX_SETUP_REMOTE_DOMAIN` 表示路由允许时可把尚未解析的域名交给对端。`words` 以 64 位字计，最多 8192。每次尝试从清零的交换区开始，仅允许存放值。每个 gRPC 子流有独立的状态和取消范围。流内 UDP 的 `destination` 在首个对端已知时包含其地址和端口，未知时地址长度和端口均为零。

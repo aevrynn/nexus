@@ -124,7 +124,8 @@ namespace {
             require(c.has_value(), c ? "" : "parse snell v6 cli kdl: " + c.error());
             auto s = relay::Server::create_shared(ctx); require(s.has_value(), "create snell v6 cli");
             configure_kdl_listener(**s, *c, replay, principals);
-            auto sp = (*s)->start(0, relay::Inbound::socks5, 1, false); require(sp.has_value(), "start snell v6 cli");
+            if (!(*s)->set_proxy_request("module:socks5")) std::abort();
+            auto sp = (*s)->start(0, relay::Inbound::request, 1, false); require(sp.has_value(), "start snell v6 cli");
             return std::pair{std::move(*s), *sp};
         };
         auto [cli_a, p_a] = make_v6_cli(alice); auto [cli_b, p_b] = make_v6_cli(bob); auto [cli_bad, p_bad] = make_v6_cli(mallory);
@@ -152,7 +153,8 @@ namespace {
         require(tls_cli_cfg.has_value(), tls_cli_cfg ? "" : "parse snell tls cli: " + tls_cli_cfg.error());
         auto tls_cli = relay::Server::create_shared(ctx); require(tls_cli.has_value(), "create snell tls cli");
         configure_kdl_listener(**tls_cli, *tls_cli_cfg, replay, principals);
-        auto socks_tls = (*tls_cli)->start(0, relay::Inbound::socks5, 1, false); require(socks_tls.has_value(), "start snell tls cli");
+        if (!(*tls_cli)->set_proxy_request("module:socks5")) std::abort();
+        auto socks_tls = (*tls_cli)->start(0, relay::Inbound::request, 1, false); require(socks_tls.has_value(), "start snell tls cli");
         done.store(false, std::memory_order_release);
         capy::run_async(ctx.get_executor(), [] {}, [](std::exception_ptr) noexcept {})(serve_tcp_echo(echo_acc, 1));
         auto run_tls = [&]() -> capy::task<> {
@@ -309,7 +311,8 @@ routing { final "direct"; }
         relay::plugin::Resources replay;
         relay::PrincipalRegistry principals;
         configure_kdl_listener(**cli_srv, *cli_cfg, replay, principals);
-        auto cli_socks = (*cli_srv)->start(0, relay::Inbound::socks5, 1, false); require(cli_socks.has_value(), "start ovpn cli");
+        if (!(*cli_srv)->set_proxy_request("module:socks5")) std::abort();
+        auto cli_socks = (*cli_srv)->start(0, relay::Inbound::request, 1, false); require(cli_socks.has_value(), "start ovpn cli");
 
         std::atomic<bool> probe_done{false};
         auto trigger = [&]() -> capy::task<> {
@@ -449,7 +452,8 @@ routing { final "direct"; }
         auto const echo_port = open_tcp_listener(echo_acc);
         auto dns_srv = relay::Server::create_shared(**shared_dns_io); require(dns_srv.has_value(), "dns-ctx srv");
         configure_kdl_listener(**dns_srv, *dns_ctx_cfg, replay, principals);
-        auto socks_dns = (*dns_srv)->start(0, relay::Inbound::socks5, 1, false); require(socks_dns.has_value(), "start dns-ctx socks5");
+        if (!(*dns_srv)->set_proxy_request("module:socks5")) std::abort();
+        auto socks_dns = (*dns_srv)->start(0, relay::Inbound::request, 1, false); require(socks_dns.has_value(), "start dns-ctx socks5");
 
         std::atomic<bool> route_done{false};
         capy::run_async((*shared_dns_io)->get_executor(), [] {}, [](std::exception_ptr) noexcept {})(serve_tcp_echo(echo_acc, 2));

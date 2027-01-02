@@ -24,7 +24,8 @@ auto main() -> int {
     int result=0;
     {
         relay::Server server;
-        auto port=server.start(0);
+        if (!server.set_proxy_request("module:socks5")) std::abort();
+        auto port=server.start(0, relay::Inbound::request);
         if (!port || threads()!=before) result=4;
         else {
             server.poll(5ms);

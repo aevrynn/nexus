@@ -110,8 +110,9 @@ namespace socks5_wire {
         }
     }
 
-    export constexpr nx_proxy_request_v1 proxy_request{
-        NX_PROXY_REQUEST_ABI, sizeof(nx_proxy_request_v1), capacity_required, 22, step, reply,
+    export constexpr nx_proxy_request_v2 proxy_request{
+        NX_PROXY_REQUEST_ABI, sizeof(nx_proxy_request_v2), capacity_required, 22,
+        [](std::uint8_t first) noexcept -> int { return first == 5; }, step, reply,
         header_capacity, datagram_header, datagram_receive
     };
 }

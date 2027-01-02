@@ -24,7 +24,7 @@ namespace relay {
         std::size_t active_sessions = 0;
     };
     export enum class TrafficProtocol {
-        socks5, http_connect, http_forward, socks_udp, tun_tcp, tun_udp, redirect, tproxy, tproxy_udp, fixed_tcp,
+        http_connect, http_forward, fixed_udp, tun_tcp, tun_udp, redirect, tproxy, tproxy_udp, fixed_tcp,
         http3_connect, http3_udp, http3_ip, plugin, plugin_udp
     };
     export [[nodiscard]] auto traffic_protocol_name(TrafficProtocol) noexcept -> std::string_view;
@@ -72,7 +72,7 @@ namespace relay {
         std::optional<net::UdpEndpoint> source;
         std::uint16_t destination_port = 0;
         Clock::time_point started;
-        TrafficProtocol protocol = TrafficProtocol::socks5;
+        TrafficProtocol protocol = TrafficProtocol::plugin;
         ConnectPath path = ConnectPath::dialing;
         TrafficBytes bytes;
         bool can_close = false;

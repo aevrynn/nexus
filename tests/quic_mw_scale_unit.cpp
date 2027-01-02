@@ -416,7 +416,8 @@ namespace {
             require(ob.has_value(), is_tuic ? "add TUIC" : "add Hysteria2");
             require(proxy.set_indexed_routes({}, *ob).has_value(), "set_indexed_routes");
             for (int cycle = 0; cycle < 2; ++cycle) {
-                auto sport = proxy.start(0, relay::Inbound::socks5, kWorkers);
+                if (!proxy.set_proxy_request("module:socks5")) std::abort();
+                auto sport = proxy.start(0, relay::Inbound::request, kWorkers);
                 require(sport.has_value() && *sport != 0, "socks5 proxy start");
                 // Repeated TCP connections across workers hit outbound cache and epoch invalidation across restart.
                 for (int i = 0; i < 8; ++i)

@@ -260,7 +260,8 @@ rule type="domain-suffix" value="blocked.test"
     relay::Server server;
     if (!server.set_block_rules(*input, format)) return false;
     if (server.set_block_rules("invalid", format)) return false;
-    auto port = server.start(0);
+    if (!server.set_proxy_request("module:socks5")) return false;
+    auto port = server.start(0, relay::Inbound::request);
     if (!port || server.set_block_rules(data, format)) return false;
     std::atomic_bool stop{false};
     std::jthread loop([&] { while (!stop) server.poll(20ms); server.stop(); });
@@ -279,26 +280,27 @@ rule type="domain-suffix" value="blocked.test"
     stop = true;
     loop.join();
     auto replaced = server.set_block_rules(data, format);
-    auto restarted = server.start(0);
+    auto restarted = server.start(0, relay::Inbound::request);
     if (restarted) server.stop();
     return ok && replaced.has_value() && restarted.has_value();
 }
 
 static auto credential_lifecycle() -> bool {
     relay::Server server;
-    if (server.set_socks5_credentials("", "password") || server.set_socks5_credentials("user", "") ||
-        server.set_socks5_credentials(std::string(256, 'x'), "password")) return false;
-    if (!server.set_socks5_credentials("user:colon", "password")) return false;
+    if (server.set_listener_credentials("", "password") || server.set_listener_credentials("user", "") ||
+        server.set_listener_credentials(std::string(256, 'x'), "password")) return false;
+    if (!server.set_listener_credentials("user:colon", "password")) return false;
+    if (!server.set_proxy_request("module:socks5")) return false;
     if (server.start(0, relay::Inbound::mixed)) return false;
-    if (!server.set_socks5_credentials("user", "password")) return false;
+    if (!server.set_listener_credentials("user", "password")) return false;
     if (server.start(0, relay::Inbound::redirect)) return false;
     auto mixed_auth = server.start(0, relay::Inbound::mixed);
     if (!mixed_auth) return false;
     server.stop();
-    auto port = server.start(0);
-    if (!port || server.clear_socks5_credentials() || server.set_socks5_credentials("user", "other")) return false;
+    auto port = server.start(0, relay::Inbound::request);
+    if (!port || server.clear_listener_credentials() || server.set_listener_credentials("user", "other")) return false;
     server.stop();
-    if (!server.clear_socks5_credentials()) return false;
+    if (!server.clear_listener_credentials()) return false;
     auto mixed = server.start(0, relay::Inbound::mixed);
     if (!mixed) return false;
     server.stop();
@@ -314,7 +316,8 @@ static auto active_relay_stop(unsigned workers) -> bool {
     if (::getsockname(listener.fd,reinterpret_cast<sockaddr*>(&address),&size)) return false;
     auto target=ntohs(address.sin_port);
     relay::Server server;
-    auto port=server.start(0,relay::Inbound::socks5,workers);
+    if (!server.set_proxy_request("module:socks5")) return false;
+    auto port=server.start(0,relay::Inbound::request,workers);
     if (!port) return false;
     std::atomic_bool stop{false};
     std::jthread loop([&] { while (!stop) server.poll(20ms); server.stop(); });
@@ -328,7 +331,7 @@ static auto active_relay_stop(unsigned workers) -> bool {
     ok=ok && peer.fd>=0 && send_all(client.fd,ping) && read_all(peer.fd,received) && received==ping;
     stop=true; loop.join();
     ok = ok && expect_eof(client.fd, "active client") && expect_eof(peer.fd, "active peer");
-    auto restarted=server.start(0,relay::Inbound::socks5,workers);
+    auto restarted=server.start(0,relay::Inbound::request,workers);
     if (restarted) server.stop();
     else std::cerr << "active relay restart failed: " << restarted.error().message() << '\n';
     return ok && restarted.has_value();
@@ -349,7 +352,8 @@ static auto pending_dns_stop(unsigned workers) -> bool {
     resolver.port = ntohs(address.sin_port);
     relay::Server server;
     if (!server.set_dns_routing(std::move(routing))) return false;
-    auto port = server.start(0, relay::Inbound::socks5, workers);
+    if (!server.set_proxy_request("module:socks5")) return false;
+    auto port = server.start(0, relay::Inbound::request, workers);
     if (!port) return false;
     std::atomic_bool stop{false};
     std::jthread loop([&] { while (!stop) server.poll(20ms); server.stop(); });
@@ -369,7 +373,8 @@ static auto pending_dns_stop(unsigned workers) -> bool {
 int main(int argc, char** argv) {
     unsigned workers=argc==2 ? static_cast<unsigned>(std::stoul(argv[1])) : 1;
     relay::Server server;
-    auto port = server.start(0);
+    if (!server.set_proxy_request("module:socks5")) return 1;
+    auto port = server.start(0, relay::Inbound::request);
     if (!port) { std::cerr << "proxy start failed: " << port.error() << '\n'; return 1; }
     std::atomic_bool stop{false};
     std::jthread loop([&] { while (!stop) server.poll(20ms); server.stop(); });

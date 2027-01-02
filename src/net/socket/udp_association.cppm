@@ -10,7 +10,7 @@ export namespace net::associated_udp {
         unauthorized_source, association_closed, target_capacity, send_in_progress, stale_send, token_exhausted
     };
 
-    using DatagramCodec = nx_proxy_request_v1;
+    using DatagramCodec = nx_proxy_request_v2;
 
     // The payload borrows the input datagram.
     struct UdpDatagram {

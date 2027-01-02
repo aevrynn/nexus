@@ -204,7 +204,8 @@ namespace {
             static_cast<std::size_t>(relay::RouteAction::direct), 200, false);
         require(ordered_ok.has_value(), ordered_ok ? "ok" : "set_ordered_tcp: " + ordered_ok.error());
 
-        auto proxy_port = server.start(0, relay::Inbound::socks5, 1);
+        if (!server.set_proxy_request("module:socks5")) std::abort();
+        auto proxy_port = server.start(0, relay::Inbound::request, 1);
         require(proxy_port.has_value() && *proxy_port != 0, "ordered tcp server start");
         std::atomic_bool stop_server{false};
         std::jthread server_thread([&] {
@@ -268,13 +269,15 @@ namespace {
         auto admission = std::make_shared<relay::TcpAdmission>();
         relay::Server gen1;
         gen1.enable_single_acceptor_handoff_for_test(true);
-        auto port1 = gen1.stage_tcp(admission, 1, 0, relay::Inbound::socks5, 2, false, {});
+        if (!gen1.set_proxy_request("module:socks5")) std::abort();
+        auto port1 = gen1.stage_tcp(admission, 1, 0, relay::Inbound::request, 2, false, {});
         require(port1.has_value() && *port1 != 0 && admission->publish(1), "gen1 staged & published");
 
         {
             relay::Server gen2;
             gen2.enable_single_acceptor_handoff_for_test(true);
-            auto port2 = gen2.stage_tcp(admission, 2, *port1, relay::Inbound::socks5, 2, false, {}, &gen1);
+            if (!gen2.set_proxy_request("module:socks5")) std::abort();
+            auto port2 = gen2.stage_tcp(admission, 2, *port1, relay::Inbound::request, 2, false, {}, &gen1);
             require(port2.has_value() && *port2 == *port1, "gen2 staged");
             // Abort gen2 without calling admission->publish(2).
             gen2.stop();
@@ -289,14 +292,16 @@ namespace {
         auto admission = std::make_shared<relay::TcpAdmission>();
         relay::Server gen1;
         gen1.enable_single_acceptor_handoff_for_test(true);
-        auto port1 = gen1.stage_tcp(admission, 1, 0, relay::Inbound::socks5, 2, false, {});
+        if (!gen1.set_proxy_request("module:socks5")) std::abort();
+        auto port1 = gen1.stage_tcp(admission, 1, 0, relay::Inbound::request, 2, false, {});
         require(port1.has_value() && *port1 != 0 && admission->publish(1), std::string(label) + ": gen1 staged & published");
         require(probe_socks5(*port1), std::string(label) + ": gen1 initial socks5 probe");
 
         {
             relay::Server gen2;
             gen2.enable_single_acceptor_handoff_for_test(true);
-            auto port2 = gen2.stage_tcp(admission, 2, *port1, relay::Inbound::socks5, 2, false, {}, &gen1);
+            if (!gen2.set_proxy_request("module:socks5")) std::abort();
+            auto port2 = gen2.stage_tcp(admission, 2, *port1, relay::Inbound::request, 2, false, {}, &gen1);
             require(port2.has_value() && *port2 == *port1, std::string(label) + ": gen2 staged");
             nexus_test_tcp_handoff_set_fault(fault_mode, timeout_ms);
             bool const pub2 = admission->publish(2);
@@ -316,7 +321,8 @@ namespace {
         // Subsequent publish(3) must succeed, proving gen1's admission entry was preserved and properly retired.
         relay::Server gen3;
         gen3.enable_single_acceptor_handoff_for_test(true);
-        auto port3 = gen3.stage_tcp(admission, 3, *port1, relay::Inbound::socks5, 2, false, {}, &gen1);
+        if (!gen3.set_proxy_request("module:socks5")) std::abort();
+        auto port3 = gen3.stage_tcp(admission, 3, *port1, relay::Inbound::request, 2, false, {}, &gen1);
         require(port3.has_value() && *port3 == *port1, std::string(label) + ": gen3 staged");
         require(admission->publish(3), std::string(label) + ": publish(3) retires preserved gen1 cleanly");
         gen1.stop();
@@ -334,9 +340,11 @@ namespace {
         relay::Server s1, s2;
         s1.set_shared_worker_pool(&pool);
         s2.set_shared_worker_pool(&pool);
-        auto p1 = s1.stage_tcp(admission, 1, 0, relay::Inbound::socks5, 4, false, {});
+        if (!s1.set_proxy_request("module:socks5")) std::abort();
+        auto p1 = s1.stage_tcp(admission, 1, 0, relay::Inbound::request, 4, false, {});
         require(p1.has_value() && *p1 != 0 && pool.running(), "s1 staged on shared pool and starts pool");
-        auto p2 = s2.start(0, relay::Inbound::socks5, 4, false, {});
+        if (!s2.set_proxy_request("module:socks5")) std::abort();
+        auto p2 = s2.start(0, relay::Inbound::request, 4, false, {});
         require(p2.has_value() && *p2 != 0 && *p2 != *p1, "s2 attached to already-running shared pool");
         require(admission->publish(1), "publish gen1 on shared pool");
         require(probe_socks5(*p1), "s1 serves live traffic on shared pool");
@@ -345,7 +353,8 @@ namespace {
         // Live hot-reload of s1 while s2 stays active on the exact same 4 worker threads.
         relay::Server s1_gen2;
         s1_gen2.set_shared_worker_pool(&pool);
-        auto p1_g2 = s1_gen2.stage_tcp(admission, 2, *p1, relay::Inbound::socks5, 4, false, {}, &s1);
+        if (!s1_gen2.set_proxy_request("module:socks5")) std::abort();
+        auto p1_g2 = s1_gen2.stage_tcp(admission, 2, *p1, relay::Inbound::request, 4, false, {}, &s1);
         require(p1_g2.has_value() && *p1_g2 == *p1, "s1 gen2 staged on shared pool");
         require(admission->publish(2), "publish gen2 on shared pool");
         s1.begin_drain();
@@ -361,7 +370,8 @@ namespace {
         relay::Server handoff;
         handoff.set_shared_worker_pool(&pool);
         handoff.enable_single_acceptor_handoff_for_test(true);
-        auto ph = handoff.start(0, relay::Inbound::socks5, 4, false, {});
+        if (!handoff.set_proxy_request("module:socks5")) std::abort();
+        auto ph = handoff.start(0, relay::Inbound::request, 4, false, {});
         require(ph.has_value() && *ph != 0, "pooled single-acceptor handoff listener started");
         require(probe_socks5(*ph), "pooled single-acceptor handoff listener serves live traffic");
         handoff.stop();

@@ -233,7 +233,8 @@ namespace {
         if (before_seal) before_seal(*h->dns_gen, h->cfg);
         h->dns_gen->seal();
         if (after_seal) after_seal(*h->dns_gen);
-        auto bound = (*srv)->start(0, relay::Inbound::socks5, 1, false, std::array<std::uint8_t, 16>{127, 0, 0, 1});
+        if (!(*srv)->set_proxy_request("module:socks5")) std::abort();
+        auto bound = (*srv)->start(0, relay::Inbound::request, 1, false, std::array<std::uint8_t, 16>{127, 0, 0, 1});
         check(bool(bound), "start socks5"); if (!bound) return nullptr;
         h->port = *bound;
         h->listeners.push_back(cli::run_detail::make_listener(std::move(*srv), h->cfg.inbounds[0]));

@@ -7,7 +7,7 @@ extern "C" {
 #endif
 
 #define NX_PROXY_REQUEST_EXTENSION "nexus.proxy_request"
-#define NX_PROXY_REQUEST_ABI 1u
+#define NX_PROXY_REQUEST_ABI 2u
 #define NX_PROXY_REQUEST_MAX 1024u
 
 /* Transient access to listener credentials and principal admission.
@@ -38,9 +38,12 @@ typedef struct nx_proxy_credentials {
 #define NX_PROXY_DATAGRAM_UNSUPPORTED_ADDRESS (-4)
 #define NX_PROXY_DATAGRAM_INVALID_ADDRESS (-5)
 
-typedef struct nx_proxy_request_v1 {
+typedef struct nx_proxy_request_v2 {
     uint32_t version, size;
     size_t capacity, reply_capacity; /* bounded exchange and reply buffers */
+    /* Mixed listeners call this once with the first undecoded byte. Pure
+       request listeners enter step directly. Return 1 to select this role. */
+    int (*matches)(uint8_t first);
     /* A call with zero scratch and no received bytes starts admission.
        NX_READ_PREFIX asks for count total bytes, preserving prior bytes.
        NX_WRITE sends count bytes from the same buffer, then resumes with
@@ -59,16 +62,16 @@ typedef struct nx_proxy_request_v1 {
     size_t datagram_headroom;
     size_t (*datagram_header)(const nx_destination *, uint8_t *, size_t);
     int (*datagram_receive)(const uint8_t *, size_t, nx_destination *, size_t *payload_offset);
-} nx_proxy_request_v1;
+} nx_proxy_request_v2;
 
-NX_SDK_INLINE const nx_proxy_request_v1 *nx_protocol_proxy_request(const nx_protocol_v4 *api) {
-    return (const nx_proxy_request_v1 *)nx_protocol_extension(api, NX_PROXY_REQUEST_EXTENSION, NX_PROXY_REQUEST_ABI);
+NX_SDK_INLINE const nx_proxy_request_v2 *nx_protocol_proxy_request(const nx_protocol_v4 *api) {
+    return (const nx_proxy_request_v2 *)nx_protocol_extension(api, NX_PROXY_REQUEST_EXTENSION, NX_PROXY_REQUEST_ABI);
 }
 
-NX_SDK_INLINE int nx_proxy_request_valid(const nx_proxy_request_v1 *api) {
+NX_SDK_INLINE int nx_proxy_request_valid(const nx_proxy_request_v2 *api) {
     return api && api->version == NX_PROXY_REQUEST_ABI && api->size >= sizeof(*api) &&
            api->capacity && api->capacity <= NX_PROXY_REQUEST_MAX &&
-           api->reply_capacity && api->reply_capacity <= NX_PROXY_REQUEST_MAX && api->step && api->reply &&
+           api->reply_capacity && api->reply_capacity <= NX_PROXY_REQUEST_MAX && api->matches && api->step && api->reply &&
            (api->datagram_headroom ? api->datagram_headroom <= NX_PROXY_REQUEST_MAX &&
              api->datagram_header && api->datagram_receive : !api->datagram_header && !api->datagram_receive);
 }

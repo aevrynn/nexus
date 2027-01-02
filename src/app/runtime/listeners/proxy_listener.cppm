@@ -45,7 +45,7 @@ export namespace cli::run_detail {
         case config::Inbound::fixed_tcp: return relay::Inbound::fixed_tcp;
         case config::Inbound::fixed_udp: return relay::Inbound::fixed_udp;
         case config::Inbound::admission: return relay::Inbound::admission;
-        default: return relay::Inbound::socks5;
+        default: return relay::Inbound::request;
         }
     }
 
@@ -226,6 +226,10 @@ export namespace cli::run_detail {
                 return std::unexpected("listen options: " + ok.error());
         if (config.sessions_per_listener && !server.set_session_limit(*config.sessions_per_listener))
             return std::unexpected("cannot set session limit");
+        if (auto* library = entry.request_module()) {
+            if (auto ok = server.set_proxy_request(library); !ok)
+                return std::unexpected(entry.name + " inbound: " + ok.error());
+        }
         if (entry.plugin && !entry.keyed && !listener_resources)
             listener_resources = std::make_shared<relay::plugin::ListenerResources>();
         if (entry.plugin && !entry.admission && !entry.keyed) {
@@ -265,7 +269,7 @@ export namespace cli::run_detail {
             auto password = ::rulefile::read_password_file(entry.password_auth->password_file);
             if (!password) { return std::unexpected("authentication: " + password.error()); }
             auto wipe = utility::scope_exit([&]() noexcept { utility::secure_zero(std::span{*password}); });
-            auto result = server.set_socks5_credentials(entry.password_auth->username, *password);
+            auto result = server.set_listener_credentials(entry.password_auth->username, *password);
             if (!result) { return std::unexpected("authentication: " + result.error()); }
         }
         if (entry.http && entry.http->has_tls) {

@@ -30,7 +30,7 @@ routing {{
         for (int i = 0; i < 2; ++i) {
             auto s = relay::Server::create();
             check(bool(s), "F3-M5 create server");
-            listeners.push_back({std::move(*s), 0, relay::Inbound::socks5});
+            listeners.push_back({std::move(*s), 0, relay::Inbound::request});
         }
         relay::RouteSnapshots snapshots;
         route_config::RuleFileInput ri1(cfg_p.string());

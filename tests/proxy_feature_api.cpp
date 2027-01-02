@@ -135,7 +135,8 @@ auto main() -> int {
     // A standalone server creates its own DNS generation. Repeated starts with
     // different worker counts must release and recreate its reader bindings.
     for (unsigned workers : {1U, 2U, 1U, 3U}) {
-        auto port = (*server)->start(0, relay::Inbound::socks5, workers);
+        if (!(*server)->set_proxy_request("module:socks5")) std::abort();
+        auto port = (*server)->start(0, relay::Inbound::request, workers);
         if (!port || !*port) return 10;
         if ((*server)->set_outbound_detours({})) return 22;
         if ((*server)->set_direct_tcp_options({})) return 29;
@@ -178,7 +179,9 @@ auto main() -> int {
         if (!(*sep_a)->set_indexed_routes({}, 5) || !(*sep_b)->set_indexed_routes({}, 5)) return 73;
         if (!(*sep_a)->compile_route_snapshot({}, 5, {}, {})) return 74;
 #endif
-        auto port_a = (*sep_a)->start(0, relay::Inbound::socks5, 2);
+        if (!(*sep_a)->set_proxy_request("module:socks5")) std::abort();
+        auto port_a = (*sep_a)->start(0, relay::Inbound::request, 2);
+        if (!(*sep_b)->set_proxy_request("module:socks5")) std::abort();
         auto port_b = (*sep_b)->start(0, relay::Inbound::mixed, 1);
         if (!port_a || !port_b) return 75;
         (*sep_a)->poll(std::chrono::milliseconds(5));
@@ -195,7 +198,8 @@ auto main() -> int {
         if (!sh_a || !sh_b) return 77;
         if (!(*sh_a)->set_dns_routing(dns) || !(*sh_b)->set_dns_routing(dns)) return 78;
         if (!(*sh_a)->use_shared_outbounds(*shared) || !(*sh_b)->use_shared_outbounds(*shared)) return 79;
-        auto sh_port_a = (*sh_a)->start(0, relay::Inbound::socks5, 1);
+        if (!(*sh_a)->set_proxy_request("module:socks5")) std::abort();
+        auto sh_port_a = (*sh_a)->start(0, relay::Inbound::request, 1);
         auto sh_port_b = (*sh_b)->start(0, relay::Inbound::http, 1);
         if (!sh_port_a || !sh_port_b) return 80;
         (*sh_a)->stop();

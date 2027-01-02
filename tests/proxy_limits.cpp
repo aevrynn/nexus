@@ -200,7 +200,8 @@ static auto handshake_deadline(std::uint16_t port) -> bool {
 static auto run_test(std::function<bool(std::uint16_t)> const& test, unsigned workers, std::size_t limit = 0) -> bool {
     relay::Server server;
     if (limit && !server.set_session_limit(limit)) return false;
-    auto port = server.start(0,relay::Inbound::socks5,workers);
+    if (!server.set_proxy_request("module:socks5")) return false;
+    auto port = server.start(0,relay::Inbound::request,workers);
     if (!port) { std::cerr << "proxy start failed: " << port.error() << '\n'; return false; }
     std::atomic_bool stop{false};
     std::jthread loop([&] { while (!stop) server.poll(20ms); server.stop(); });
@@ -220,9 +221,10 @@ static auto start_rollback() -> bool {
     socklen_t size=sizeof(address);
     if (::getsockname(occupied.fd,reinterpret_cast<sockaddr*>(&address),&size)!=0) return false;
     relay::Server server;
-    if (server.start(ntohs(address.sin_port),relay::Inbound::socks5,2)) return false;
+    if (!server.set_proxy_request("module:socks5")) return false;
+    if (server.start(ntohs(address.sin_port),relay::Inbound::request,2)) return false;
     occupied.close();
-    auto retry=server.start(ntohs(address.sin_port),relay::Inbound::socks5,2);
+    auto retry=server.start(ntohs(address.sin_port),relay::Inbound::request,2);
     if (!retry || !server.healthy()) return false;
     server.stop();
     return !server.healthy();

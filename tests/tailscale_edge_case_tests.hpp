@@ -57,8 +57,10 @@ namespace tailscale_r2_b2_detail {
             require(h1.has_value() && h2.has_value(), "H-1 build two SharedOutboundsHandle instances");
             require(cli::configure_outbounds(**srv1, *cfg_a, {}, *h1).has_value() &&
                     cli::configure_outbounds(**srv2, *cfg_b, {}, *h2).has_value(), "H-1 attach outbounds");
-            auto p1 = (*srv1)->start(0, relay::Inbound::socks5, 1, false);
-            auto p2 = (*srv2)->start(0, relay::Inbound::socks5, 1, false);
+            if (!(*srv1)->set_proxy_request("module:socks5")) std::abort();
+            auto p1 = (*srv1)->start(0, relay::Inbound::request, 1, false);
+            if (!(*srv2)->set_proxy_request("module:socks5")) std::abort();
+            auto p2 = (*srv2)->start(0, relay::Inbound::request, 1, false);
             require(p1.has_value() && p2.has_value(), "H-1 start both servers on shared io_context");
 
             {

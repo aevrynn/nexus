@@ -53,7 +53,8 @@ namespace {
         auto snell_port = (*snell_srv)->start(0, relay::Inbound::plugin, 1, false);
         require(snell_port.has_value(), "start v6 inbound");
         configure(**cli_srv, proxy(fwd_port, spec(psk, 6, mode + " reuse #true;")));
-        auto socks_port = (*cli_srv)->start(0, relay::Inbound::socks5, 1, false); require(socks_port.has_value(), "start socks5");
+        if (!(*cli_srv)->set_proxy_request("module:socks5")) std::abort();
+        auto socks_port = (*cli_srv)->start(0, relay::Inbound::request, 1, false); require(socks_port.has_value(), "start socks5");
 
         int physical_conns = 0, tcp_accepts = 0; bool done = false;
         capy::run_async(ctx.get_executor(), [] {}, [](std::exception_ptr) noexcept {})(serve_tcp_echo(tcp_echo, label == "default" ? 28 : 4));
@@ -110,7 +111,8 @@ namespace {
         require(snell_port.has_value(), "start v6 multi-user");
         auto setup = [&](relay::Server& s, fs::path const& uf) {
             configure(s, proxy(*snell_port, spec(psk, 6, std::format(R"(user-file "{}";)", uf.generic_string()))));
-            auto p = s.start(0, relay::Inbound::socks5, 1, false); require(p.has_value(), "start socks5");
+            if (!s.set_proxy_request("module:socks5")) std::abort();
+            auto p = s.start(0, relay::Inbound::request, 1, false); require(p.has_value(), "start socks5");
             return *p;
         };
         auto pa = setup(**cli_a, alice_f), pb = setup(**cli_b, bob_f), px = setup(**cli_x, bad_f);
@@ -157,7 +159,8 @@ namespace {
             auto options = std::format(R"(user-file "{}"; reuse #{}; obfs-mode "tls"; obfs-host "cdn.example.com";)",
                                        uf.generic_string(), reuse);
             configure(s, proxy(*snell_port, spec(psk, 4, options)));
-            auto p = s.start(0, relay::Inbound::socks5, 1, false); require(p.has_value(), "start v4 socks5");
+            if (!s.set_proxy_request("module:socks5")) std::abort();
+            auto p = s.start(0, relay::Inbound::request, 1, false); require(p.has_value(), "start v4 socks5");
             return *p;
         };
         auto p1 = setup_v4(**c1, u1, true), p2 = setup_v4(**c2, u2, false), px = setup_v4(**cx, ubad, false);
@@ -220,7 +223,8 @@ namespace {
         require(snell_idx.has_value(), "add detour snell v6");
         std::array<relay::OutboundDetour, 1> detours{{{*snell_idx, *stls_idx}}};
         require((*cli_srv)->set_outbound_detours(detours).has_value() && (*cli_srv)->set_indexed_routes({}, *snell_idx).has_value(), "set detour route");
-        auto socks_port = (*cli_srv)->start(0, relay::Inbound::socks5, 1, false); require(socks_port.has_value(), "start socks5");
+        if (!(*cli_srv)->set_proxy_request("module:socks5")) std::abort();
+        auto socks_port = (*cli_srv)->start(0, relay::Inbound::request, 1, false); require(socks_port.has_value(), "start socks5");
 
         int cover_hits = 0;
         auto serve_cover = [&]() -> capy::task<> {

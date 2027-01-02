@@ -198,7 +198,7 @@ export namespace relay {
         std::shared_ptr<ListenerUserDirectory> listener_users;
         std::shared_ptr<GroupRuntimeHooks> group_hooks;
         bool find_process_enabled = false;
-        Inbound inbound_type = Inbound::socks5;
+        Inbound inbound_type = Inbound::request;
         std::vector<std::unique_ptr<Server>> workers; std::vector<std::thread> threads;
         std::atomic_bool stopping{false}, failed{false};
         bool force_single_acceptor_handoff = false, handoff_active = false;
@@ -385,11 +385,13 @@ export namespace relay {
             std::uint32_t sniff_max_packets = 16, std::uint32_t sniff_max_bytes = 65535,
             std::uint32_t sniff_max_flows = 0, std::optional<std::vector<std::uint16_t>> sniff_skip_ports = {})
             -> std::expected<void, std::string>;
-        // Authentication can be changed only while stopped. Mixed authentication
-        // is rejected until both protocols can enforce the same credentials.
-        [[nodiscard]] auto set_socks5_credentials(std::string_view username, std::string_view password)
+        // Bind the interactive request role before starting a request or mixed listener.
+        [[nodiscard]] auto set_proxy_request(std::string const& library, std::string_view selector = {})
             -> std::expected<void, std::string>;
-        [[nodiscard]] auto clear_socks5_credentials() -> std::expected<void, std::string>;
+        // Credentials can change only while stopped. An HTTP username cannot contain a colon.
+        [[nodiscard]] auto set_listener_credentials(std::string_view username, std::string_view password)
+            -> std::expected<void, std::string>;
+        [[nodiscard]] auto clear_listener_credentials() -> std::expected<void, std::string>;
         // A zero port selects the system resolver. Rules are ordered, first match wins.
         [[nodiscard]] auto set_dns_routing(DnsRouting routing) -> std::expected<void, std::error_code>;
 #ifdef NEXUS_ENABLE_FAKEIP
@@ -432,7 +434,7 @@ export namespace relay {
             -> std::expected<void, std::string>;
         [[nodiscard]] auto set_fixed_tcp_target(std::string_view host, std::uint16_t port) -> bool;
         [[nodiscard]] auto set_fixed_udp_target(std::string_view host, std::uint16_t port, std::optional<std::uint32_t> idle_ms = {}) -> bool;
-        [[nodiscard]] auto start(std::uint16_t port, Inbound inbound = Inbound::socks5, unsigned workers = 1, bool ipv6 = false, std::optional<std::array<std::uint8_t, 16>> address = {}) -> std::expected<std::uint16_t, std::error_code>;
+        [[nodiscard]] auto start(std::uint16_t port, Inbound inbound, unsigned workers = 1, bool ipv6 = false, std::optional<std::array<std::uint8_t, 16>> address = {}) -> std::expected<std::uint16_t, std::error_code>;
         // Staged listener queues connections until generation is published; previous reuses listen fds on unchanged bind.
         [[nodiscard]] auto stage_tcp(std::shared_ptr<TcpAdmission> admission, std::uint64_t generation,
             std::uint16_t port, Inbound inbound, unsigned workers, bool ipv6,

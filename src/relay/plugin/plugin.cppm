@@ -81,7 +81,7 @@ export namespace relay::plugin {
     auto host_services() noexcept -> nx_host_v1 const*;
     using KeyView = nx_key_view;
     using Descriptor = nx_protocol_v4 const*;
-    using ProxyRequest = nx_proxy_request_v1;
+    using ProxyRequest = nx_proxy_request_v2;
     auto load_proxy_request(std::string const& library, std::string_view selector = {})
         -> std::expected<ProxyRequest const*, std::string>;
     inline constexpr std::uint32_t native_packets = NX_PACKET_NATIVE, stream_packets = NX_PACKET_STREAM;

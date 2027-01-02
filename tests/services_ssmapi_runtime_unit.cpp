@@ -137,7 +137,8 @@ namespace {
         require((*srv)->set_indexed_routes({}, 0).has_value(), "srv routes");
         auto shed = std::make_shared<std::atomic_bool>(true);
         (*srv)->set_memory_shed(shed);
-        auto listen_port = (*srv)->start(0, relay::Inbound::socks5, 1);
+        if (!(*srv)->set_proxy_request("module:socks5")) std::abort();
+        auto listen_port = (*srv)->start(0, relay::Inbound::request, 1);
         require(listen_port.has_value(), "srv start");
         std::atomic<bool> srv_stop{false};
         std::jthread srv_thr([&] { while (!srv_stop) (*srv)->poll(5ms); (*srv)->stop(); });

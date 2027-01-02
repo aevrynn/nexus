@@ -81,7 +81,7 @@ routing {{
         auto srv = relay::Server::create();
         expect(srv.has_value(), "create relay server");
         std::vector<cli::run_detail::Listener> listeners;
-        listeners.push_back({std::move(*srv), 0, relay::Inbound::socks5});
+        listeners.push_back({std::move(*srv), 0, relay::Inbound::request});
         relay::RouteSnapshots snapshots;
         route_config::RuleFileInput r1(cfg_file.string());
         auto files1 = route_config::load_route_files(*cfg, r1);
@@ -153,7 +153,7 @@ routing { final "manual-grp"; }
         auto srv = relay::Server::create();
         expect(srv.has_value(), "create server");
         std::vector<cli::run_detail::Listener> listeners;
-        listeners.push_back({std::move(*srv), 1080, relay::Inbound::socks5});
+        listeners.push_back({std::move(*srv), 1080, relay::Inbound::request});
         auto health = cli::run_detail::OutboundGroupHealth::create(*parsed);
         expect(health.has_value(), health ? "" : health.error());
         // Populate healthy probe latency favoring node-a (15ms) over node-b (200ms) for --auto reset test.
@@ -277,16 +277,16 @@ routing {{ final "up"; }})kdl", pw_file.string());
             (*retired_srv)->enable_traffic_stats(0) && (*retired_srv2)->enable_traffic_stats(0),
             "create active & 2 retired servers with traffic stats");
         std::vector<cli::run_detail::Listener> active_listeners;
-        active_listeners.push_back({std::move(*active_srv), 1081, relay::Inbound::socks5});
+        active_listeners.push_back({std::move(*active_srv), 1081, relay::Inbound::request});
         std::vector<std::unique_ptr<cli::run_detail::RetiredTcpGeneration>> retired_tcp;
         auto gen = std::make_unique<cli::run_detail::RetiredTcpGeneration>();
-        gen->listeners.push_back({std::move(*retired_srv), 1080, relay::Inbound::socks5});
-        gen->listeners.push_back({std::move(*retired_srv2), 1082, relay::Inbound::socks5});
+        gen->listeners.push_back({std::move(*retired_srv), 1080, relay::Inbound::request});
+        gen->listeners.push_back({std::move(*retired_srv2), 1082, relay::Inbound::request});
         retired_tcp.push_back(std::move(gen));
         auto reg = retired_tcp.front()->listeners[0].server->track_traffic(
-            relay::TrafficProtocol::socks5, relay::ConnectPath::direct, std::nullopt, 443, true);
+            relay::TrafficProtocol::plugin, relay::ConnectPath::direct, std::nullopt, 443, true);
         auto reg2 = retired_tcp.front()->listeners[1].server->track_traffic(
-            relay::TrafficProtocol::socks5, relay::ConnectPath::direct, std::nullopt, 8443, true);
+            relay::TrafficProtocol::plugin, relay::ConnectPath::direct, std::nullopt, 8443, true);
         auto retired_snap = retired_tcp.front()->listeners[0].server->traffic_snapshot();
         auto retired_snap2 = retired_tcp.front()->listeners[1].server->traffic_snapshot();
         expect(retired_snap.active.size() == 1 && retired_snap2.active.size() == 1, "retired servers track 2 active connections");
@@ -356,7 +356,7 @@ routing {{ final "up"; }})kdl", pw_file.string());
             std::vector<relay::TrafficRegistration> newer;
             auto& owner = *active_listeners.front().server;
             for (unsigned i = 0; i < 95; ++i)
-                newer.push_back(owner.track_traffic(relay::TrafficProtocol::socks5, relay::ConnectPath::direct, {}, 443));
+                newer.push_back(owner.track_traffic(relay::TrafficProtocol::plugin, relay::ConnectPath::direct, {}, 443));
             auto first = request(cmd_list);
             auto cursor = std::to_string(newer[93].id());
             auto final_id = std::to_string(newer.back().id());
@@ -402,7 +402,8 @@ routing { final "up"; })kdl";
             "cli::configure_outbounds attaches shared handle to two listeners");
         expect((*s1)->shared_outbounds_handle().get() == shared->get() && (*s2)->shared_outbounds_handle().get() == shared->get(),
             "both listeners share identical SharedOutbounds pointer");
-        expect((*s1)->start(0, relay::Inbound::socks5, 1) && (*s2)->start(0, relay::Inbound::http, 1), "start shared listeners");
+        if (!(*s1)->set_proxy_request("module:socks5")) std::abort();
+        expect((*s1)->start(0, relay::Inbound::request, 1) && (*s2)->start(0, relay::Inbound::http, 1), "start shared listeners");
         (*s1)->stop(); s1->reset(); expect((*s2)->healthy(), "second listener stays healthy after first stops"); (*s2)->stop();
     }
 }

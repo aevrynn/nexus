@@ -280,7 +280,8 @@ namespace {
         require(shared && *shared && (*shared)->size() == 1, "single explicit Tor outbound");
         std::array<rules::ProgramRule, 0> no_rules{};
         require((*srv)->set_ordered_tcp(no_rules, *added, 1000, false, false).has_value(), "ordered TCP through Tor");
-        auto lp = (*srv)->start(0, relay::Inbound::socks5, 1);
+        if (!(*srv)->set_proxy_request("module:socks5")) std::abort();
+        auto lp = (*srv)->start(0, relay::Inbound::request, 1);
         require(lp.has_value(), "srv start");
         std::jthread srv_thr([&] { while (!stop) (*srv)->poll(5ms); (*srv)->stop(); });
 

@@ -85,7 +85,7 @@ namespace relay {
         auto mode=inbound_type==Inbound::mixed ? ProxyHandshake::mixed :
             inbound_type==Inbound::http ? ProxyHandshake::http : ProxyHandshake::plugin;
         co_await handshake(*session, context, policy, mode, credentials, proxy_request,
-                           {TrafficProtocol::socks5, TrafficProtocol::socks_udp});
+                           {TrafficProtocol::plugin, TrafficProtocol::plugin_udp});
     }
 
     auto Server::bind_shared_dns(SharedDnsGeneration& generation,std::size_t group,std::size_t reader_base)
@@ -179,7 +179,17 @@ namespace relay {
         return set_indexed_routes(indexed,static_cast<std::size_t>(fallback));
     }
 
-    auto Server::set_socks5_credentials(std::string_view username, std::string_view password)
+    auto Server::set_proxy_request(std::string const& library, std::string_view selector)
+        -> std::expected<void, std::string> {
+        if (running || (listener && listener->is_open()) || !sessions.empty() || !workers.empty())
+            return std::unexpected("stop the server before changing its proxy request module");
+        auto request = plugin::load_proxy_request(library, selector);
+        if (!request) return std::unexpected(std::move(request.error()));
+        proxy_request = *request;
+        return {};
+    }
+
+    auto Server::set_listener_credentials(std::string_view username, std::string_view password)
         -> std::expected<void, std::string> {
         if (this->running || (this->listener && this->listener->is_open()) || !this->sessions.empty() || !this->workers.empty())
             return std::unexpected("stop the server before changing authentication");
@@ -197,7 +207,7 @@ namespace relay {
         return {};
     }
 
-    auto Server::clear_socks5_credentials() -> std::expected<void, std::string> {
+    auto Server::clear_listener_credentials() -> std::expected<void, std::string> {
         if (this->running || (this->listener && this->listener->is_open()) || !this->sessions.empty() || !this->workers.empty())
             return std::unexpected("stop the server before changing authentication");
         this->credentials.reset();
