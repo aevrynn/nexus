@@ -26,7 +26,7 @@ inbounds {{
     inbound "source" type="vless" {{
         listen host="127.0.0.1" port=8443
         authentication {{ user "alice" uuid-file={0:?}; }}
-        tls {{ certificate-provider "acme"; }}
+        tls {{ certificate-provider "mesh-cert"; }}
         {1}
         {2}
     }}
@@ -41,9 +41,10 @@ outbounds {{
         {2}
     }}
 }}
-services {{ acme directory-url="https://acme.example/dir" state-dir={3:?} {{ domain "edge.example"; }} }}
+endpoints {{ tailscale "mesh" {{ ephemeral #true; }}; }}
+certificate-providers {{ tailscale "mesh-cert" endpoint="mesh"; }}
 routing {{ final "edge"; }}
-)kdl",path,flow,transport,uuid.path.parent_path().generic_string()));
+)kdl",path,flow,transport));
             if (!parsed) throw std::runtime_error(parsed.error());
             if (parsed->inbounds.size() != 1 || parsed->tcp_proxy_outbounds.size() != 1) return false;
             auto const& server = parsed->inbounds.front();

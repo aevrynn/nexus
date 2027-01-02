@@ -29,7 +29,7 @@ FORBIDDEN_EMBEDDED = FORBIDDEN_SIDECAR | {
 REQUIRED_DISTRIBUTION = REQUIRED_SIDECAR | {
     "profile-distribution", "profile-forwarding", "management", "compact-management",
     "masque-cli", "masque-ip-server", "openvpn", "openconnect", "tailscale", "derp-server",
-    "tor", "ssmapi", "acme", "sni-demux", "reverse-tunnel", "memory-budget", "tun-inbound",
+    "tor", "ssmapi", "sni-demux", "reverse-tunnel", "memory-budget", "tun-inbound",
 }
 PLATFORM_ONLY = {"io-uring", "ktls", "log-journald", "tproxy-udp", "tun-host-dns", "mesh-system-tun", "bridge", "dns-dhcp", "dns-mdns"}
 

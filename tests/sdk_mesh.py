@@ -47,7 +47,7 @@ def derp_frame(kind, data):
 
 
 class Peer:
-    """A raw DERP or masked WebSocket peer, as in acme_derp_e2e_unit.cpp."""
+    """A raw DERP or masked WebSocket peer."""
 
     def __init__(self, stack, ctx, port, ws=False):
         self.ws = ws

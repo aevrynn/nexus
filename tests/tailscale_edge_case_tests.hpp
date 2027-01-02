@@ -230,21 +230,6 @@ namespace tailscale_r2_b2_detail {
             auto stale_store = cli::mesh_outbound::cert_store_for_generation("ts-m10", live_gen + 999, "ok.ts.net", dummy_cp);
             require(!stale_store.has_value(), "M-10 stale endpoint generation rejected by cert_store_for_generation");
 
-            cli::OptionalServicesRuntime services;
-            services.push_handle(std::move(*handle));
-            auto request = [&](std::initializer_list<std::string_view> args) {
-                return services.acme_control(std::span(args.begin(), args.size()), "/run/nexus/test.sock");
-            };
-            auto gen = std::to_string(live_gen);
-            auto names = request({"domains", "ts-m10"});
-            require(names && *names == gen + "\nok.ts.net", "ACME exposes only active certificate domains");
-            require(!request({"domains", "unknown"}), "ACME refuses unconfigured endpoints");
-            require(!request({"install", "ts-m10", "0"}), "ACME refuses stale endpoint");
-            require(!request({"install", "ts-m10", gen, "/tmp/path"}), "ACME refuses externally chosen files");
-            require(!request({"txt", "ts-m10", gen, "other.ts.net", std::string(43, 'a')}), "ACME refuses foreign domain");
-            require(!request({"txt", "ts-m10", gen, "ok.ts.net", "invalid"}), "ACME refuses malformed challenge");
-            require(!request({"result", "ts-m10", gen, "10"}), "ACME refuses unknown ticket");
-            services.stop();
             logs.shutdown();
         }
 

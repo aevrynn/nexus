@@ -175,17 +175,18 @@ routing { final "edge"; }
         tcp-keepalive #true
         listen host="::1" port=7443
         authentication { user "u" password-file="/tmp/pass"; }
-        tls { certificate-provider "acme"; ech-key-file "/tmp/ech.key"; alpn "h2"; }
+        tls { certificate-provider "mesh-cert"; ech-key-file "/tmp/ech.key"; alpn "h2"; }
     }
 )");
         text += R"(log { sink "stderr"; }
-services { acme directory-url="https://acme.example/dir" email="a@b.c" state-dir="/tmp/acme" { domain "front.example"; }; }
+endpoints { tailscale "mesh" { ephemeral #true; }; }
+certificate-providers { tailscale "mesh-cert" endpoint="mesh"; }
 )";
         auto parsed = config::parse_kdl(text);
         if (!parsed || parsed->inbounds.size() != 2 || !parsed->inbounds.back().http ||
             !parsed->inbounds.back().listen_ipv6 || !std::ranges::contains(parsed->log_protected_paths, std::string("/tmp/ech.key"))) return failed();
         auto const& listener = *parsed->inbounds.back().http;
-        if (!listener.plugin || listener.plugin->library != "module:naive" || listener.certificate_provider != "acme" || !listener.certificate_file.empty() || !listener.private_key_file.empty() ||
+        if (!listener.plugin || listener.plugin->library != "module:naive" || listener.certificate_provider != "mesh-cert" || !listener.certificate_file.empty() || !listener.private_key_file.empty() ||
             listener.ech_key_file != "/tmp/ech.key" || listener.alpn.size() != 1 || listener.alpn.front() != "h2" ||
             listener.listen.tcp_keepalive != true) return failed();
         for (auto field : {"certificate-file \"/tmp/cert\"", "private-key-file \"/tmp/key\"", "cert-hot-reload #true"})

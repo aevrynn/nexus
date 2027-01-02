@@ -273,26 +273,28 @@ namespace {
 
     void test_quic_kdl_validation() {
         auto parsed = config::parse_kdl(R"kdl(
-services { acme directory-url="https://acme.example/dir" email="a@b.c" state-dir="/tmp/acme" { domain "hy2.example" } }
+endpoints { tailscale "mesh" { ephemeral #true; }; }
+certificate-providers { tailscale "mesh-cert" endpoint="mesh"; }
 inbounds {
-    inbound "h-acme" type="hysteria2" { listen host="127.0.0.1" port=8443; authentication { user "u" password-file="/tmp/p" }; tls { certificate-provider "acme"; ech-key-file "/tmp/ech.key" } }
+    inbound "h-provider" type="hysteria2" { listen host="127.0.0.1" port=8443; authentication { user "u" password-file="/tmp/p" }; tls { certificate-provider "mesh-cert"; ech-key-file "/tmp/ech.key" } }
     inbound "h-reload" type="hysteria2" { listen host="127.0.0.1" port=8444; authentication { user "u" password-file="/tmp/p" }; tls { certificate-file "/tmp/c"; private-key-file "/tmp/k"; cert-hot-reload #true; ech-key-file "/tmp/ech.key" } }
-    inbound "t-acme" type="tuic" { listen host="127.0.0.1" port=8445; authentication { user "u" uuid-file="/tmp/u" password-file="/tmp/p" }; tls { certificate-provider "acme"; ech-key-file "/tmp/ech.key" } }
+    inbound "t-provider" type="tuic" { listen host="127.0.0.1" port=8445; authentication { user "u" uuid-file="/tmp/u" password-file="/tmp/p" }; tls { certificate-provider "mesh-cert"; ech-key-file "/tmp/ech.key" } }
     inbound "t-reload" type="tuic" { listen host="127.0.0.1" port=8446; authentication { user "u" uuid-file="/tmp/u" password-file="/tmp/p" }; tls { certificate-file "/tmp/c"; private-key-file "/tmp/k"; cert-hot-reload #true } }
 }
 outbounds { outbound "direct" type="direct" }; routing { final "direct" })kdl");
         if (!parsed) std::cerr << "hy2/tuic KDL err: " << parsed.error() << '\n';
-        require(parsed.has_value() && parsed->inbounds.size() == 4, "parse KDL with Hy2/TUIC acme/reload/ech");
-        require(parsed->inbounds[0].quic_app->certificate_provider == "acme" && parsed->inbounds[0].quic_app->ech_key_file == "/tmp/ech.key", "hy2 acme+ech");
-        require(parsed->inbounds[1].quic_app->cert_hot_reload && parsed->inbounds[2].quic_app->certificate_provider == "acme", "hy2 reload & tuic acme");
+        require(parsed.has_value() && parsed->inbounds.size() == 4, "parse KDL with Hy2/TUIC provider/reload/ech");
+        require(parsed->inbounds[0].quic_app->certificate_provider == "mesh-cert" && parsed->inbounds[0].quic_app->ech_key_file == "/tmp/ech.key", "hy2 provider+ech");
+        require(parsed->inbounds[1].quic_app->cert_hot_reload && parsed->inbounds[2].quic_app->certificate_provider == "mesh-cert", "hy2 reload & tuic provider");
         require(parsed->inbounds[2].quic_app->ech_key_file == "/tmp/ech.key" && parsed->inbounds[3].quic_app->cert_hot_reload, "tuic ech & reload");
 
-        auto m_acme = config::parse_kdl(R"kdl(
-services { acme directory-url="https://acme.example/dir" email="a@b.c" state-dir="/tmp/acme" { domain "m.example" } }
-inbounds { inbound "m-acme" type="masque" { listen host="127.0.0.1" port=8447; authority "m.example"; authentication { bearer-file "/tmp/b" }; allow cidr="192.0.2.0/24" first-port=1 last-port=65535; tls { certificate-provider "acme"; ech-key-file "/tmp/ech.key" } } }
+        auto m_provider = config::parse_kdl(R"kdl(
+endpoints { tailscale "mesh" { ephemeral #true; }; }
+certificate-providers { tailscale "mesh-cert" endpoint="mesh"; }
+inbounds { inbound "m-provider" type="masque" { listen host="127.0.0.1" port=8447; authority "m.example"; authentication { bearer-file "/tmp/b" }; allow cidr="192.0.2.0/24" first-port=1 last-port=65535; tls { certificate-provider "mesh-cert"; ech-key-file "/tmp/ech.key" } } }
 outbounds { outbound "direct" type="direct" }; routing { final "direct" })kdl");
-        if (!m_acme) std::cerr << "masque acme err: " << m_acme.error() << '\n';
-        require(m_acme.has_value() && m_acme->inbounds[0].masque->certificate_provider == "acme" && m_acme->inbounds[0].masque->ech_key_file == "/tmp/ech.key", "masque acme+ech");
+        if (!m_provider) std::cerr << "masque provider err: " << m_provider.error() << '\n';
+        require(m_provider.has_value() && m_provider->inbounds[0].masque->certificate_provider == "mesh-cert" && m_provider->inbounds[0].masque->ech_key_file == "/tmp/ech.key", "masque provider+ech");
 
         auto m_reload = config::parse_kdl(R"kdl(
 inbounds { inbound "m-reload" type="masque" { listen host="127.0.0.1" port=8448; authority "m2.example"; authentication { bearer-file "/tmp/b" }; allow cidr="192.0.2.0/24" first-port=1 last-port=65535; tls { certificate-file "/tmp/c"; private-key-file "/tmp/k"; cert-hot-reload #true } } }
