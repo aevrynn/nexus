@@ -299,7 +299,7 @@ export namespace relay::quic_app {
             if (count > 1)
                 if (auto ec = socket_.set_option(corosio::socket_option::reuse_port(true))) return std::unexpected(ec.message());
             if (auto ec = socket_.bind(local)) return std::unexpected(ec.message());
-            if (count > 1 && !binding_.settings.prefix && binding_.masks.empty()) {
+            if (count > 1 && !binding_.settings.prefix && !binding_.mask) {
                 auto err = platform::attach_quic_reuseport_cid_bpf(static_cast<int>(socket_.native_handle()), count);
                 if (!err) {
                     worker_ = static_cast<std::uint8_t>(index);

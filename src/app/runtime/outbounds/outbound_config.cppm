@@ -329,8 +329,8 @@ namespace cli {
             }
         }
         auto filters(this CredentialPaths& self, auto const& profile) -> void {
-            if (profile.finalmask)
-                for (auto const& mask : profile.finalmask->udp) self.add(mask.salamander.password_file);
+            if (self.status && profile.finalmask && profile.finalmask->has_udp())
+                self.status = config::kdl::plugin_files(profile.finalmask->udp, self.files);
             if constexpr (requires { profile.http_channel; }) {
                 if (profile.http_channel && profile.http_channel->download)
                     self.add(profile.http_channel->download->ca_file);

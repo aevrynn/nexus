@@ -50,6 +50,13 @@ export namespace config {
         std::string username;
         std::string password_file;
     };
+    struct FinalMask {
+        std::vector<net::finalmask::TcpMaskEntry> tcp;
+        kdl::OptionBlock udp;
+        auto has_tcp() const noexcept -> bool { return !tcp.empty(); }
+        auto has_udp() const noexcept -> bool { return bool(udp); }
+        auto operator==(FinalMask const&) const noexcept -> bool = default;
+    };
     struct HttpUpgradeTransport {
         struct Header { std::string name, value; };
         std::string host, path = "/";
@@ -90,7 +97,7 @@ export namespace config {
         bool cert_hot_reload = false;
         std::optional<RealityServer> reality;
         std::optional<HttpChannelProfile> http_channel;
-        std::optional<net::finalmask::Config> finalmask;
+        std::optional<config::FinalMask> finalmask;
         std::optional<FallbackTarget> fallback;
         std::vector<std::pair<std::string, FallbackTarget>> fallback_for_alpn;
     };
@@ -120,7 +127,7 @@ export namespace config {
         std::string certificate_provider, ech_key_file;
         bool cert_hot_reload = false;
         ListenOptions listen{};
-        std::optional<net::finalmask::Config> finalmask;
+        std::optional<config::FinalMask> finalmask;
         PluginSpec plugin;
         std::vector<std::string> principals;
     };

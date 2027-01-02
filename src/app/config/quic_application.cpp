@@ -7,7 +7,7 @@ import platform.ip_address;
 namespace config {
     using namespace kdl;
     auto parse_plugin_spec(Node&, std::optional<PluginSpec>&) -> std::expected<void, std::string>;
-    auto parse_finalmask(Node const&) -> std::expected<net::finalmask::Config, std::string>;
+    auto parse_finalmask(Node const&) -> std::expected<config::FinalMask, std::string>;
     auto parse_tcp_dial_option(Node const&, TcpSocketOptions&) -> std::expected<bool, std::string>;
     auto parse_quic_tls_block(Node const&, std::string&, std::string&, TlsKeyExchange&, TlsFingerprint&,
         QuicEchOptions&, std::vector<std::array<std::uint8_t, 32>>&, std::string_view,

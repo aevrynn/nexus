@@ -33,7 +33,7 @@ namespace relay::tls_dial {
 
     public:
         [[nodiscard]] static auto load(config::TcpProxyTls const& source, std::string_view default_alpn,
-                                       net::finalmask::Config const* mask = nullptr)
+                                       config::FinalMask const* mask = nullptr)
             -> std::expected<AuthenticatedProfile, std::string> {
             if (!source.reality || source.server_name.empty() || !source.ca_file.empty() ||
                 source.ech.dns || !source.ech.config_file.empty() || !source.certificate_sha256.empty() ||

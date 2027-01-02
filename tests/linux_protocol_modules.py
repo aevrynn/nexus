@@ -354,6 +354,21 @@ routing {{ final "direct"; }}
         port = free_port(socket.SOCK_STREAM)
         await verify(binary, kind, outbound_config(kind, port, secret, user_id, cert), port)
 
+    port = free_port(socket.SOCK_STREAM)
+    text = outbound_config("tuic", port, secret, user_id, cert)
+    text = text.replace('    outbound "remote" type="tuic" {', """
+    outbound "remote" type="tuic" {
+        finalmask { udp { header type="dtls"; } }
+""")
+    tuic = root / "nxd-tuic.so"
+    tuic.symlink_to(binary.with_name(tuic.name).resolve())
+    try:
+        await reject(root / "nxd", cfg, text, "nxd-finalmask.so", "check")
+    finally:
+        tuic.unlink()
+    async with running(binary, cfg, port) as pid:
+        loaded(pid, "nxd-finalmask.so", "nxd-tuic.so")
+
     for file in ("private", "peer"):
         path = root / file
         path.write_bytes(base64.b64encode(os.urandom(32)))

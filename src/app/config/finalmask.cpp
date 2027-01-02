@@ -38,7 +38,7 @@ namespace config {
             return out;
         }
 
-        auto parse_tcp_mask(Node const& item, net::finalmask::Config& out) -> std::expected<void, std::string> {
+        auto parse_tcp_mask(Node const& item, config::FinalMask& out) -> std::expected<void, std::string> {
             if (item.name == "fragment") {
                 if (item.tag || !item.arguments.empty() || !item.children.empty())
                     return error("invalid finalmask tcp fragment");
@@ -109,92 +109,12 @@ namespace config {
             return error("unsupported finalmask tcp mask: ", item.name);
         }
 
-        auto parse_udp_mask(Node const& item, net::finalmask::Config& out) -> std::expected<void, std::string> {
-            if (item.name == "header") {
-                auto type = text_property(item, "type");
-                if (item.tag || !item.arguments.empty() || !item.children.empty() || !type)
-                    return error("invalid finalmask udp header");
-                net::finalmask::UdpHeaderConfig cfg{};
-                if (*type == "dtls") cfg.kind = net::finalmask::UdpHeaderKind::dtls;
-                else if (*type == "srtp") cfg.kind = net::finalmask::UdpHeaderKind::srtp;
-                else if (*type == "utp") cfg.kind = net::finalmask::UdpHeaderKind::utp;
-                else if (*type == "wechat-video") cfg.kind = net::finalmask::UdpHeaderKind::wechat_video;
-                else if (*type == "wireguard") cfg.kind = net::finalmask::UdpHeaderKind::wireguard;
-                else if (*type == "dns") {
-                    cfg.kind = net::finalmask::UdpHeaderKind::dns;
-                    if (auto dom = text_property(item, "domain")) {
-                        if (!endpoint_name(*dom)) return error("invalid finalmask dns header domain");
-                        cfg.dns_domain = *dom;
-                    }
-                } else return error("unsupported finalmask udp header type: ", *type);
-                out.udp.push_back({net::finalmask::UdpMaskKind::header, std::move(cfg), {}, {}});
-                return {};
-            }
-            if (item.name == "salamander") {
-                auto pw = text_property(item, "password");
-                auto file = text_property(item, "password-file");
-                if (item.tag || !item.arguments.empty() || !item.children.empty() || (bool(pw) == bool(file)))
-                    return error("finalmask salamander requires exactly one of password or password-file");
-                net::finalmask::UdpSalamanderConfig cfg{};
-                if (pw) {
-                    if (pw->size() < 4 || pw->size() > 1024) return error("finalmask salamander password must be 4..1024 bytes");
-                    cfg.password = *pw;
-                } else {
-                    if (!absolute_path(*file)) return error("finalmask salamander password-file must be absolute");
-                    cfg.password_file = *file;
-                }
-                out.udp.push_back({net::finalmask::UdpMaskKind::salamander, {}, std::move(cfg), {}});
-                return {};
-            }
-            if (item.name == "noise") {
-                if (item.tag || !item.arguments.empty() || item.children.empty())
-                    return error("finalmask udp noise requires at least one packet child");
-                net::finalmask::UdpNoiseConfig cfg{};
-                if (auto rs = text_property(item, "reset-s")) {
-                    auto r = parse_u32_range(*rs, 86400);
-                    if (!r) return error("invalid finalmask noise reset-s range");
-                    cfg.reset_seconds = *r;
-                }
-                for (auto const& pkt : item.children) {
-                    if (pkt.name != "packet" || pkt.tag || !pkt.arguments.empty() || !pkt.children.empty())
-                        return error("invalid finalmask noise packet");
-                    net::finalmask::UdpNoiseItem ni{};
-                    if (auto hex = text_property(pkt, "hex")) {
-                        auto b = parse_hex_vec(*hex);
-                        if (!b) return error("invalid finalmask noise packet hex");
-                        ni.fixed = std::move(*b);
-                    } else if (auto str = text_property(pkt, "str")) {
-                        if (str->empty() || str->size() > 1400) return error("invalid finalmask noise packet str");
-                        ni.fixed.assign(str->begin(), str->end());
-                    } else if (auto rnd = text_property(pkt, "rand")) {
-                        auto r = parse_u32_range(*rnd, 1400);
-                        if (!r || r->to == 0) return error("invalid finalmask noise packet rand range");
-                        ni.rand_len = *r;
-                    } else return error("finalmask noise packet requires hex, str or rand");
-                    if (auto br = text_property(pkt, "byte-range")) {
-                        auto r = parse_u32_range(*br, 255);
-                        if (!r) return error("invalid finalmask noise packet byte-range");
-                        ni.byte_min = static_cast<std::uint8_t>(r->from);
-                        ni.byte_max = static_cast<std::uint8_t>(r->to);
-                    }
-                    if (auto dl = text_property(pkt, "delay-ms")) {
-                        auto r = parse_u32_range(*dl, 10000);
-                        if (!r) return error("invalid finalmask noise packet delay-ms");
-                        ni.delay_ms = *r;
-                    }
-                    cfg.items.push_back(std::move(ni));
-                }
-                out.udp.push_back({net::finalmask::UdpMaskKind::noise, {}, {}, std::move(cfg)});
-                return {};
-            }
-            return error("unsupported finalmask udp mask: ", item.name);
-        }
     }
 
-    [[gnu::cold]] auto parse_finalmask(Node const& node) -> std::expected<net::finalmask::Config, std::string> {
+    [[gnu::cold]] auto parse_finalmask(Node const& node) -> std::expected<config::FinalMask, std::string> {
         if (node.tag || !node.arguments.empty() || !node.properties.empty() || node.children.empty())
             return error("invalid finalmask block");
-        net::finalmask::Config cfg;
+        config::FinalMask cfg;
         bool tcp_seen = false, udp_seen = false;
         for (auto const& sec : node.children) {
             if (sec.name == "tcp") {
@@ -206,8 +126,7 @@ namespace config {
             } else if (sec.name == "udp") {
                 if (udp_seen || sec.tag || !sec.arguments.empty() || !sec.properties.empty() || sec.children.empty())
                     return error("invalid finalmask udp block");
-                for (auto const& item : sec.children)
-                    if (auto ok = parse_udp_mask(item, cfg); !ok) return std::unexpected(std::move(ok.error()));
+                cfg.udp = kdl::OptionBlock(sec.children);
                 udp_seen = true;
             } else return error("unsupported finalmask section: ", sec.name);
         }

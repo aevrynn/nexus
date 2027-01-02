@@ -37,7 +37,7 @@ namespace relay::plugin {
 
 #if defined(NEXUS_PLUGIN_TLS) || defined(NEXUS_PLUGIN_QUIC) || defined(MCPP_FEATURE_TLS_DIAL)
     auto load_tls(TlsSettings const& tls_cfg, std::string_view default_alpn,
-                  std::optional<std::uint16_t> limit, net::finalmask::Config const* mask)
+                  std::optional<std::uint16_t> limit, config::FinalMask const* mask)
         -> std::expected<tls::ShapedClientProfile, std::string> {
 
         std::vector<std::string_view> custom_protocols;

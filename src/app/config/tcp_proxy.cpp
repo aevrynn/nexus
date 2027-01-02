@@ -5,7 +5,7 @@ import glaze;
 
 namespace config {
     auto parse_reality_client(kdl::Node const&) -> std::expected<RealityClient, std::string>;
-    auto parse_finalmask(kdl::Node const&) -> std::expected<net::finalmask::Config, std::string>;
+    auto parse_finalmask(kdl::Node const&) -> std::expected<config::FinalMask, std::string>;
     auto parse_stream_transport(glaze::KdlNode const&, bool)
         -> std::expected<std::variant<HttpUpgradeTransport, HttpTunnelTransport, HttpChannelProfile>, std::string>;
     auto parse_outbound_multiplex(kdl::Node const&) -> std::expected<MultiplexConfig, std::string>;

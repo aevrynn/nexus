@@ -6,7 +6,7 @@ version = "0.1.0"
 # descriptors. The default host and its tests stay independent of plugins.
 [dependencies]
 nexus = { path = "../..", features = ["vless", "snell", "masque-core", "trojan", "anytls", "wireguard"] }
-net-core = { path = "../../src/net/core", features = ["http3-datagram-wire"] }
+net-core = { path = "../../src/net/core", features = ["http3-datagram-wire", "datagram-driver"] }
 protocols = { path = "../../src/protocols", features = ["plugin-keys"] }
 relay-runtime = { path = "../../src/relay" }
 
@@ -14,7 +14,7 @@ relay-runtime = { path = "../../src/relay" }
 ss-relay = ["nexus/ss2022"]
 
 [build]
-sources = []
+sources = ["finalmask_udp_fixture.cppm"]
 
 [test]
 discover = [

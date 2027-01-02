@@ -61,7 +61,7 @@ export namespace relay::plugin {
               tls_fragment(cfg.tls_fragment), alpn(cfg.alpn) {}
     };
     auto load_tls(TlsSettings const&, std::string_view default_alpn = {},
-                  std::optional<std::uint16_t> limit = {}, net::finalmask::Config const* mask = nullptr)
+                  std::optional<std::uint16_t> limit = {}, config::FinalMask const* mask = nullptr)
         -> std::expected<tls::ShapedClientProfile, std::string>;
 #endif
 #ifdef NEXUS_PLUGIN_QUIC

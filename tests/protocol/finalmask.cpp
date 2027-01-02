@@ -289,7 +289,7 @@ routing { final "vless-fm" }
         auto parsed = config::parse_kdl(kdl);
         if (!parsed || parsed->tcp_proxy_outbounds.size() != 1 || !parsed->tcp_proxy_outbounds[0].config.finalmask) return 24;
         auto const& f = *parsed->tcp_proxy_outbounds[0].config.finalmask;
-        if (f.tcp.size() != 2 || f.udp.size() != 4 || !f.tcp[1].fragment.tls_hello_only || f.tcp[1].fragment.max_split != 8) return 25;
+        if (f.tcp.size() != 2 || f.udp.nodes().size() != 4 || !f.tcp[1].fragment.tls_hello_only || f.tcp[1].fragment.max_split != 8) return 25;
     }
 
     // 4. Real loopback TCP tests (tlshello record split + stacked header/fragment chain).

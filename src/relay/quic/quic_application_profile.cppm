@@ -3,13 +3,10 @@ module;
 export module relay.quic_application_profile;
 import std;
 import config;
-import crypto;
-import net.finalmask_config;
-import net.finalmask_udp;
+import relay.datagram_transform;
 import quic.transport_options;
 import ngtcp2;
 import relay.quic_role_binding;
-import rulefile;
 
 export namespace relay::quic_app {
     using Clock = std::chrono::steady_clock;
@@ -28,19 +25,12 @@ export namespace relay::quic_app {
     // all worker-local drivers, application objects and paths have drained.
     struct Binding : RoleBinding {
         quic::TransportOptions transport;
-        std::vector<net::finalmask::UdpMaskEntry> masks;
+        datagram_transform::Profile mask;
         std::size_t overhead{};
         bool server{};
 
         Binding() = default;
         explicit Binding(RoleBinding&& role) noexcept : RoleBinding(std::move(role)) {}
-        ~Binding() {
-            for (auto& mask : masks) {
-                auto& key = mask.salamander.password;
-                if (!key.empty()) crypto::cleanse({reinterpret_cast<Byte*>(key.data()), key.size()});
-            }
-        }
-
         [[nodiscard]] auto alpn(this Binding const& self) noexcept -> std::string_view {
             return {self.settings.alpn.data, self.settings.alpn.size};
         }
@@ -67,7 +57,7 @@ export namespace relay::quic_app {
             return load(outbound.plugin, false, outbound.finalmask ? &*outbound.finalmask : nullptr);
         }
         [[nodiscard]] static auto load(config::PluginSpec const& spec, bool server,
-                                       net::finalmask::Config const* mask)
+                                       config::FinalMask const* mask)
             -> std::expected<std::unique_ptr<Binding>, std::string> {
             auto const role = server ? NX_INBOUND : NX_OUTBOUND;
             auto prepared = RoleBinding::prepare(spec, role);
@@ -114,17 +104,10 @@ export namespace relay::quic_app {
             if (s.max_sessions) t.max_sessions = s.max_sessions;
             binding->overhead = s.prefix;
             if (mask && mask->has_udp()) {
-                binding->masks = mask->udp;
-                for (auto& entry : binding->masks) {
-                    auto& key = entry.salamander;
-                    if (entry.kind != net::finalmask::UdpMaskKind::salamander || key.password_file.empty()) continue;
-                    auto password = rulefile::read_password_file(key.password_file);
-                    if (!password) return std::unexpected(password.error());
-                    key.password = std::move(*password);
-                }
-                auto pipe = net::finalmask::UdpMaskPipeline::create(binding->masks);
-                if (!pipe) return std::unexpected(pipe.error());
-                binding->overhead += pipe->overhead_bytes();
+                auto transform = datagram_transform::Profile::load("module:finalmask", mask->udp);
+                if (!transform) return std::unexpected(std::move(transform.error()));
+                binding->overhead += transform->overhead();
+                binding->mask = std::move(*transform);
             }
             if (binding->overhead > 300 || !t.valid(binding->overhead) ||
                 !Profile::settings(t, binding->overhead))

@@ -5,6 +5,9 @@ NX_MODULE(anytls)
 #ifdef MCPP_FEATURE_DERP_SERVER
 NX_MODULE(derp)
 #endif
+#ifdef MCPP_FEATURE_FINALMASK
+NX_MODULE(finalmask)
+#endif
 #ifdef MCPP_FEATURE_GRPC
 NX_MODULE(grpc)
 #endif

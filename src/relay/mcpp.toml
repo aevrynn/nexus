@@ -48,7 +48,8 @@ protocol-modules = ["protocols/protocol-modules"]
 default = ["request-standard"]
 quic-role-binding = { sources = ["quic/quic_role_binding.cppm"] }
 quic-worker = { sources = ["quic/quic_worker.cppm", "quic/quic_listener_workers.cppm", "quic/quic_listener_workers.cpp"] }
-quic-application = { implies = ["quic-role-binding", "net-core/quic-native-memory", "net-core/quic-shared-port", "net-core/quic-tls-client", "net-core/finalmask"], sources = [
+datagram-transform = { implies = ["protocols/finalmask", "net-core/datagram-driver"], sources = ["udp/datagram_transform.cppm"] }
+quic-application = { implies = ["datagram-transform", "quic-role-binding", "net-core/quic-native-memory", "net-core/quic-shared-port", "net-core/quic-tls-client"], sources = [
     "quic/quic_application_profile.cppm", "quic/quic_application_wire.cppm", "quic/quic_application_buffer.cppm",
     "quic/quic_application_stream.cppm", "quic/quic_application_gateway.cppm", "quic/quic_application_gateway.cpp",
     "quic/quic_application_events.cpp", "quic/quic_application_http.cpp", "quic/quic_application.cppm",

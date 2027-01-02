@@ -133,6 +133,13 @@ platforms = ["linux", "android", "windows"]
 dependencies = ["plugin.sdk.bytes", "plugin.sdk.http_fields"]
 type.websocket = { transport = ["vless", "vless-client", "trojan", "trojan-client", "anytls", "anytls-client", "derp-server", "tailscale", "netbird"] }
 
+[module.finalmask]
+family = "transport"
+feature = "finalmask"
+platforms = ["linux", "android", "windows"]
+dependencies = ["plugin.sdk.bytes"]
+type.finalmask = { transport = ["tuic", "tuic-client", "hy2-cli", "hy2-client"] }
+
 [module.xhttp]
 family = "transport"
 feature = "xhttp"

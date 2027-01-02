@@ -74,7 +74,7 @@ state = { implies = ["state-core"], sources = [
 memory-budget = { sources = ["../../base/memory/budget.cppm", "../../base/memory/watchdog.cppm", "../../base/memory/watchdog.cpp", "../../base/memory/watchdog_linux.cpp", "../../base/memory/watchdog_darwin.cpp", "../../base/memory/watchdog_other.cpp", "../../base/memory/watchdog_windows.cpp"] }
 
 unified-stream = { sources = ["../socket/unified_stream.cppm"] }
-finalmask = { implies = ["datagram-driver"], sources = ["../transport/finalmask/tcp_mask.cppm", "../transport/finalmask/udp_mask.cppm"] }
+finalmask = { sources = ["../transport/finalmask/tcp_mask.cppm"] }
 stream-framing = { sources = ["../socket/framed_stream.cppm"] }
 datagram-driver = { sources = ["../socket/udp_rebind.cppm", "../socket/datagram_driver_io.cppm", "../socket/datagram_driver.cppm", "../socket/datagram_driver_posix.cpp", "../socket/datagram_driver_windows.cpp", "../socket/datagram_driver_gro_linux.cpp", "../socket/datagram_driver_gro_other.cpp"] }
 udp-direct = { sources = ["../socket/udp_direct.cpp", "../socket/udp_direct.cppm"] }

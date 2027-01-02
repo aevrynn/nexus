@@ -3,7 +3,7 @@ module;
 export module relay.quic_application_wire;
 import std;
 import relay.quic_application_profile;
-import net.finalmask_udp;
+import relay.datagram_transform;
 import net.datagram_driver;
 import quic.datagram_port;
 import corosio;
@@ -15,9 +15,7 @@ export namespace relay::quic_app {
     class Wire {
         using Time = net::DatagramClock::time_point;
         Binding const& binding_;
-        Port& raw_;
-        net::finalmask::UdpMaskPipeline pipeline_;
-        net::finalmask::FinalMaskDatagramPort<Port> masked_;
+        datagram_transform::PortWrapper<Port> masked_;
         std::uint16_t primary_{}, active_{};
         Time next_{};
 
@@ -36,18 +34,14 @@ export namespace relay::quic_app {
         }
     public:
         using Failure = typename Port::Failure;
-        Wire(Port& port, Binding const& binding) : binding_(binding), raw_(port), masked_(port, pipeline_) {}
+        Wire(Port& port, Binding const& binding) : binding_(binding), masked_(port, binding.mask) {}
 
         [[nodiscard]] auto initialize(this Wire& self, std::uint16_t primary) -> std::expected<void, std::string> {
             if (self.binding_.settings.path_selection) {
                 self.primary_ = primary;
                 self.advance(net::DatagramClock::now());
             }
-            if (!self.binding_.masks.empty()) {
-                auto mask = net::finalmask::UdpMaskPipeline::create(self.binding_.masks);
-                if (!mask) return std::unexpected(mask.error());
-                self.pipeline_ = std::move(*mask);
-            }
+            if (!self.masked_.open()) return std::unexpected("cannot open datagram transform");
             return {};
         }
         auto request_stop(this Wire& self) noexcept -> void { self.masked_.request_stop(); }
@@ -79,7 +73,6 @@ export namespace relay::quic_app {
                     return {};
                 bytes = bytes.subspan(n);
             }
-            if (binding.masks.empty()) return self.raw_.receive(peer, bytes, now);
             return self.masked_.receive(peer, bytes, now);
         }
         auto output(this Wire& self, std::span<Byte> bytes, Time now)
@@ -87,8 +80,7 @@ export namespace relay::quic_app {
             auto const& binding = self.binding_;
             auto n = binding.settings.prefix;
             if (n > bytes.size()) return std::unexpected(Failure{quic::DatagramPortError::invalid_output});
-            auto result = binding.masks.empty() ? self.raw_.output(bytes.subspan(n), now)
-                                                : self.masked_.output(bytes.subspan(n), now);
+            auto result = self.masked_.output(bytes.subspan(n), now);
             if (n && result && *result) {
                 (**result).size += n;
                 if (binding.factory->transform(binding.configuration(), 1, bytes.data(), (**result).size))

@@ -81,7 +81,7 @@ export namespace config {
         std::optional<std::size_t> bootstrap_index, detour_index;
         TcpSocketOptions tcp_options;
         QuicEchOptions ech;
-        utility::IndirectOptional<net::finalmask::Config> finalmask;
+        utility::IndirectOptional<config::FinalMask> finalmask;
         PluginSpec plugin;
         bool udp = true;
         auto operator==(QuicAppOutbound const&) const -> bool = default;
@@ -99,7 +99,7 @@ export namespace config {
         std::size_t native_bytes=8*1024*1024;
         std::optional<TcpProxyTls> tls;
         std::optional<PluginSpec> plugin;
-        utility::IndirectOptional<net::finalmask::Config> finalmask;
+        utility::IndirectOptional<config::FinalMask> finalmask;
         utility::IndirectOptional<HttpChannelProfile> http_channel;
         std::optional<MultiplexConfig> multiplex;
         utility::IndirectOptional<HttpTunnelTransport> http_tunnel;

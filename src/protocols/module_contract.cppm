@@ -5,6 +5,7 @@ module;
 #include "../../include/nexus/protocol_control.h"
 #include "../../include/nexus/protocol_control_http.h"
 #include "../../include/nexus/protocol_endpoint.h"
+#include "../../include/nexus/protocol_datagram_transform.h"
 #include "../../include/nexus/protocol_http_channel.h"
 #include "../../include/nexus/protocol_http_record.h"
 #include "../../include/nexus/protocol_http_upgrade.h"
@@ -151,19 +152,22 @@ namespace relay::contract {
         auto* upgrade = nx_protocol_http_upgrade(api);
         auto* frames = nx_protocol_websocket(api);
         auto* ws_handshake = nx_protocol_websocket_upgrade(api);
+        auto* datagram = nx_protocol_datagram_transform(api);
         if (api->capabilities & NX_TRANSPORT) {
-            if (api->capabilities != NX_TRANSPORT || (!channel && !tunnel && !upgrade && !frames) ||
+            auto* datagram = nx_protocol_datagram_transform(api);
+        if (api->capabilities != NX_TRANSPORT || (!channel && !tunnel && !upgrade && !frames && !datagram) ||
                 (frames && (!nx_websocket_valid(frames) || !nx_websocket_upgrade_valid(ws_handshake))) ||
                 (ws_handshake && !frames) ||
+                (datagram && !nx_datagram_transform_valid(datagram)) ||
                 (upgrade && !nx_http_upgrade_valid(upgrade)) ||
                 (channel && !nx_http_channel_valid(channel)) || (record && !nx_http_record_valid(record)) || (tunnel && !nx_http_tunnel_valid(tunnel)) ||
                 api->open || api->handshake || api->encode || api->decode || api->close ||
                 api->service || api->stream || api->transport || api->records ||
                 api->release || api->resource || api->lifecycle || api->result || api->principal)
-                return "invalid HTTP transport ABI";
+                return "invalid transport plugin ABI";
             return {};
-        } else if (channel || record || tunnel || upgrade || frames || ws_handshake) {
-            return "HTTP transport capability requires a transport descriptor";
+        } else if (channel || record || tunnel || upgrade || frames || ws_handshake || datagram) {
+            return "transport capability requires a transport descriptor";
         }
         if (auto* factory = nx_protocol_configure(api); factory && !nx_configure_valid(factory))
             return "invalid configuration factory ABI";
