@@ -21,23 +21,12 @@ namespace relay::http_channel {
         CarrierDns dns_;
         Connection connection_;
         std::optional<Channel> channel_;
-        std::vector<http2::StreamTicket> retired_{};
         capy::async_event ready_;
         std::shared_ptr<std::atomic<std::size_t>> tasks_;
         bool connecting_ = true, stopped_ = false;
         std::uint16_t last_status_ = 0;
 
     public:
-        auto reap_streams() noexcept -> void {
-            if (retired_.empty()) return;
-            std::erase_if(retired_, [this](http2::StreamTicket const& ticket) noexcept {
-                auto state = channel_->response(ticket);
-                if (state && !state->closed && !channel_->failure()) return false;
-                auto result = channel_->release(ticket);
-                return !result || *result;
-            });
-        }
-
         using Ticket = http2::StreamTicket;
         Http2Carrier(Session& session, corosio::io_context& context, Peer const& peer,
                 std::optional<std::size_t> bootstrap, TcpSocketOptions const& options)
@@ -107,7 +96,6 @@ namespace relay::http_channel {
                 return http2::FieldView{xhttp::view(field.name), xhttp::view(field.value)};
             });
             while (!failed()) {
-                reap_streams();
                 auto stream = channel_->submit(fields, body);
                 if (stream) co_return *stream;
                 if (stream.error().error != http2::ClientError::limit) break;
@@ -151,10 +139,7 @@ namespace relay::http_channel {
             co_return false;
         }
         auto release(http2::StreamTicket stream) noexcept -> void {
-            auto released = channel_->release(stream);
-            if (released && !*released) {
-                try { retired_.push_back(stream); } catch (...) {}
-            }
+            channel_->abandon(stream);
         }
     };
 }

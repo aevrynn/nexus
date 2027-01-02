@@ -4,11 +4,7 @@ import std;
 import proxy.v5;
 import relay.plugin;
 import grpc.headers;
-import grpc.session;
-import grpc.stream;
-import grpc.multiplex;
-import grpc.multiplex_channel;
-import grpc.connection;
+import grpc.limits;
 import tls.profiles;
 import tls.connector;
 import net.connection_pool;
@@ -82,7 +78,7 @@ namespace relay::setup_grpc {
 
     class Tunnel : protected tcp_proxy_detail::StreamLayer {
         using Pool = Worker::Pool;
-        using Rpc = grpc_pool::Connection::Protocol::Stream;
+        using Rpc = grpc_pool::Rpc;
         using Adapted = transport_detail::GrpcByteStream<Rpc>;
         Session& session_;
         Worker& worker_;
@@ -100,16 +96,16 @@ namespace relay::setup_grpc {
             if (packets && !worker_.profile.udp) co_return TunnelConnectResult::failed;
             std::uint64_t skip_seq = 0;
             for (int attempt = 0; attempt < 2; ++attempt) {
-                bool reused = false;
-                auto acquired = co_await worker_.grpc.acquire(stop_, deadline, skip_seq, &reused);
-                if (!acquired || session_.closed || stop_.stop_requested())
-                    co_return !acquired ? acquired.error()
+                auto acquired = co_await worker_.grpc.acquire(stop_, deadline, skip_seq);
+                if (!acquired.lease || session_.closed || stop_.stop_requested())
+                    co_return !acquired.lease ? acquired.error
                         : (Clock::now() >= deadline ? TunnelConnectResult::timeout : TunnelConnectResult::failed);
-                lease_.emplace(std::move(*acquired));
-                auto& channel = *lease_->connection().protocol();
-                auto opened = channel.open();
+                lease_.emplace(std::move(*acquired.lease));
+                auto& connection = lease_->connection();
+                auto opened = worker_.grpc.open(connection);
                 if (opened) {
-                    rpc_.emplace(channel, *opened);
+                    auto const& spec = worker_.grpc.spec;
+                    rpc_.emplace(*connection.channel(), *opened, spec.request, worker_.grpc.records, spec.response);
                     adapted_.emplace(*rpc_, &session_);
                     Exchange handshake(*this, *worker_.profile.setup, *adapted_);
                     auto sent = co_await codec_->connect(endpoint, domain, packets, deadline, stop_.get_token(),
@@ -118,7 +114,7 @@ namespace relay::setup_grpc {
                         ready_ = true; guard.done = true; co_return TunnelConnectResult::connected;
                     }
                 }
-                if (attempt == 0 && reused && !session_.closed && !stop_.stop_requested() && Clock::now() < deadline &&
+                if (attempt == 0 && acquired.reused && !session_.closed && !stop_.stop_requested() && Clock::now() < deadline &&
                     (!opened || !lease_->connection().usable() || (rpc_ && rpc_->failure()))) {
                     codec_ = nullptr;
                     if (storage_) storage_->reset();

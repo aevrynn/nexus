@@ -128,7 +128,7 @@ namespace relay::http_channel {
         HttpPool(corosio::io_context& context, xhttp::MuxLimits limits, capy::async_event& maintenance, xhttp::Wire const& policy)
             : context_(context), mux_(limits, policy), maintenance_(maintenance) {}
         auto idle() const noexcept -> bool { return !live_ && retiring_.empty(); }
-        auto tick() noexcept -> void { sweep(Clock::now(), [](Slot& slot) { slot.carrier->reap_streams(); }); }
+        auto tick() noexcept -> void { sweep(Clock::now(), [](Slot&) {}); }
         auto reap(bool force = false) noexcept -> void {
             for (auto& slot : slots_) {
                 if (!slot) continue;

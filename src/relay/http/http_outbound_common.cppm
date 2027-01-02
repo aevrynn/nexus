@@ -3,6 +3,7 @@ module;
 module relay:http_outbound_common;
 import std;
 import :http_stream;
+import :http_connection_pool;
 import net.connection_pool;
 import net.operation_token;
 import platform.ip_address;
@@ -28,55 +29,6 @@ namespace relay::http_outbound {
 
     inline auto stream_timeout(http_stream::Profile const& profile, bool closing = false) noexcept -> std::chrono::milliseconds {
         return std::chrono::milliseconds(closing ? profile.plan.close_ms : profile.plan.io_ms);
-    }
-
-    template<class Conn>
-    struct HttpConnectionPool {
-        using Pool = net::ConnectionPool<Conn, true>;
-
-        OutboundContext env_;
-        Pool pool;
-        capy::async_mutex starting;
-        PoolReaper reaper_;
-        Conn* starting_conn = nullptr;
-        bool stopped = false;
-
-        HttpConnectionPool(OutboundContext const& env, std::size_t max_sessions, std::uint32_t rotation_ms, std::uint32_t idle_ms)
-            : env_(env),
-              pool(net::PoolOptions{.max_sessions = max_sessions, .min_idle = 0,
-                                    .idle_timeout = std::chrono::milliseconds(idle_ms), .max_leases = std::size_t{0},
-                                    .rotation_interval = std::chrono::milliseconds(rotation_ms)}) {}
-
-        auto environment() const noexcept -> OutboundContext const& { return env_; }
-        auto start_reaper() -> void { reaper_.start(env_.context,pool); }
-        auto stop() noexcept -> void {
-            stopped = true;
-            reaper_.stop();
-            if (auto* active = starting_conn) active->stop();
-            pool.stop();
-        }
-    };
-
-    template<class Worker>
-    auto acquire_pooled_connection(Worker& w, std::stop_source& caller_stop, Clock::time_point deadline,
-                                   std::uint64_t exclude_seq = 0)
-        -> capy::task<typename Worker::AcquireResult> {
-        using Result = typename Worker::AcquireResult;
-        if (w.stopped || caller_stop.stop_requested()) co_return Result{.error = TunnelConnectResult::failed};
-        if (Clock::now() >= deadline) co_return Result{.error = TunnelConnectResult::timeout};
-        w.pool.reap(Clock::now());
-        if (auto reused = w.pool.acquire(exclude_seq)) co_return Result{.lease = std::move(*reused), .reused = true};
-        auto wait = corosio::timeout(w.starting.scoped_lock(), deadline);
-        auto [lock_ec, lock] = co_await net::OperationToken(std::move(wait), caller_stop);
-        if (lock_ec || caller_stop.stop_requested() || w.stopped || Clock::now() >= deadline)
-            co_return Result{.error = Clock::now() >= deadline ? TunnelConnectResult::timeout : TunnelConnectResult::failed};
-        if (auto reused = w.pool.acquire(exclude_seq)) co_return Result{.lease = std::move(*reused), .reused = true};
-        w.pool.reap(Clock::now());
-        auto slot = w.pool.reserve();
-        if (!slot) co_return Result{.error = TunnelConnectResult::failed};
-        auto result = co_await w.dial(*slot, caller_stop, deadline);
-        if (result.lease) w.reaper_.added(w.pool.size());
-        co_return result;
     }
 
     template<class Worker, class Profile, class LeaseOpt, class StreamPtr, class FallbackFn = std::nullptr_t>

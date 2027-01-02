@@ -25,6 +25,7 @@ import :internal_decls;
 import :quic_ech;
 import :tls_dial;
 import :http_outbound_common;
+import :http_connection_pool;
 
 namespace relay::http_outbound {
     class H2TlsConnector {
@@ -72,9 +73,9 @@ namespace relay::http_outbound {
 
     struct H2Profile;
 
-    struct H2Worker : HttpConnectionPool<http_stream::OwnedH2Connection<H2TlsConnector>> {
+    struct H2Worker : HttpConnectionPool<http_stream::ConnectH2Connection<H2TlsConnector>> {
         using Connector = H2TlsConnector;
-        using Conn = http_stream::OwnedH2Connection<Connector>;
+        using Conn = http_stream::ConnectH2Connection<Connector>;
         using Base = HttpConnectionPool<Conn>;
         using Pool = typename Base::Pool;
 

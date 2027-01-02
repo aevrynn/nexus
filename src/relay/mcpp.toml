@@ -74,10 +74,10 @@ http3-datagram-port = { implies = ["quic-role-binding", "net-core/http3-datagram
 http3-datagram-listener = { implies = ["quic-worker", "http3-datagram-port", "net-core/quic-retry", "net-core/quic-tls-server"], sources = ["http3_datagrams/listener.cppm", "http3_datagrams/forward.cppm"] }
 masque-outbound = { implies = ["protocols/masque-client", "http3-datagram-port", "quic-ech", "l3-tunnel", "net-core/http3-client-profile", "net-core/quic-tls-client", "lower-packet-stream"], defines = ["NEXUS_ENABLE_MASQUE_OUTBOUND"], sources = ["http3_datagrams/profile.cppm", "http3_datagrams/profile.cpp", "http3_datagrams/client.cppm", "http3_datagrams/pool.cppm", "http3_datagrams/ip_tunnel.cppm", "http3_datagrams/outbound.cpp"] }
 quic-ech = { implies = ["net-core/tls"], sources = ["quic/quic_ech.cppm", "quic/quic_ech.cpp"] }
-transport-helpers = { implies = ["net-core/websocket", "net-core/grpc-tls"], sources = ["transport/transport_helpers.cppm"] }
+transport-helpers = { implies = ["net-core/websocket", "http-record-io"], sources = ["transport/transport_helpers.cppm"] }
 tls-dial = { implies = ["net-core/reality-client"], sources = ["transport/tls_dial.cppm", "transport/reality_client.cppm"] }
 transport-workers = { implies = ["net-core/unified-stream"], sources = ["transport/transport_workers.cppm"] }
-grpc-pool = { implies = ["protocols/grpc", "tls-dial", "quic-ech", "net-core/grpc-tls", "transport-workers"], sources = ["transport/grpc_pool.cppm"] }
+grpc-pool = { implies = ["protocols/grpc", "tls-dial", "quic-ech", "http-h2-connection", "transport-helpers", "transport-workers"], sources = ["transport/grpc_client.cppm", "transport/grpc_pool.cppm"] }
 l3-mux = { sources = ["l3/l3_mux.cppm", "l3/l3_mux.cpp"] }
 l3-tunnel = { implies = ["l3-mux"], sources = ["l3/l3_tunnel.cppm"] }
 vpn-protection = { sources = ["endpoints/vpn_protection.cppm"] }
@@ -99,9 +99,12 @@ host-dns = { sources = ["endpoints/host_dns_types.cppm", "endpoints/resolved_dns
 ssh = ["protocols/ssh", "multiplex-client"]
 quic-retry-inbound = { implies = ["net-core/quic-retry", "net-core/quic-tls-server"], sources = ["quic/quic_retry_inbound.cppm"] }
 naive-outbound = ["http-stream", "protocols/naive-client"]
+http-record-io = { implies = ["net-core/tls", "net-core/http2-client"], sources = ["http/http_record_io.cppm"] }
+http-connection-pool = { sources = ["http/http_connection_pool.cppm"] }
+http-h2-connection = { implies = ["http-connection-pool", "net-core/http2-client", "net-core/tls"], sources = ["http/http_h2_connection.cppm"] }
 http-h2-stream-io = { implies = ["net-core/http2-server"], sources = ["http/http_h2_stream_io.cppm"] }
 http-h3-stream-io = { sources = ["http/http_h3_stream_io.cppm"] }
-http-stream = { implies = ["http-h3-stream-io", "tls-dial", "transport-workers", "lower-packet-stream", "quic-ech", "net-core/http2-client", "net-core/http3-client-profile", "net-core/http3-datagram", "net-core/http3-stream-table", "net-core/quic-shared-port", "net-core/quic-native-memory"], defines = ["NEXUS_HTTP_STREAM"], sources = [
+http-stream = { implies = ["http-h2-connection", "http-h3-stream-io", "tls-dial", "transport-workers", "lower-packet-stream", "quic-ech", "net-core/http2-client", "net-core/http3-client-profile", "net-core/http3-datagram", "net-core/http3-stream-table", "net-core/quic-shared-port", "net-core/quic-native-memory"], defines = ["NEXUS_HTTP_STREAM"], sources = [
     "http/http_stream.cppm", "http/http_stream.cpp", "http/http_h2_connect.cppm", "http/http_h3_connect.cppm",
     "http/http_h3_client.cppm", "http/http_outbound_common.cppm", "http/http_outbound_h3.cppm",
     "http/http_outbound_h2.cppm", "http/http_modern_outbound.cpp"
@@ -135,7 +138,7 @@ keyed-listener = { implies = ["mux-inbound", "packet-routing"], sources = ["plug
 multiplex-session = { sources = ["mux/multiplex_session.cppm", "mux/multiplex_session.cpp"] }
 multiplex-client = { implies = ["multiplex-session", "transport-workers"], sources = ["mux/multiplex_client.cppm", "mux/multiplex_pool.cppm", "mux/multiplex_client.cpp"] }
 setup-grpc = { implies = ["http-connect-tls", "grpc-pool", "multiplex-client"], sources = ["transport/setup_grpc.cppm", "mux/multiplex_tls.cppm"] }
-stream-admission = { implies = ["setup-grpc", "mux-inbound", "packet-routing", "net-core/reality"], sources = [
+stream-admission = { implies = ["setup-grpc", "http-h2-stream-io", "mux-inbound", "packet-routing", "net-core/reality"], sources = [
     "listener/stream_admission.cppm", "listener/stream_admission.cpp", "listener/stream_admission_grpc.cpp", "listener/stream_listener.cpp",
     "mux/multiplex_inbound.cpp", "transport/reality_tcp_server.cppm"
 ] }

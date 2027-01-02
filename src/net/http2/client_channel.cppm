@@ -23,8 +23,14 @@ export namespace http2 {
             static auto input_complete(Client const& client) noexcept -> bool{return client.draining()&&client.all_closed()&&!client.failure();}
             static auto finish_after_drain(Client const& client) noexcept -> bool{return input_complete(client);}
             static auto output_failure(Client const& client) noexcept -> std::optional<Failure>{return client.failure();}
+            template<class Driver>
+            static auto before_close(Driver& driver) noexcept -> void {
+                driver.shorten(DriverClock::now() + std::chrono::seconds(10));
+            }
             static auto on_stop(Client& client,Failure reason) noexcept -> void{client.cancel(reason);}
             template<class Driver>static auto after_receive(Driver&) noexcept -> void{}
+            template<class Driver>
+            static auto after_write(Driver& driver) noexcept -> void { driver.protocol().written(); }
         };
     }
     // run() owns the only lower reader/writer. Application tasks use synchronous
@@ -50,6 +56,7 @@ export namespace http2 {
         auto drained() const noexcept -> bool{return driver_.drained();}
         [[nodiscard]] auto available() const noexcept -> bool{return driver_.protocol().available();}
         auto failure() const noexcept -> std::optional<ClientFailure>{return driver_.failure();}
+        auto draining() const noexcept -> bool { return driver_.protocol().draining() || driver_.failure(); }
         auto goaway() const noexcept -> std::optional<Goaway>{return driver_.protocol().goaway();}
         auto submit(std::span<FieldView const> fields,BodyView body={}) {
             auto result=driver_.protocol().submit(fields,body);
@@ -60,11 +67,13 @@ export namespace http2 {
         auto consume(StreamTicket ticket,std::size_t count){auto result=driver_.protocol().consume(ticket,count);if(count||!result)driver_.wake();return result;}
         auto reset(StreamTicket ticket,std::uint32_t code=nghttp2::NGHTTP2_CANCEL){return changed(driver_.protocol().reset(ticket,code));}
         auto release(StreamTicket ticket){return changed(driver_.protocol().release(ticket));}
+        auto abandon(StreamTicket ticket) noexcept -> void { driver_.protocol().abandon(ticket); driver_.wake(); }
         auto shutdown(){return changed(driver_.protocol().shutdown());}
         auto tx_consumed(StreamTicket ticket){return driver_.protocol().tx_consumed(ticket);}
         auto response(StreamTicket ticket){return driver_.protocol().response(ticket);}
         auto peek(StreamTicket ticket){return driver_.protocol().peek(ticket);}
         auto peek_segments(StreamTicket ticket) { return driver_.protocol().peek_segments(ticket); }
+        auto writes_flushed(StreamTicket ticket) noexcept { return driver_.protocol().writes_flushed(ticket); }
         auto output_drained() const noexcept -> bool { return driver_.output_drained(); }
     };
 }

@@ -196,7 +196,7 @@ sources = [
     "../transport/xhttp/config.cppm", "../transport/xhttp/wire.cppm",
     "../transport/finalmask/config.cppm",
     "../transport/httpupgrade/httpupgrade.cppm", "../transport/httpupgrade/stream.cppm",
-    "../transport/grpc/headers.cppm",
+    "../transport/grpc/headers.cppm", "../transport/grpc/limits.cppm",
     "../transport/mux/stream.cppm", "../transport/mux/smux_wire.cppm", "../transport/mux/sing_wire.cppm", "../transport/mux/smux_streams.cppm", "../transport/mux/smux_session.cppm",
     "../socket/udp_socket.cppm", "../socket/udp_domain_cache.cppm", "../socket/udp_dial.cppm", "../socket/udp_dial.cpp", "../socket/udp_connect.cppm", "../socket/udp_route.cppm", "../socket/udp_route.cpp", "../socket/packet_channel.cppm", "../socket/datagram_frame.cppm", "../socket/datagram_frame.cpp", "../socket/ordered_datagram.cppm",
     "../socket/udp_authorization.cppm", "../socket/principal_bytes.cppm", "../socket/stream_views.cppm", "../socket/stream_relay.cppm", "../socket/happy_eyeballs.cppm", "../socket/tcp_connect_plan.cppm", "../socket/tcp_network_snapshot.cpp", "../socket/tcp_connect_attempts.cppm", "../socket/tcp_connect.cppm", "../socket/tcp_fast_open.cppm", "../socket/connection_pool.cppm", "../socket/operation_token.cppm",

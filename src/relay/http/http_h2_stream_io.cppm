@@ -29,6 +29,8 @@ namespace relay::http_stream {
         }
         template<class Driver>
         static auto after_receive(Driver&) noexcept -> void {}
+        template<class Driver>
+        static auto after_write(Driver& driver) noexcept -> void { driver.protocol().written(); }
     };
 
     template<class Lower>
@@ -73,7 +75,7 @@ namespace relay::http_stream {
             return send_borrowed({bytes, end_stream}, until);
         }
 
-        auto send_borrowed(http2::BodyView data, H2Deadline until) -> capy::task<bool> {
+        auto send_borrowed(http2::BodyView data, H2Deadline until, bool await_flush = false) -> capy::task<bool> {
             if (!responded_) co_return false;
             for (;;) {
                 auto res = driver_.protocol().provide_borrowed(ticket_, data);
@@ -94,6 +96,12 @@ namespace relay::http_stream {
                 if (!co_await driver_.wait_change(until)) co_return false;
             }
             if (data.end_stream) co_return co_await wait_sent(until);
+            if (await_flush) {
+                while (!driver_.protocol().writes_flushed(ticket_)) {
+                    auto state = inspect();
+                    if (!state || state->failure || !co_await driver_.wait_change(until)) co_return false;
+                }
+            }
             co_return true;
         }
 
@@ -101,7 +109,7 @@ namespace relay::http_stream {
             for (;;) {
                 auto state = inspect();
                 if (!state || state->failure) co_return false;
-                if (state->local_end && driver_.output_drained()) co_return true;
+                if (state->local_end && driver_.protocol().writes_flushed(ticket_)) co_return true;
                 if (!co_await driver_.wait_change(until)) co_return false;
             }
         }

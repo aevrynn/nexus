@@ -1,3 +1,5 @@
+module;
+#include "../../../include/nexus/protocol_http.h"
 module relay:xhttp_http3_server;
 import std;
 import :http_h3_stream_io;

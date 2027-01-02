@@ -54,9 +54,6 @@ namespace relay::http_channel {
         auto record_peer(Session& session) const noexcept -> void {
             std::visit([&](auto const& carrier) { carrier->record_peer(session); }, connection_);
         }
-        auto reap_streams() noexcept -> void {
-            if (auto* h2 = std::get_if<std::shared_ptr<Http2Carrier>>(&connection_)) (*h2)->reap_streams();
-        }
         auto cancel() noexcept -> void {
             std::visit([](auto const& carrier) { carrier->cancel(); }, connection_);
         }

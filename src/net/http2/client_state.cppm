@@ -10,9 +10,10 @@ import nghttp2;
 export namespace http2::detail {
     struct ClientPolicy {
         using Failure=ClientFailure;
+        static constexpr auto no_slot = std::numeric_limits<std::uint32_t>::max();
         struct Slot {
             std::optional<ClientStream> stream;
-            std::uint32_t generation=0;
+            std::uint32_t generation=0, next_retired=no_slot;
             bool accepted=false,responded=false,released=false;
         };
         static constexpr std::size_t kShrinkThreshold=64;
@@ -25,7 +26,8 @@ export namespace http2::detail {
         std::optional<Goaway> goaway;
         std::optional<Goaway> local_goaway;
         std::size_t pending_charge=0,streams_charge=0,active_streams=0,live_slots=0,credited_connection=0,credited_stream=0;
-        std::uint32_t base_generation=0;
+        std::uint64_t written_epoch=0;
+        std::uint32_t base_generation=0, retired=no_slot;
         std::int32_t last_id=0;
         bool local_draining=false;
         explicit ClientPolicy(ClientLimits value) : limits(value), keepalive({value.idle_timeout_ms, value.ping_timeout_ms, value.permit_without_stream}) {}
@@ -64,7 +66,21 @@ export namespace http2::detail {
         }
         auto memory_charge() const noexcept -> std::size_t { return pending_charge+streams_charge; }
         auto cleanup() noexcept -> void {
-            slots.clear(); free_slots.clear(); id_to_slot.clear(); live_slots=0; streams_charge=0;
+            slots.clear(); free_slots.clear(); id_to_slot.clear(); live_slots=0; streams_charge=0; retired=no_slot;
+        }
+        auto retire(std::uint32_t index) noexcept -> void {
+            slots[index].next_retired = std::exchange(retired, index);
+        }
+        template<class Core>
+        auto reclaim_retired(Core& core) noexcept -> bool {
+            while (retired != no_slot) {
+                auto index = retired;
+                auto& slot = slots[index];
+                retired = std::exchange(slot.next_retired, no_slot);
+                if (!discard_input(core, *slot.stream)) return false;
+                free_slot(index);
+            }
+            return true;
         }
         auto find_slot(std::int32_t id) const noexcept -> std::optional<std::uint32_t> {
             auto it=id_to_slot.find(id);
@@ -121,6 +137,7 @@ export namespace http2::detail {
             if (!stream.failure) stream.failure=Failure{error,static_cast<int>(code),stream.id};
             if (stream.cancel_requested || stream.closed) return 0;
             stream.cancel_requested=true;
+            release_stream_body(stream);
             // The pinned nghttp2 submit_rst_stream cancels queued request
             // HEADERS before HPACK encoding, as well as resetting open streams.
             // Dropping an already encoded HEADERS in before_frame_send would
@@ -175,7 +192,7 @@ export namespace http2::detail {
             if (status==204 && length) return reject(core,stream,ClientError::headers);
             if (stream.status) retain_headers(core.headers(),stream.trailers,stream.trailers_charge);
             else retain_headers(core.headers(),stream.headers,stream.headers_charge);
-            if (status) { stream.status=status; stream.no_body=stream.head || status==204 || status==304; stream.response_length=length; }
+            if (status) { stream.status=status; stream.headers_end=end; stream.no_body=stream.head || status==204 || status==304; stream.response_length=length; }
             if (end) {
                 if (!stream.no_body && stream.response_length && stream.received!=*stream.response_length) return reject(core,stream,ClientError::headers);
                 stream.finish_input();
@@ -207,17 +224,28 @@ export namespace http2::detail {
         }
         template<class Core>
         auto not_sent(Core&,h2::nghttp2_frame const& frame,int code) noexcept -> int {
-            auto stream=find(frame.hd.stream_id);
-            if (!stream || frame.hd.type!=h2::NGHTTP2_HEADERS || stream->closed) return 0;
-            if (!stream->failure) stream->failure=Failure{ClientError::http2,code,stream->id};
-            stream->closed=true; release_stream_body(*stream); --active_streams; return 0;
+            auto index = find_slot(frame.hd.stream_id);
+            if (!index || frame.hd.type != h2::NGHTTP2_HEADERS) return 0;
+            auto& slot = slots[*index];
+            auto& stream = *slot.stream;
+            if (stream.closed) return 0;
+            if (!stream.failure) stream.failure = Failure{ClientError::http2, code, stream.id};
+            stream.closed = true;
+            release_stream_body(stream);
+            --active_streams;
+            if (slot.released) retire(*index);
+            return 0;
         }
         template<class Core>
         auto sent(Core&,h2::nghttp2_frame const& frame) noexcept -> int {
             if(frame.hd.type==h2::NGHTTP2_GOAWAY){local_draining=true;local_goaway=Goaway{frame.goaway.last_stream_id,frame.goaway.error_code};return 0;}
             auto stream=find(frame.hd.stream_id); if (!stream) return 0;
             if (frame.hd.type==h2::NGHTTP2_HEADERS) stream->headers_sent=true;
-            if ((frame.hd.type==h2::NGHTTP2_HEADERS || frame.hd.type==h2::NGHTTP2_DATA) && (frame.hd.flags&h2::NGHTTP2_FLAG_END_STREAM)) stream->local_end=true;
+            if ((frame.hd.type==h2::NGHTTP2_HEADERS || frame.hd.type==h2::NGHTTP2_DATA) &&
+                (frame.hd.flags&h2::NGHTTP2_FLAG_END_STREAM)) {
+                stream->local_end = true;
+                stream->write_epoch = written_epoch + 1;
+            }
             return 0;
         }
         template<class Core>
@@ -236,14 +264,19 @@ export namespace http2::detail {
             }
             stream->received+=bytes.size(); return 0;
         }
-        template<class Core>
+        template<bool TrackRetirement = true, class Core>
         auto closed(Core& core,std::int32_t id,std::uint32_t code) noexcept -> int {
-            auto stream=find(id); if (!stream || stream->closed) return 0;
+            auto index = find_slot(id);
+            if (!index) return 0;
+            auto& slot = slots[*index];
+            auto* stream = &*slot.stream;
+            if (stream->closed) return 0;
             stream->closed=true; release_stream_body(*stream); --active_streams;
             if (code || stream->failure || !stream->remote_end) {
                 if (!stream->failure) stream->failure=Failure{ClientError::reset,static_cast<int>(code),id};
                 if (!discard_input(core,*stream)) return h2::NGHTTP2_ERR_CALLBACK_FAILURE;
             }
+            if constexpr (TrackRetirement) if (slot.released) retire(*index);
             return 0;
         }
         template<class Core>
@@ -263,6 +296,7 @@ export namespace http2::detail {
                 if (stream.end_requested) *flags|=h2::NGHTTP2_DATA_FLAG_EOF;
                 else if (!count) { stream.deferred=true; return h2::NGHTTP2_ERR_DEFERRED; }
             }
+            if (count) stream.write_epoch = written_epoch + 1;
             return static_cast<h2::nghttp2_ssize>(count);
         }
     };

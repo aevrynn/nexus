@@ -6,12 +6,6 @@ import std;
 import capy;
 import corosio;
 import relay.plugin;
-import grpc.headers;
-import grpc.session;
-import grpc.stream;
-import grpc.multiplex;
-import grpc.multiplex_channel;
-import grpc.connection;
 import net.connection_pool;
 import httpupgrade;
 import websocket.stream;
@@ -109,7 +103,7 @@ namespace relay::multiplex {
     };
 
     class RpcCarrier {
-        using Rpc = grpc_pool::Connection::Protocol::Stream;
+        using Rpc = grpc_pool::Rpc;
         using Lease = grpc_pool::PoolWorker::Pool::Lease;
         grpc_pool::PoolWorker& worker_;
         std::stop_source stop_;
@@ -122,14 +116,16 @@ namespace relay::multiplex {
         ~RpcCarrier() { cancel(); }
         auto connect(this RpcCarrier& self, Clock::time_point deadline, std::uint64_t skip)
             -> capy::task<TunnelConnectResult> {
-            auto lease = co_await self.worker_.acquire(self.stop_, deadline, skip, &self.reused_);
-            if (!lease) co_return lease.error();
+            auto acquired = co_await self.worker_.acquire(self.stop_, deadline, skip);
+            if (!acquired.lease) co_return acquired.error;
             if (self.stop_.stop_requested()) co_return TunnelConnectResult::failed;
-            auto& owner = self.lease_.emplace(std::move(*lease)).connection();
-            auto& protocol = *owner.protocol();
-            auto id = protocol.open();
+            self.reused_ = acquired.reused;
+            auto& owner = self.lease_.emplace(std::move(*acquired.lease)).connection();
+            auto id = self.worker_.open(owner);
             if (!id) co_return TunnelConnectResult::failed;
-            self.stream_.emplace(self.rpc_.emplace(protocol, *id), nullptr);
+            auto const& spec = self.worker_.spec;
+            self.stream_.emplace(self.rpc_.emplace(*owner.channel(), *id, spec.request, self.worker_.records, spec.response),
+                                 nullptr);
             co_return TunnelConnectResult::connected;
         }
         auto io(this RpcCarrier& self) noexcept -> plugin::StreamIo { return plugin::StreamIo(*self.stream_); }

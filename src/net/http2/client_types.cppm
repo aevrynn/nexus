@@ -11,6 +11,8 @@ export namespace http2 {
         std::span<std::uint8_t const> bytes;
         bool end_stream = true;
         std::span<std::uint8_t const> tail{};
+        auto size() const noexcept -> std::size_t { return bytes.size() + tail.size(); }
+        auto normalize() noexcept -> void { if (bytes.empty()) bytes = std::exchange(tail, {}); }
     };
     struct InputView {
         std::span<std::uint8_t const> first, second;
@@ -34,6 +36,7 @@ export namespace http2 {
         std::span<Header const> headers,trailers;
         bool local_end=false,remote_end=false,closed=false,body_released=false;
         std::optional<ClientFailure> failure;
+        bool headers_end=false;
     };
     namespace detail {
         class InputRing {
@@ -93,14 +96,15 @@ export namespace http2 {
             std::vector<Header> headers,trailers;
             std::vector<std::uint8_t> owned_body;
             std::span<std::uint8_t const> body, body_tail;
+            std::uint64_t write_epoch=0;
             std::size_t body_offset=0,body_reserved=0,headers_charge=0,trailers_charge=0,received=0,provided=0;
             std::optional<std::size_t> request_length,response_length;
             std::optional<ClientFailure> failure;
             unsigned status=0,hints=0;
             bool head=false,no_body=false,headers_sent=false,end_requested=false,deferred=false;
-            bool local_end=false,remote_end=false,closed=false,cancel_requested=false;
+            bool local_end=false,remote_end=false,closed=false,cancel_requested=false,headers_end=false;
             ClientStream(std::size_t capacity,BodyView initial)
-                : input(capacity),body(initial.bytes),body_reserved(initial.bytes.size()),provided(initial.bytes.size()),end_requested(initial.end_stream) {}
+                : input(capacity),body(initial.bytes),body_tail(initial.tail),body_reserved(initial.size()),provided(initial.size()),end_requested(initial.end_stream) {}
             auto finish_input() noexcept -> void {
                 remote_end=true;
                 input.release_if_empty();

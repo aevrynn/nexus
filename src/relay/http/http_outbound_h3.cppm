@@ -26,6 +26,7 @@ import :session_interface;
 import :internal_decls;
 import :quic_ech;
 import :http_outbound_common;
+import :http_connection_pool;
 import :lower_packet_stream;
 
 namespace relay::http_outbound {

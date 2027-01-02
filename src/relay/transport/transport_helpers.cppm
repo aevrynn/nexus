@@ -7,8 +7,9 @@ import httpupgrade;
 import httpupgrade.stream;
 import grpc.headers;
 import relay.module_loader;
-import grpc.session;
-import grpc.multiplex;
+import grpc.limits;
+import http2.client_types;
+import :http_record_io;
 import platform.ip_address;
 #ifdef NEXUS_PLUGIN_TLS
 import platform.wall_clock;
@@ -56,6 +57,27 @@ namespace relay::transport_detail {
         return std::move(*built);
     }
 
+    inline auto grpc_h2_limits(grpc::Limits const& config) noexcept -> http2::ClientLimits {
+        http2::ClientLimits limits;
+        limits.stream_window = config.input_window;
+        limits.library_bytes = config.library_bytes;
+        limits.max_body_chunk = config.output_bytes;
+        limits.max_concurrent_streams = config.max_concurrent_streams;
+        limits.idle_timeout_ms = config.idle_timeout_ms;
+        limits.ping_timeout_ms = config.ping_timeout_ms;
+        limits.permit_without_stream = config.permit_without_stream;
+        auto slots = config.max_concurrent_streams ? config.max_concurrent_streams : std::uint32_t{0x7fffffff};
+        auto per_stream = std::max<std::size_t>(65535, config.input_window) + limits.header_bytes * 4;
+        auto ceiling = std::numeric_limits<std::size_t>::max();
+        auto overhead = std::min(ceiling - limits.library_bytes, limits.max_body_chunk) + limits.library_bytes;
+        limits.shared_bytes = overhead + std::min<std::size_t>(slots, (ceiling - overhead) / per_stream) * per_stream;
+        return limits;
+    }
+
+    inline auto grpc_record_limits(grpc::Limits const& config) noexcept -> http_record::Limits {
+        return {config.message_bytes, config.hunk_bytes, grpc::detail::max_payload_for(grpc::detail::MessageLimits(config))};
+    }
+
     struct GrpcSettings {
         grpc::RequestProfile request;
         grpc::ResponsePolicy response = grpc::ResponsePolicy::standard;
@@ -87,7 +109,7 @@ namespace relay::transport_detail {
                          cfg.output_bytes, cfg.output_messages, cfg.library_bytes,
                          cfg.idle_timeout_ms, cfg.ping_timeout_ms, cfg.permit_without_stream,
                          cfg.effective_max_concurrent_streams(client)};
-        if (!req || !grpc::MultiplexSession::create(client ? grpc::Role::client : grpc::Role::server, *req, resp, lim))
+        if (!req || !grpc::detail::valid_limits(lim))
             return std::unexpected("invalid gRPC request/limits");
         return GrpcSettings{std::move(*req), resp, lim, cfg.max_sessions};
     }
