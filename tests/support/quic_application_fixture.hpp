@@ -38,9 +38,6 @@ namespace quic_test {
         if (!binding) throw std::runtime_error(binding.error());
         auto result = std::make_unique<qa::ServerProfile>();
         result->binding = std::move(*binding);
-        using P = relay::TrafficProtocol;
-        result->labels = uuid.empty() ? qa::TrafficLabels{P::hysteria2,P::hysteria2_udp}
-                                      : qa::TrafficLabels{P::tuic,P::tuic_udp};
         return result;
     }
     inline auto server_profile(tls::ServerCredential const& credential,std::string_view uuid,
