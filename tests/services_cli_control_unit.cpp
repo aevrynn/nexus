@@ -237,8 +237,8 @@ routing {
         require(cfg.has_value(), cfg ? "" : cfg.error());
         require(cfg->services.any_configured(), "services configured");
         require(cfg->services.memory_watchdog && cfg->services.memory_watchdog->emergency_mb == 64, "watchdog");
-        require(cfg->services.listener_users && cfg->services.plugins.size() == 3, "listener directory configured");
-        auto const& panel = cfg->services.plugins.back();
+        require(cfg->services.listener_users && cfg->services.plugins.size() == 4, "listener directory configured");
+        auto const& panel = cfg->services.plugins[2];
         require(panel.spec.library == "module:ssmapi" && panel.users && !panel.spec.structured_options &&
                 panel.control_http == std::vector<std::string>{"/ssmapi", "/server/v1"}, "host owns control mounts");
         auto reject = [&](std::string_view before, std::string_view after) {
