@@ -67,11 +67,11 @@ namespace relay::http_tunnel {
             (void)channel_.reset(ticket_);
             channel_.notify_waiters();
         }
-        auto read(std::span<std::uint8_t> out, Clock::time_point deadline, bool preserve) {
-            return records_.read(out, deadline, preserve);
+        auto read(std::span<std::uint8_t> out, Clock::time_point deadline, bool preserve, Clock::time_point* touched) {
+            return records_.read(out, deadline, preserve, touched);
         }
-        auto send(std::span<std::uint8_t const> bytes, Clock::time_point deadline) {
-            return records_.send(bytes, deadline);
+        auto send(std::span<std::uint8_t const> bytes, Clock::time_point deadline, Clock::time_point* touched) {
+            return records_.send(bytes, deadline, touched);
         }
         auto close_output(Clock::time_point deadline) { return records_.close_output(deadline); }
 

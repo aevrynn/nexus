@@ -265,38 +265,11 @@ namespace relay::http_inbound {
         if (!srv) co_return;
         using Driver = http_stream::H2ServerDriver<tls::detail::ByteStream<corosio::tcp_socket>>;
         Driver driver(tls_stream, std::move(*srv));
-        session.relaying = true;
-        StreamTasks tasks;
-        auto run_drv = [&]() -> capy::task<capy::results<>> {
-            auto r = co_await driver.run();
-            session.close();
-            co_return r;
-        };
         auto run_child = [&](http2::StreamTicket ticket) -> capy::task<> {
             http_stream::H2ServerStream<tls::detail::ByteStream<corosio::tcp_socket>> st(driver, ticket);
             try { co_await on_h2(session, context, policy, profile, st); }
             catch (...) { st.cancel(); }
         };
-        auto accept_loop = [&]() -> capy::task<capy::results<>> {
-            while (!session.closed) {
-                auto ticket = driver.protocol().accept();
-                if (!ticket) {
-                    if (!co_await driver.wait_change()) break;
-                    continue;
-                }
-                try {
-                    tasks.start(context, run_child(*ticket), session.stop.get_token());
-                } catch (...) {
-                    driver.protocol().release(*ticket, true);
-                    driver.wake();
-                }
-            }
-            co_return capy::results<>{};
-        };
-        try { (void)co_await capy::when_all(run_drv(), accept_loop()); }
-        catch (...) { driver.cancel(); }
-        session.close();
-        driver.cancel();
-        if (tasks.active()) co_await tasks.drain();
+        co_await http_stream::drive_server(session, context, http_stream::H2ServerDispatch(driver), run_child);
     }
 }

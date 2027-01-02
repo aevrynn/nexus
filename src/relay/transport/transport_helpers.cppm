@@ -95,19 +95,11 @@ namespace relay::transport_detail {
             return deadline ? *deadline : Clock::now() + std::chrono::seconds(300);
         }
 
-        auto read(std::span<std::uint8_t> bytes, std::optional<Clock::time_point> deadline = {},
-                  bool preserve = false) -> capy::task<std::expected<std::size_t, tls::detail::ByteStreamError>> {
-            auto r = co_await rpc.read(bytes, limit(deadline), preserve);
-            if (!r) co_return std::unexpected(r.error());
-            if (*r && touch) touch->touched = Clock::now();
-            co_return *r;
+        auto read(std::span<std::uint8_t> bytes, std::optional<Clock::time_point> deadline = {}, bool preserve = false) {
+            return rpc.read(bytes, limit(deadline), preserve, touch ? &touch->touched : nullptr);
         }
-        auto send(std::span<std::uint8_t const> bytes, std::optional<Clock::time_point> deadline = {})
-            -> capy::task<bool> {
-            auto lim = limit(deadline);
-            auto ok = co_await rpc.send(bytes, lim);
-            if (ok && touch) touch->touched = Clock::now();
-            co_return ok;
+        auto send(std::span<std::uint8_t const> bytes, std::optional<Clock::time_point> deadline = {}) {
+            return rpc.send(bytes, limit(deadline), touch ? &touch->touched : nullptr);
         }
         auto close_output(std::optional<Clock::time_point> deadline = {}) -> capy::task<bool> {
             return rpc.close_output(limit(deadline));

@@ -101,7 +101,7 @@ namespace relay::http_record {
         Stream(Wire& wire, nx_http_record_v1 const& codec, Limits limits) noexcept
             : wire_(wire), codec_(codec), limits_(limits) {}
 
-        auto read(std::span<std::uint8_t> out, Clock::time_point until, bool preserve)
+        auto read(std::span<std::uint8_t> out, Clock::time_point until, bool preserve, Clock::time_point* touched)
             -> capy::task<std::expected<std::size_t, ByteError>> {
             if (reading_) co_return std::unexpected(ByteError::state);
             if (out.empty()) co_return std::size_t{0};
@@ -114,6 +114,7 @@ namespace relay::http_record {
                 if (*value) {
                     guard.complete = true;
                     if constexpr (requires { wire_.read_finished(); }) if (!**value) wire_.read_finished();
+                    if (**value && touched) *touched = Clock::now();
                     co_return **value;
                 }
                 if (!co_await wire_.wait(until)) break;
@@ -123,8 +124,12 @@ namespace relay::http_record {
             co_return std::unexpected(ByteError::timeout);
         }
 
-        auto send(std::span<std::uint8_t const> input, Clock::time_point until) -> capy::task<bool> {
-            if (input.empty()) co_return !wire_.failed();
+        auto send(std::span<std::uint8_t const> input, Clock::time_point until, Clock::time_point* touched) -> capy::task<bool> {
+            if (input.empty()) {
+                auto ready = !wire_.failed();
+                if (ready && touched) *touched = Clock::now();
+                co_return ready;
+            }
             Operation guard{wire_};
             auto lock_op = writer_.scoped_lock();
             auto [error, lock] = writer_.is_locked() ? co_await corosio::timeout(std::move(lock_op), until)
@@ -142,6 +147,7 @@ namespace relay::http_record {
                 input = input.subspan(payload.size());
             }
             guard.complete = true;
+            if (touched) *touched = Clock::now();
             co_return true;
         }
 

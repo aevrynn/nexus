@@ -71,11 +71,11 @@ namespace relay::admission {
                 if (!state || state->failure) return std::nullopt;
                 return state->remote_end;
             }
-            auto read(std::span<std::uint8_t> out, Clock::time_point deadline, bool preserve) {
-                return records_.read(out, limit(deadline), preserve && (!peer_deadline_ || deadline < *peer_deadline_));
+            auto read(std::span<std::uint8_t> out, Clock::time_point deadline, bool preserve, Clock::time_point* touched) {
+                return records_.read(out, limit(deadline), preserve && (!peer_deadline_ || deadline < *peer_deadline_), touched);
             }
-            auto send(std::span<std::uint8_t const> input, Clock::time_point deadline) {
-                return records_.send(input, limit(deadline));
+            auto send(std::span<std::uint8_t const> input, Clock::time_point deadline, Clock::time_point* touched) {
+                return records_.send(input, limit(deadline), touched);
             }
             auto send_borrowed(http2::BodyView body, Clock::time_point until) {
                 return wire_.send_borrowed(body, until, true);
@@ -138,36 +138,11 @@ namespace relay::admission {
         auto proto = http2::ServerStreams::create(profile.http_tunnel->limits());
         if (!proto) co_return;
         Driver driver(lower, std::move(*proto));
-        std::stop_callback stop_parent(session.stop.get_token(), [&]() noexcept { driver.cancel(); });
-        if (session.closed) co_return;
-        session.relaying = true;
         session.touched = Clock::now();
         TunnelSlots slots;
-        StreamTasks tasks;
-        auto run = [&]() -> capy::task<capy::results<>> {
-            struct Close { Session& parent; ~Close() { parent.close(); } } close{session};
-            co_return co_await driver.run();
+        auto spawn = [&](http2::StreamTicket ticket) {
+            return serve_rpc(session, context, policy, profile, driver, ticket, slots);
         };
-        auto accept = [&]() -> capy::task<capy::results<>> {
-            while (!session.closed) {
-                auto ticket = driver.protocol().accept();
-                if (!ticket) {
-                    if (!co_await driver.wait_change()) break;
-                    continue;
-                }
-                try {
-                    tasks.start(context, serve_rpc(session, context, policy, profile, driver, *ticket, slots));
-                } catch (...) {
-                    driver.protocol().release(*ticket, true);
-                    driver.wake();
-                }
-            }
-            co_return capy::results<>{};
-        };
-        try { (void)co_await capy::when_all(run(), accept()); }
-        catch (...) { driver.cancel(); }
-        session.close();
-        driver.cancel();
-        if (tasks.active()) co_await tasks.drain();
+        co_await http_stream::drive_server(session, context, http_stream::H2ServerDispatch(driver), spawn);
     }
 }

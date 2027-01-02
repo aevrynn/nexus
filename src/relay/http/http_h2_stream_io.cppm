@@ -4,6 +4,10 @@ import http2.client_types;
 import http2.server_streams;
 import http2.driver;
 import capy;
+import corosio;
+import functional;
+import :relay_pool;
+import :session_interface;
 
 namespace relay::http_stream {
     using H2Deadline = http2::detail::DriverDeadline;
@@ -35,6 +39,68 @@ namespace relay::http_stream {
 
     template<class Lower>
     using H2ServerDriver = http2::detail::Driver<Lower, http2::ServerStreams, H2ServerDriverPolicy>;
+
+    // The lower reader and writer remain concrete. Type erasure here shares
+    // the accept, stop and drain coroutine across listener carriers.
+    class H2ServerDispatch {
+        struct Ops {
+            capy::task<capy::results<>> (*run)(void*);
+            std::optional<http2::StreamTicket> (*accept)(void*) noexcept;
+            http2::detail::DriverWait (*wait)(void*);
+            void (*release)(void*, http2::StreamTicket) noexcept;
+            void (*cancel)(void*) noexcept;
+        };
+        template<class Driver>
+        static constexpr Ops ops{
+            [](void* p) { return static_cast<Driver*>(p)->run(); },
+            [](void* p) noexcept { return static_cast<Driver*>(p)->protocol().accept(); },
+            [](void* p) { return static_cast<Driver*>(p)->wait_change(); },
+            [](void* p, http2::StreamTicket ticket) noexcept {
+                auto& driver = *static_cast<Driver*>(p);
+                driver.protocol().release(ticket, true);
+                driver.wake();
+            },
+            [](void* p) noexcept { static_cast<Driver*>(p)->cancel(); },
+        };
+        void* context_;
+        Ops const* ops_;
+
+    public:
+        template<class Lower>
+        explicit H2ServerDispatch(H2ServerDriver<Lower>& driver) noexcept
+            : context_(&driver), ops_(&ops<H2ServerDriver<Lower>>) {}
+        auto run() const { return ops_->run(context_); }
+        auto accept() const noexcept { return ops_->accept(context_); }
+        auto wait() const { return ops_->wait(context_); }
+        auto release(http2::StreamTicket ticket) const noexcept -> void { ops_->release(context_, ticket); }
+        auto cancel() const noexcept -> void { ops_->cancel(context_); }
+    };
+
+    inline auto drive_server(Session& session, corosio::io_context& context, H2ServerDispatch driver,
+        functional::function_ref<capy::task<>(http2::StreamTicket)> spawn) -> capy::task<> {
+        std::stop_callback stop(session.stop.get_token(), [&]() noexcept { driver.cancel(); });
+        if (session.closed) co_return;
+        session.relaying = true;
+        StreamTasks tasks;
+        auto run = [&]() -> capy::task<capy::results<>> {
+            struct Close { Session& session; ~Close() { session.close(); } } close{session};
+            co_return co_await driver.run();
+        };
+        auto accept = [&]() -> capy::task<capy::results<>> {
+            while (!session.closed) {
+                if (auto ticket = driver.accept()) {
+                    try { tasks.start(context, spawn(*ticket), session.stop.get_token()); }
+                    catch (...) { driver.release(*ticket); }
+                } else if (!co_await driver.wait()) break;
+            }
+            co_return capy::results<>{};
+        };
+        try { (void)co_await capy::when_all(run(), accept()); }
+        catch (...) { driver.cancel(); }
+        session.close();
+        driver.cancel();
+        if (tasks.active()) co_await tasks.drain();
+    }
 
     // Owns one accepted HTTP/2 stream ticket. A borrowed DATA chunk remains
     // valid until nghttp2 consumes it or the ticket is reset.

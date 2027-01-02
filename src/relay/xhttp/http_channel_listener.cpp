@@ -88,35 +88,10 @@ namespace relay {
             if (!native) co_return;
             H2Driver driver(lower,std::move(*native));
             RelaySlots slots;
-            session.relaying=true;
-            StreamTasks tasks;
-            auto run=[&]() -> capy::task<capy::results<>> {
-                auto result=co_await driver.run();
-                session.close();
-                co_return result;
+            auto spawn = [&](http2::StreamTicket ticket) {
+                return run_h2_request(session, context, policy, profile, driver, slots, ticket);
             };
-            auto accept_loop=[&]() -> capy::task<capy::results<>> {
-                while (!session.closed) {
-                    auto accepted=driver.protocol().accept();
-                    if (!accepted) {
-                        if (!co_await driver.wait_change()) break;
-                        continue;
-                    }
-                    try {
-                        tasks.start(context, run_h2_request(session, context, policy, profile, driver, slots, *accepted),
-                                    session.stop.get_token());
-                    } catch (...) {
-                        driver.protocol().release(*accepted,true);
-                        driver.wake();
-                    }
-                }
-                co_return capy::results<>{};
-            };
-            try {(void)co_await capy::when_all(run(),accept_loop());}
-            catch (...) {driver.cancel();}
-            session.close();
-            driver.cancel();
-            if (tasks.active()) co_await tasks.drain();
+            co_await http_stream::drive_server(session, context, http_stream::H2ServerDispatch(driver), spawn);
         }
     }
 
