@@ -62,7 +62,7 @@ namespace relay::l3_detail {
         DnsSlot dns_;
         std::shared_ptr<L3Mux::TcpFlow> tcp_;
         std::shared_ptr<L3Mux::UdpFlow> udp_;
-        net::DatagramOutputFrame datagram_;
+        L3Mux::UdpDatagram received_;
         bool relay_local_ = true;
         bool canceled_ = false;
 
@@ -114,17 +114,6 @@ namespace relay::l3_detail {
         auto send(std::span<std::uint8_t const> bytes) -> capy::task<bool> {
             if (canceled_ || session_.closed) co_return false;
             sync_host_control();
-            if (udp_) {
-                if (udp_->closed) co_return false;
-                auto f = net::parse_uot(bytes);
-                if (!f) co_return false;
-                if (f->destination.family != net::ProxyAddressFamily::ipv4 &&
-                    f->destination.family != net::ProxyAddressFamily::ipv6) co_return false;
-                bool ok = mux_.send_udp(*udp_, f->destination.family == net::ProxyAddressFamily::ipv6,
-                                        f->destination.bytes, f->destination.port, f->payload);
-                if (ok) session_.touched = Clock::now();
-                co_return ok;
-            }
             auto flow = tcp_;
             if (!flow || flow->state != L3Mux::TcpFlow::State::established) co_return false;
             while (!bytes.empty()) {
@@ -147,32 +136,6 @@ namespace relay::l3_detail {
 
         auto read(std::span<std::uint8_t> out) -> capy::task<std::expected<std::size_t, std::string>> {
             if (canceled_ || session_.closed) co_return std::unexpected("IP tunnel closed");
-            if (auto flow = udp_) {
-                for (;;) {
-                    if (canceled_ || session_.closed || flow->closed || stopped_)
-                        co_return std::unexpected("IP tunnel UDP closed");
-                    if (out.empty()) co_return std::size_t{};
-                    if (datagram_.pending()) {
-                        session_.touched = Clock::now();
-                        co_return datagram_.drain(out);
-                    }
-                    if (!flow->rx_queue.empty()) {
-                        auto dg = std::move(flow->rx_queue.front());
-                        flow->rx_queue.pop_front();
-                        net::AddressView source{
-                            dg.is_v6 ? net::ProxyAddressFamily::ipv6 : net::ProxyAddressFamily::ipv4,
-                            {dg.source.data(), dg.is_v6 ? 16u : 4u}, dg.source_port};
-                        if (auto written = datagram_.deliver({source, dg.payload}, out)) {
-                            session_.touched = Clock::now();
-                            co_return written;
-                        }
-                        continue;
-                    }
-                    flow->rx_event.clear();
-                    auto [ec] = co_await flow->rx_event.wait();
-                    if (ec) co_return std::unexpected("IP tunnel UDP interrupted");
-                }
-            }
             auto flow = tcp_;
             if (!flow) co_return std::unexpected("IP tunnel TCP closed");
             for (;;) {
@@ -205,8 +168,37 @@ namespace relay::l3_detail {
             if (!tcp_ || canceled_ || session_.closed) return Session::unavailable_transfer();
             return session_.download_stream(*this, relay_local_);
         }
-        auto packet_transport() const noexcept -> net::PacketTransport {
-            return {net::PacketTransportKind::framed, {}};
+        auto send_packet(net::ProxyAddress const& address, std::span<std::uint8_t const> payload) -> capy::task<bool> {
+            if (canceled_ || session_.closed || !udp_ || udp_->closed || !net::valid_proxy_address(address) ||
+                address.family == net::ProxyAddressFamily::domain) co_return false;
+            sync_host_control();
+            auto sent = mux_.send_udp(*udp_, address.family == net::ProxyAddressFamily::ipv6,
+                                     net::address_view(address).bytes, address.port, payload);
+            if (sent) session_.touched = Clock::now();
+            co_return sent;
+        }
+
+        auto receive_packet() -> capy::task<std::optional<net::DatagramView>> {
+            auto flow = udp_;
+            while (flow && !canceled_ && !session_.closed && !flow->closed && !stopped_) {
+                if (!flow->rx_queue.empty()) {
+                    received_ = std::move(flow->rx_queue.front());
+                    flow->rx_queue.pop_front();
+                    net::AddressView source{
+                        received_.is_v6 ? net::ProxyAddressFamily::ipv6 : net::ProxyAddressFamily::ipv4,
+                        {received_.source.data(), received_.is_v6 ? 16u : 4u}, received_.source_port};
+                    session_.touched = Clock::now();
+                    co_return net::DatagramView{source, received_.payload};
+                }
+                flow->rx_event.clear();
+                auto [error] = co_await flow->rx_event.wait();
+                if (error) break;
+            }
+            co_return std::nullopt;
+        }
+
+        auto packet_transport() noexcept -> net::PacketTransport {
+            return net::PacketTransport::addressed(*this);
         }
         auto connect_packets(Clock::time_point deadline) -> capy::task<TunnelConnectResult> {
             if (!co_await control_.start(host_.get(), session_, dns_, deadline))

@@ -145,10 +145,10 @@ namespace relay::udp_runtime {
             result.length=peer.family==4 ? 4 : 16;result.port=peer.port;
             std::copy_n(peer.address.begin(),result.length,result.bytes.begin());return result;
         }
-        static auto peer(net::ProxyAddress const& source) -> std::optional<Peer> {
+        static auto peer(net::AddressView source) -> std::optional<Peer> {
             if(source.family!=net::ProxyAddressFamily::ipv4 && source.family!=net::ProxyAddressFamily::ipv6)return {};
             auto size=source.family==net::ProxyAddressFamily::ipv4 ? 4u : 16u;
-            if(source.length!=size || !source.port)return {};
+            if(source.bytes.size()!=size || !source.port)return {};
             Peer result{static_cast<std::uint8_t>(size==4 ? 4 : 6),{},source.port};
             std::copy_n(source.bytes.begin(),size,result.address.begin());return result;
         }
@@ -158,7 +158,7 @@ namespace relay::udp_runtime {
             return s.inbound ? std::optional<std::string_view>{*s.inbound} : std::nullopt;
         }
         static auto is_mux_capable(Slot const& s) noexcept -> bool {
-            return s.connected && (s.channel != nullptr || (s.transport.kind == net::PacketTransportKind::framed && !s.transport.framing.connected));
+            return s.connected && (s.channel != nullptr || s.transport.native || (s.transport.kind == net::PacketTransportKind::framed && !s.transport.framing.connected));
         }
         auto register_exact(Slot& slot) -> void {
             if (slot.exact_indexed) return;
@@ -252,40 +252,58 @@ namespace relay::udp_runtime {
                 [this](std::exception_ptr) noexcept {timer_=false;--active_;stop();})(timer());}
             catch (...) {timer_=false;--active_;throw;}
         }
-        auto read_loop(Slot& slot) -> capy::task<> {
-            using namespace std::chrono_literals;
-            if(slot.channel) {
-                while(!stopped_ && !slot.closed) {
-                    auto result=co_await slot.channel->read();if(!result)break;
-                    auto source = peer(result->address);
-                    if (!source) break;
-                    if(!co_await slot.deliver(slot.session,*source,result->payload,slot.outbound,slot.touched))break;
-                }
-            } else {
-                net::DatagramDecoder decoder(slot.transport.framing,address(slot.target));
-                std::array<std::uint8_t,16640> bytes{};
-                while(!stopped_ && !slot.closed) {
-                    auto result=co_await slot.tunnel->read(bytes);if(!result || !*result || *result>bytes.size())break;
-                    std::size_t offset=0;
-                    while(offset<*result && !stopped_ && !slot.closed) {
-                        auto frame=decoder.next(std::span(bytes).subspan(offset,*result-offset));offset+=frame.consumed;
-                        if(frame.status==net::DatagramStatus::incomplete)break;
-                        if(frame.status!=net::DatagramStatus::accepted) {close(slot);break;}
-                        auto source=peer(frame.destination);if(!source){close(slot);break;}
-                        while(!stopped_ && !slot.closed && slot.authorization.classify(endpoint(*source))==net::UdpReplyAuthorization::pending) {
-                            slot.auth_wake.clear();
-                            if(slot.authorization.classify(endpoint(*source))!=net::UdpReplyAuthorization::pending)break;
-                            auto [error]=slot.active_deadline
-                                ? co_await corosio::timeout(slot.auth_wake.wait(),*slot.active_deadline)
-                                : co_await slot.auth_wake.wait();
-                            if(error){close(slot);break;}
-                        }
-                        if(!slot.closed && slot.authorization.accepts(endpoint(*source)) &&
-                           !co_await slot.deliver(slot.session,*source,frame.payload,slot.outbound,slot.touched)) {close(slot);break;}
+        template<bool Native>
+        auto read_addressed(Slot& slot) -> capy::task<> {
+            struct Framed {
+                net::DatagramDecoder decoder;
+                std::array<std::uint8_t,16640> bytes;
+                std::size_t offset=0,end=0;
+                explicit Framed(Slot const& slot):decoder(slot.transport.framing,address(slot.target)) {}
+            };
+            std::optional<std::conditional_t<Native,std::monostate,Framed>> framed;
+            if constexpr (!Native) framed.emplace(slot);
+            while (!stopped_ && !slot.closed) {
+                net::DatagramResult decoded;
+                std::optional<net::DatagramView> packet;
+                if constexpr (Native) {
+                    packet=co_await slot.transport.native.receive();
+                    if (!packet || stopped_ || slot.closed) break;
+                } else {
+                    if (framed->offset==framed->end) {
+                        auto result=co_await slot.tunnel->read(framed->bytes);
+                        if (!result || !*result || *result>framed->bytes.size() || stopped_ || slot.closed) break;
+                        framed->offset=0;framed->end=*result;
                     }
+                    decoded=framed->decoder.next(std::span(framed->bytes).first(framed->end).subspan(framed->offset));
+                    framed->offset+=decoded.consumed;
+                    if (decoded.status==net::DatagramStatus::incomplete) {framed->offset=framed->end;continue;}
+                    if (decoded.status!=net::DatagramStatus::accepted) break;
+                    packet=net::DatagramView{net::address_view(decoded.destination),decoded.payload};
                 }
+                auto source=peer(packet->destination);
+                if (!source) break;
+                auto const target=endpoint(*source);
+                while (!stopped_ && !slot.closed && slot.authorization.classify(target)==net::UdpReplyAuthorization::pending) {
+                    slot.auth_wake.clear();
+                    if (slot.authorization.classify(target)!=net::UdpReplyAuthorization::pending) break;
+                    auto [error]=slot.active_deadline
+                        ? co_await corosio::timeout(slot.auth_wake.wait(),*slot.active_deadline)
+                        : co_await slot.auth_wake.wait();
+                    if (error) {close(slot);break;}
+                }
+                if (!slot.closed && slot.authorization.accepts(target) &&
+                    !co_await slot.deliver(slot.session,*source,packet->payload,slot.outbound,slot.touched)) break;
             }
-            if(!slot.rotating)close(slot);
+            if (!slot.rotating) close(slot);
+        }
+        auto read_channel(Slot& slot) -> capy::task<> {
+            while (!stopped_ && !slot.closed) {
+                auto result=co_await slot.channel->read();
+                if (!result) break;
+                auto source=peer(net::address_view(result->address));
+                if (!source || !co_await slot.deliver(slot.session,*source,result->payload,slot.outbound,slot.touched)) break;
+            }
+            if (!slot.rotating) close(slot);
         }
         auto reader_done(Slot& slot) noexcept -> void {
             slot.reader=false;
@@ -296,7 +314,7 @@ namespace relay::udp_runtime {
         auto start_reader(Slot& slot) -> void {
             slot.reader=true;++active_;
             try {capy::run_async(context_.get_executor(),[this,&slot]{reader_done(slot);},
-                [this,&slot](std::exception_ptr) noexcept {close(slot);reader_done(slot);})(read_loop(slot));}
+                [this,&slot](std::exception_ptr) noexcept {close(slot);reader_done(slot);})(slot.channel ? read_channel(slot) : slot.transport.native ? read_addressed<true>(slot) : read_addressed<false>(slot));}
             catch (...) {reader_done(slot);throw;}
         }
         auto connect_slot(Slot& slot,Clock::time_point deadline) -> capy::task<bool> {
@@ -312,7 +330,7 @@ namespace relay::udp_runtime {
                     auto request = preface.write(*slot.transport.preface, address(slot.target), false);
                     if(request.empty() || !co_await slot.tunnel->send(request))co_return false;
                 }
-            } else co_return false;
+            } else if (!slot.transport.native) co_return false;
             if(stopped_ || slot.closed || Clock::now()>=deadline)co_return false;
             slot.connected=true;register_mux(slot);slot.resume_replies();start_reader(slot);co_return true;
         }
@@ -358,10 +376,12 @@ namespace relay::udp_runtime {
                     }
                     sent = result.has_value();
                 } else {
-                    auto frame_ok=net::encode_datagram_into(tx_frame,slot.transport.framing,address(packet->target),packet->payload);
+                    auto destination=address(packet->target);
+                    auto frame_ok=slot.transport.native || net::encode_datagram_into(tx_frame,slot.transport.framing,destination,packet->payload);
                     auto transaction=slot.authorization.begin(endpoint(packet->target));
                     if(frame_ok && transaction) {
-                        sent=co_await slot.tunnel->send(tx_frame);
+                        sent=slot.transport.native ? co_await slot.transport.native.send(destination,packet->payload)
+                                                   : co_await slot.tunnel->send(tx_frame);
                         if(!slot.authorization.finish(*transaction,sent))sent=false;
                         slot.auth_wake.set();
                     }

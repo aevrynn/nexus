@@ -25,8 +25,8 @@ namespace nexus::vless {
         [](void* p) noexcept { delete static_cast<Batch*>(p); }
     };
 
-    constexpr nx_keyed_v2 keyed{
-        .version = NX_KEYED_ABI, .size = sizeof(nx_keyed_v2), .modes = NX_PACKET_STREAM, .configure = configure
+    constexpr nx_keyed_v3 keyed{
+        .version = NX_KEYED_ABI, .size = sizeof(nx_keyed_v3), .modes = NX_PACKET_STREAM, .configure = configure
     };
     constexpr nx_transport_v1 transport{
         NX_TRANSPORT_ABI, sizeof(nx_transport_v1),

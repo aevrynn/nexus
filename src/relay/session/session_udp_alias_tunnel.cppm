@@ -1,4 +1,4 @@
-// Private SOCKS5 UDP alias tunnel state, UotState, and UDP helper declarations.
+// Datagram tunnel slots, FakeIP alias state, and associated UDP helpers.
 module relay:session_udp_alias_tunnel;
 import std;
 import capy;
@@ -22,7 +22,7 @@ import :session_udp_types;
 
 namespace relay::session_udp_detail {
 #ifdef NEXUS_ENABLE_FAKEIP
-    struct UotAliasTunnels {
+    struct AliasDatagramTunnels {
         static constexpr std::size_t limit = alias_udp_slots;
         using Readers = net::LazyReaders;
         enum class Send { dropped, forwarded, retry };
@@ -53,6 +53,7 @@ namespace relay::session_udp_detail {
             pro::proxy<TunnelFacade> tunnel;
             net::UdpAuthorization authorization;
             net::DatagramFraming framing;
+            net::NativePacketPort native;
             ChannelStream packet_stream;
             std::unique_ptr<net::PacketChannel<ChannelStream>> channel;
             Clock::time_point touched = Clock::now();
@@ -85,7 +86,7 @@ namespace relay::session_udp_detail {
         containers::LruSlab<AliasKey, Entry, AliasKeyHash> slab_;
         std::size_t reader_base_ = ordinary_udp_slots;
 
-        explicit UotAliasTunnels(net::associated_udp::UdpIngress& ingress, std::size_t soft_cap = limit,
+        explicit AliasDatagramTunnels(net::associated_udp::UdpIngress& ingress, std::size_t soft_cap = limit,
                                  std::size_t reader_base = ordinary_udp_slots) noexcept
             : ingress_(ingress), slab_(soft_cap), reader_base_(reader_base) {}
 
@@ -156,6 +157,7 @@ namespace relay::session_udp_detail {
                 if (transport.kind == net::PacketTransportKind::none || !active()) co_return Send::dropped;
                 auto connected = co_await relay.tunnel->connect_packets(packet_address(relay.target), until);
                 if (connected != TunnelConnectResult::connected || !active()) co_return Send::dropped;
+                relay.native = transport.native;
                 if (transport.kind == net::PacketTransportKind::framed) {
                     relay.framing = transport.framing;
                     if (transport.preface) {
@@ -163,7 +165,7 @@ namespace relay::session_udp_detail {
                         auto request = preface.write(*transport.preface, packet_address(relay.target), false);
                         if (request.empty() || !co_await relay.tunnel->send(request) || !active()) co_return Send::dropped;
                     }
-                } else {
+                } else if (transport.kind == net::PacketTransportKind::channel) {
                     relay.packet_stream = {&relay.tunnel, &relay.deadline, &session.closed};
                     relay.channel = std::make_unique<net::PacketChannel<ChannelStream>>(relay.packet_stream, transport);
                     if (!relay.channel->active()) co_return Send::dropped;
@@ -190,12 +192,14 @@ namespace relay::session_udp_detail {
                 relay.cancel();
                 co_return sent == Send::retry ? sent : Send::dropped;
             }
-            if (!net::encode_datagram_into(relay.tx_frame, relay.framing, packet_address(relay.target), packet.packet.data))
+            auto destination = packet_address(relay.target);
+            if (!relay.native && !net::encode_datagram_into(relay.tx_frame, relay.framing, destination, packet.packet.data))
                 co_return Send::dropped;
             auto token = relay.authorization.begin(relay.target);
             if (!token) co_return Send::dropped;
             credit->submit();
-            auto sent = co_await relay.tunnel->send(relay.tx_frame);
+            auto sent = relay.native ? co_await relay.native.send(destination, packet.packet.data)
+                                     : co_await relay.tunnel->send(relay.tx_frame);
             if (sent) {
                 credit->complete(packet.packet.data.size());
                 session.count_traffic(true, packet.packet.data.size(), true, packet.outbound);
@@ -241,7 +245,7 @@ namespace relay::session_udp_detail {
                 }
                 if (relay->channel) co_await read_channel(session, ingress, *relay);
                 else
-                    co_await uot_read_framed(session, ingress, relay->tunnel, relay->authorization, relay->framing,
+                    co_await read_addressed_replies(session, ingress, relay->tunnel, relay->authorization, relay->framing, relay->native,
                         relay->outbound, packet_address(relay->target), &relay->alias, &relay->closing, &relay->touched);
                 relay->cancel();
                 relay->reader_finished = true;
@@ -267,17 +271,17 @@ namespace relay::session_udp_detail {
         std::optional<std::size_t> rule = {}, std::size_t outbound = 0, std::uint16_t dial_port = 0) -> capy::task<void>;
 #endif
 
-    struct UotState {
-        net::RoutedDatagramSlots<UotSlot, routed_udp_slots> routed;
-        net::FixedDatagramSlots<UotSlot, net::associated_udp::UdpPeer, fixed_udp_slots> fixed;
+    struct DatagramTunnels {
+        net::RoutedDatagramSlots<DatagramTunnelSlot, routed_udp_slots> routed;
+        net::FixedDatagramSlots<DatagramTunnelSlot, net::associated_udp::UdpPeer, fixed_udp_slots> fixed;
         net::LazyReaders readers;
 #ifdef NEXUS_ENABLE_FAKEIP
-        std::unique_ptr<UotAliasTunnels> aliases;
+        std::unique_ptr<AliasDatagramTunnels> aliases;
         std::size_t alias_cap = alias_udp_slots;
 #endif
         std::optional<Clock::time_point> active_deadline;
 
-        explicit UotState(std::size_t routed_cap = routed_udp_slots, std::size_t fixed_cap = fixed_udp_slots,
+        explicit DatagramTunnels(std::size_t routed_cap = routed_udp_slots, std::size_t fixed_cap = fixed_udp_slots,
             [[maybe_unused]] std::size_t aliases_cap = alias_udp_slots) noexcept
             : routed(routed_cap), fixed(fixed_cap),
 #ifdef NEXUS_ENABLE_FAKEIP
@@ -289,7 +293,7 @@ namespace relay::session_udp_detail {
 
         [[nodiscard]] auto ordinary_limit() const noexcept -> std::size_t { return routed.soft_cap() + fixed.soft_cap(); }
 
-        auto slot_at(std::size_t index) -> UotSlot& {
+        auto slot_at(std::size_t index) -> DatagramTunnelSlot& {
             return index < routed.soft_cap() ? routed.slot(index) : fixed.slot(index - routed.soft_cap());
         }
 
@@ -298,7 +302,7 @@ namespace relay::session_udp_detail {
 #ifdef NEXUS_ENABLE_FAKEIP
             if (aliases) aliases->cancel();
 #endif
-            auto close = [](UotSlot& slot) noexcept {
+            auto close = [](DatagramTunnelSlot& slot) noexcept {
                 if (slot.channel) slot.channel->cancel();
                 else
                 if (slot.tunnel) slot.tunnel->cancel();
@@ -310,8 +314,8 @@ namespace relay::session_udp_detail {
         }
     };
 
-    auto uot_sender(Session& session, io::io_context& context, net::associated_udp::UdpIngress& ingress, UotState& state)
+    auto datagram_tunnel_sender(Session& session, io::io_context& context, net::associated_udp::UdpIngress& ingress, DatagramTunnels& state)
         -> capy::task<capy::results<>>;
-    auto uot_reader(Session& session, net::associated_udp::UdpIngress& ingress, UotState& state, std::size_t index)
+    auto datagram_tunnel_reader(Session& session, net::associated_udp::UdpIngress& ingress, DatagramTunnels& state, std::size_t index)
         -> capy::task<capy::results<>>;
 }

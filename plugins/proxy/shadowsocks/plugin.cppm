@@ -14,9 +14,9 @@ import plugin.sdk.uot_preface;
 
 NX_PLUGIN_ENTRY(shadowsocks) {
     using namespace ss2022;
-    static constexpr nx_keyed_v2 keyed{
+    static constexpr nx_keyed_v3 keyed{
         .version = NX_KEYED_ABI,
-        .size = sizeof(nx_keyed_v2),
+        .size = sizeof(nx_keyed_v3),
         .first_record = initial_record,
         .packets = &packets,
         .modes = NX_PACKET_STREAM | NX_PACKET_NATIVE | NX_PACKET_BY_FAMILY,

@@ -77,11 +77,11 @@ export namespace relay::quic_app {
             friend class Client;
             Client& client_;
             Flow flow_;
-            std::span<Byte> bytes_;
-            std::size_t written_{};
+            Packet& packet_;
+            bool ready_ = false;
         public:
-            Reader(Client& client, Flow flow, std::span<Byte> bytes) noexcept
-                : client_(client), flow_(flow), bytes_(bytes) {
+            Reader(Client& client, Flow flow, Packet& packet) noexcept
+                : client_(client), flow_(flow), packet_(packet) {
                 if (auto* q = client.queue(flow); q && !q->reader) q->reader = this;
             }
             Reader(Reader const&) = delete;
@@ -89,7 +89,7 @@ export namespace relay::quic_app {
             ~Reader() {
                 if (auto* q = client_.queue(flow_); q && q->reader == this) q->reader = nullptr;
             }
-            auto written(this Reader const& self) noexcept -> std::size_t { return self.written_; }
+            auto ready() const noexcept -> bool { return ready_; }
         };
     private:
         struct Queue {
@@ -127,15 +127,12 @@ export namespace relay::quic_app {
         auto deliver(Flow flow, Destination const& peer, Bytes bytes) -> int {
             auto* q = queue(flow);
             if (!q || q->closed) return NX_QUIC_DENIED;
-            if (auto* reader = q->reader; reader && (!q->packets || q->packets->empty())) {
-                // nx_uot_write is atomic on a short destination. Once a
-                // packet is queued, later arrivals must not overtake it.
-                auto available = reader->bytes_.subspan(reader->written_);
-                if (auto n = datagram(peer, bytes).write(available)) {
-                    reader->written_ += n;
-                    driver_.changed().set();
-                    return NX_QUIC_OK;
-                }
+            if (auto* reader = q->reader; reader && !reader->ready_ && (!q->packets || q->packets->empty())) {
+                reader->packet_.peer = peer;
+                reader->packet_.bytes.assign(bytes.begin(), bytes.end());
+                reader->ready_ = true;
+                driver_.changed().set();
+                return NX_QUIC_OK;
             }
             auto const& binding = profile_.binding();
             auto cap = binding.settings.queued_packets;
@@ -304,15 +301,14 @@ export namespace relay::quic_app {
             driver_.notify();
             return result;
         }
-        auto packet(Flow flow) noexcept -> Packet const* {
+        auto take_packet(Flow flow, Packet& result) noexcept -> bool {
             auto* q = queue(flow);
-            return !q || !q->packets || q->packets->empty() ? nullptr : &q->packets->front();
-        }
-        auto consume(Flow flow) noexcept -> void {
-            auto& q = *queue(flow);
-            release(q.packets->front().bytes.size());
+            if (!q || !q->packets || q->packets->empty()) return false;
+            result = std::move(q->packets->front());
+            release(result.bytes.size());
             --count_;
-            q.packets->pop_front();
+            q->packets->pop_front();
+            return true;
         }
         auto active(Flow flow) noexcept -> bool {
             auto* q = queue(flow);

@@ -46,10 +46,9 @@ namespace relay::packet_filter {
         std::optional<std::stop_source> protection_;
         io::endpoint peer_;
         platform::SocketPeer fast_peer_{};
-        net::DatagramFraming framing_;
         void* state_ = nullptr;
         Packet retained_;
-        Input pending_;
+        nx_destination source_;
         bool started_ = false, reading_ = false, writing_ = false;
 
         auto stopped(this Connection const& self) noexcept -> bool {
@@ -117,12 +116,6 @@ namespace relay::packet_filter {
             self.fast_peer_.port = endpoint.port();
         }
 
-        [[nodiscard]] auto complete_frame(this Connection const& self, Input input) noexcept -> bool {
-            auto frame = net::parse_datagram(self.framing_, {}, input);
-            return frame.status == net::DatagramStatus::accepted && frame.consumed == input.size() &&
-                   frame.destination.port != 0;
-        }
-
         // The plugin borrows only the supplied window. A replacement store
         // or an enlarged view must never reach a socket or a consumer.
         [[nodiscard]] static auto valid(nx_buffer const& wire, Byte* base, std::size_t capacity) noexcept -> bool {
@@ -135,8 +128,7 @@ namespace relay::packet_filter {
                    io::endpoint const* fixed, std::optional<std::size_t> bootstrap, plugin::Profile const& profile,
                    platform::SocketBinding const& binding, TunnelFactory const* detour)
             : session_(session), context_(context), host_(host), port_(port), fixed_(bootstrap ? nullptr : fixed),
-              bootstrap_(bootstrap), profile_(profile), binding_(binding), detour_(detour), socket_(context),
-              framing_(profile.framing()) {}
+              bootstrap_(bootstrap), profile_(profile), binding_(binding), detour_(detour), socket_(context) {}
         Connection(Connection const&) = delete;
         ~Connection() {
             cancel();
@@ -208,13 +200,14 @@ namespace relay::packet_filter {
             co_return Result::retryable;
         }
 
-        auto send(this Connection& self, Input input) -> capy::task<bool> {
-            if (!self.state_ || self.stopped() || self.writing_ || !self.complete_frame(input)) co_return false;
+        auto send(this Connection& self, net::ProxyAddress const& address, Input payload) -> capy::task<bool> {
+            if (!self.state_ || self.stopped() || self.writing_ || !net::valid_proxy_address(address) ||
+                !address.port || payload.size() > 65535) co_return false;
             self.writing_ = true;
             utility::scope_exit done{[&self]() noexcept { self.writing_ = false; }};
 
             auto const& filter = *self.profile_.filter;
-            auto capacity = std::min<std::size_t>(65535, input.size() + filter.overhead);
+            auto capacity = std::min<std::size_t>(65535, address.length + payload.size() + filter.overhead);
             // A lease belongs to this operation through async completion.
             // Cancellation may close the socket, but never recycles its bytes.
             Small small;
@@ -222,7 +215,8 @@ namespace relay::packet_filter {
             if (!(capacity <= Small::size ? small.acquire() : large.acquire())) co_return false;
             auto* base = small ? small.get() : large.get();
             nx_buffer wire{base, capacity, 0, 0};
-            if (filter.encode(self.state_, input.data(), input.size(), &wire) != NX_READY ||
+            auto destination = net::udp_destination(address);
+            if (filter.encode(self.state_, &destination, payload.data(), payload.size(), &wire) != NX_READY ||
                 !valid(wire, base, capacity) || wire.length > (self.peer_.is_v4() ? 65507u : 65527u)) {
                 self.cancel();
                 co_return false;
@@ -237,28 +231,14 @@ namespace relay::packet_filter {
             co_return true;
         }
 
-        auto read(this Connection& self, Output output) -> capy::task<std::expected<std::size_t, std::string>> {
-            if (!self.state_ || self.stopped() || self.reading_ || output.empty())
-                co_return std::unexpected("datagram association unavailable");
-            if (!self.pending_.empty()) {
-                auto count = std::min(output.size(), self.pending_.size());
-                std::memcpy(output.data(), self.pending_.data(), count);
-                self.pending_ = self.pending_.subspan(count);
-                if (self.pending_.empty()) {
-                    self.pending_ = {};
-                    self.retained_.reset();
-                }
-                co_return count;
-            }
+        auto receive(this Connection& self) -> capy::task<std::optional<net::DatagramView>> {
+            if (!self.state_ || self.stopped() || self.reading_) co_return std::nullopt;
+            Packet storage = std::move(self.retained_);
             self.reading_ = true;
             utility::scope_exit done{[&self]() noexcept { self.reading_ = false; }};
             auto stop = co_await capy::this_coro::stop_token;
 
-            // Never truncate a datagram to fit a short stream read. With a
-            // full-sized caller buffer the filter can operate there directly.
-            bool const direct = output.size() >= 65535;
             bool fast = self.fast_peer_.family != 0;
-            Packet storage;
             unsigned burst = 0;
             while (!self.stopped() && !stop.stop_requested()) {
                 if (burst == 32) {
@@ -270,8 +250,8 @@ namespace relay::packet_filter {
                     continue;
                 }
                 ++burst;
-                if (!direct && !storage.acquire()) break;
-                auto* base = direct ? output.data() : storage.get();
+                if (!storage.acquire()) break;
+                auto* base = storage.get();
                 auto buffer = Output{base, 65535};
                 std::size_t size;
                 if (fast) {
@@ -307,28 +287,18 @@ namespace relay::packet_filter {
                 }
                 if (size > buffer.size()) continue;
                 nx_buffer wire{base, size, 0, size};
-                auto status = self.profile_.filter->decode(self.state_, &wire);
+                self.source_ = {};
+                auto status = self.profile_.filter->decode(self.state_, &wire, &self.source_);
                 if (status == NX_PACKET_DROP) continue;
                 if (status != NX_READY || !valid(wire, base, size)) break;
-                Input frame{base + wire.offset, wire.length};
-                if (!self.complete_frame(frame)) break;
+                auto address = net::udp_address_view(self.source_);
+                if (!address) break;
                 self.session_.touched = Clock::now();
-                if (direct) {
-                    if (wire.offset) std::memmove(base, frame.data(), frame.size());
-                    co_return frame.size();
-                }
-                // A partial read pins just this lease until the last byte is
-                // consumed. No reassembly or second decode on subsequent reads.
-                auto count = std::min(frame.size(), output.size());
-                std::memcpy(output.data(), frame.data(), count);
-                if (count < frame.size()) {
-                    self.retained_ = std::move(storage);
-                    self.pending_ = frame.subspan(count);
-                }
-                co_return count;
+                self.retained_ = std::move(storage);
+                co_return net::DatagramView{*address, Input{base + wire.offset, wire.length}};
             }
             self.cancel();
-            co_return std::unexpected("datagram association read failed");
+            co_return std::nullopt;
         }
     };
 }

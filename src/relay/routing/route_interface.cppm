@@ -34,7 +34,7 @@ namespace relay {
         ~PacketTunnel();
         PacketTunnel(PacketTunnel const&) = delete;
         auto operator=(PacketTunnel const&) -> PacketTunnel& = delete;
-        [[nodiscard]] auto transport() const noexcept -> net::PacketTransport;
+        [[nodiscard]] auto transport() noexcept -> net::PacketTransport;
         [[nodiscard]] auto fixed_peer() const noexcept -> bool;
         [[nodiscard]] auto connect_until(Clock::time_point deadline) -> capy::task<PacketConnectResult>;
         [[nodiscard]] auto connect_until(net::ProxyAddress peer, Clock::time_point deadline) -> capy::task<PacketConnectResult>;

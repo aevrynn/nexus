@@ -65,7 +65,7 @@ namespace relay::plugin {
 
     namespace {
         auto configure_stream(Profile& profile, std::uint32_t role, std::uint32_t mode,
-                              nx_keyed_v2 const* keyed) -> std::expected<void, std::string> {
+                              nx_keyed_v3 const* keyed) -> std::expected<void, std::string> {
             auto api = profile.api;
             auto cfg = profile.configuration;
             if (keyed) {

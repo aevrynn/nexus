@@ -58,6 +58,7 @@ export namespace net::stream_datagrams {
         struct Slot {
             std::size_t outbound = 1;
             Tunnel tunnel; UdpAuthorization authorization; DatagramFraming framing;
+            NativePacketPort native;
             MultiplexStream<Tunnel> stream;
             std::unique_ptr<PacketChannel<MultiplexStream<Tunnel>>> client;
             bool ready=false,rotating=false,reader_active=false;
@@ -162,6 +163,7 @@ export namespace net::stream_datagrams {
                 if (state.session.closed) co_return false;
                 if (expired()) {state.session.close();state.cancel();co_return false;}
                 if (connected!=decltype(connected)::connected) { state.session.close(); co_return false; }
+                slot.native=transport.native;
                 if (transport.kind==PacketTransportKind::channel) {
                     slot.client = std::make_unique<PacketChannel<std::remove_reference_t<decltype(slot.stream)>>>(slot.stream, transport);
                     if (!slot.client->active()) { state.session.close(); co_return false; }
@@ -190,10 +192,11 @@ export namespace net::stream_datagrams {
                 }
                 co_return !state.session.closed;
             }
-            if (!encode_datagram_into(state.tx_frame,slot.framing,peer_address(target),payload)) co_return false;
+            auto destination=peer_address(target);
+            if (!slot.native && !encode_datagram_into(state.tx_frame,slot.framing,destination,payload)) co_return false;
             auto token=slot.authorization.begin(target);
             if (!token) co_return false;
-            auto sent=co_await slot.stream.send(state.tx_frame);
+            auto sent=slot.native ? co_await slot.native.send(destination,payload) : co_await slot.stream.send(state.tx_frame);
             sent=sent && !state.session.closed && !expired();
             (void)slot.authorization.finish(*token,sent);
             slot.auth_wake.set();

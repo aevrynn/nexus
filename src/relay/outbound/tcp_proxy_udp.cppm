@@ -18,7 +18,8 @@ namespace relay::tcp_proxy_detail {
         nx_datagram_socket_v1 const& codec_;
         corosio::udp_socket socket_;
         corosio::endpoint relay_;
-        net::DatagramOutputFrame response_;
+        std::unique_ptr<std::array<std::uint8_t, 65536>> wire_;
+        nx_destination response_;
         bool stopped_ = false;
 
     public:
@@ -75,45 +76,37 @@ namespace relay::tcp_proxy_detail {
             (void)co_await relay->control.read(unexpected);
         }
 
-        auto send(std::span<std::uint8_t const> bytes) -> capy::task<bool> {
-            auto packet = net::parse_uot(bytes);
-            if (stopped_ || !packet)
-                co_return false;
-            auto const view = packet->wire();
-            nx_destination destination;
-            destination.network = NX_UDP;
-            destination.family = view.family;
-            destination.length = static_cast<std::uint8_t>(view.address_size);
-            destination.port = view.port;
-            std::copy_n(view.address, view.address_size, destination.host);
+        auto send(net::ProxyAddress const& address, std::span<std::uint8_t const> payload,
+                  Clock::time_point& touched) -> capy::task<bool> {
+            if (stopped_ || !net::valid_proxy_address(address)) co_return false;
+            auto destination = net::udp_destination(address);
             plugin::ControlBuffer<320> header(codec_.headroom);
             auto const count = codec_.header(&destination, header.get(), codec_.headroom);
-            if (!count || count > codec_.headroom || count + view.payload_size > 65507) co_return false;
-            std::array buffers{capy::const_buffer(header.get(), count), capy::const_buffer(view.payload, view.payload_size)};
+            if (!count || count > codec_.headroom || count + payload.size() > 65507) co_return false;
+            std::array buffers{capy::const_buffer(header.get(), count), capy::const_buffer(payload.data(), payload.size())};
             auto [error, sent] = co_await socket_.send_to(buffers, relay_);
-            co_return !error && sent == count + view.payload_size && !stopped_;
+            if (error || sent != count + payload.size() || stopped_) co_return false;
+            touched = Clock::now();
+            co_return true;
         }
 
-        auto read(std::span<std::uint8_t> output) -> capy::task<std::expected<std::size_t, std::string>> {
-            if (output.empty()) co_return std::size_t{};
-            if (stopped_) co_return std::unexpected("datagram relay closed");
-            if (response_.pending()) co_return response_.drain(output);
-            std::array<std::uint8_t, 65536> wire;
+        auto receive(Clock::time_point& touched) -> capy::task<std::optional<net::DatagramView>> {
+            if (stopped_) co_return std::nullopt;
+            if (!wire_) wire_ = std::make_unique_for_overwrite<std::array<std::uint8_t, 65536>>();
+            auto& wire = *wire_;
             for (;;) {
                 corosio::endpoint source;
                 auto [error, count] = co_await socket_.recv_from(capy::mutable_buffer(wire.data(), wire.size()), source);
-                if (error || stopped_) co_return std::unexpected("datagram relay closed");
+                if (error || stopped_) co_return std::nullopt;
                 if (source != relay_) continue;
-                nx_destination packet{};
+                auto& packet = response_;
+                packet = {};
                 std::size_t offset = 0;
-                if (codec_.receive(wire.data(), count, &packet, &offset) != NX_READY ||
-                    packet.network != NX_UDP || !packet.port || offset > count) continue;
-                auto family = packet.family == 4 && packet.length == 4 ? net::ProxyAddressFamily::ipv4 :
-                    packet.family == 6 && packet.length == 16 ? net::ProxyAddressFamily::ipv6 :
-                    net::ProxyAddressFamily::domain;
-                if (family == net::ProxyAddressFamily::domain && (packet.family || !packet.length)) continue;
-                net::AddressView address{family, {packet.host, packet.length}, packet.port};
-                if (auto n = response_.deliver({address, std::span(wire).subspan(offset, count - offset)}, output)) co_return n;
+                if (codec_.receive(wire.data(), count, &packet, &offset) != NX_READY || offset > count) continue;
+                auto address = net::udp_address_view(packet);
+                if (!address) continue;
+                touched = Clock::now();
+                co_return net::DatagramView{*address, std::span(wire).subspan(offset, count - offset)};
             }
         }
     };

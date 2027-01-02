@@ -88,7 +88,7 @@ export namespace net {
                 auto& channel = channel_.template emplace<Multiplexed>(stream, transport);
                 if (!channel.active()) { stream_ = nullptr; return false; }
             }
-            else {stream_=nullptr;return false;}
+            else if (!transport.native) {stream_=nullptr;return false;}
             return true;
         }
         // UoT's request precedes every framed packet. The caller supplies the
@@ -123,7 +123,10 @@ export namespace net {
             if(buffer.size()>65535)co_return capy::results<std::size_t>{failure(std::errc::message_size),0};
             writing_=true;struct Active{bool& value;~Active(){value=false;}} active{writing_};Guard guard{*this};
             auto bytes=std::span(static_cast<std::uint8_t const*>(buffer.data()),buffer.size());
-            if(auto* mux=std::get_if<Multiplexed>(&channel_)) {
+            if(transport_.native) {
+                if(!co_await transport_.native.send(fixed_peer() ? target_ : packet_peer_address(destination),bytes) || closed_)
+                    co_return capy::results<std::size_t>{failure(std::errc::io_error),0};
+            } else if(auto* mux=std::get_if<Multiplexed>(&channel_)) {
                 if(!co_await mux->send(packet_peer_address(destination),bytes) || closed_)
                     co_return capy::results<std::size_t>{failure(std::errc::io_error),0};
             } else {
@@ -161,7 +164,19 @@ export namespace net {
                 source=peer;
                 return capy::results<std::size_t>{std::error_code{},bytes.size()};
             };
-            if(auto* mux=std::get_if<Multiplexed>(&channel_)) {
+            if(transport_.native) {
+                while(!closed_) {
+                    auto packet=co_await transport_.native.receive();
+                    if(!packet || closed_)break;
+                    if(fixed_peer()) {
+                        if(packet->destination.matches(target_))co_return deliver(peer_,packet->payload);
+                    } else {
+                        ProxyAddress address;
+                        if(packet->destination.store(address))
+                            if(auto peer=endpoint(address))co_return deliver(*peer,packet->payload);
+                    }
+                }
+            } else if(auto* mux=std::get_if<Multiplexed>(&channel_)) {
                 auto event=co_await mux->read();
                 if(event && !closed_) {
                     if(fixed_peer())co_return deliver(peer_,event->payload);

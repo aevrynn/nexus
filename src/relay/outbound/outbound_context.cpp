@@ -173,7 +173,7 @@ namespace relay {
         return prewarm_allowed_for(owner, factories, factory_index, dns);
     }
     PacketTunnel::~PacketTunnel()=default;
-    auto PacketTunnel::transport() const noexcept -> net::PacketTransport {
+    auto PacketTunnel::transport() noexcept -> net::PacketTransport {
         return tunnel_ ? tunnel_->packet_transport() : net::PacketTransport{};
     }
     auto PacketTunnel::fixed_peer() const noexcept -> bool {

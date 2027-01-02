@@ -93,7 +93,6 @@ namespace relay {
             std::optional<io::udp_socket> upstream;
             io::endpoint resolved_target;
             pro::proxy<TunnelFacade> tunnel;
-            net::DatagramFraming framing{};
             bool active = true, trim_pending = false;
             containers::BoundedRing<std::vector<std::uint8_t>, 64> tx_queue;
             capy::async_event work;
@@ -287,8 +286,7 @@ namespace relay {
             flow->tunnel = factory(flow->session, ctx, false);
             if (!flow->tunnel) co_return;
             auto pt = flow->tunnel->packet_transport();
-            if (pt.kind != net::PacketTransportKind::framed) co_return;
-            flow->framing = pt.framing;
+            if (pt.kind != net::PacketTransportKind::framed && !pt.native) co_return;
             if (co_await flow->tunnel->connect_packets(target_addr_, deadline) != TunnelConnectResult::connected) co_return;
             if (pt.preface) {
                 net::PacketPreface preface;
@@ -301,18 +299,39 @@ namespace relay {
                 while (!stopping_ && flow->active) {
                     if (flow->tx_queue.empty()) { flow->work.clear(); if (auto [ec] = co_await flow->work.wait(); ec) break; continue; }
                     auto pkt = std::move(flow->tx_queue.front()); flow->tx_queue.pop_front();
-                    auto ok = net::encode_datagram_into(wire, flow->framing, target_addr_, pkt);
                     auto const pkt_len = pkt.size();
-                    buf_pool_.release(std::move(pkt));
-                    if (!ok || !co_await flow->tunnel->send(wire)) break;
+                    bool sent;
+                    if (pt.native) {
+                        sent = co_await pt.native.send(target_addr_, pkt);
+                        buf_pool_.release(std::move(pkt));
+                    } else {
+                        auto ok = net::encode_datagram_into(wire, pt.framing, target_addr_, pkt);
+                        buf_pool_.release(std::move(pkt));
+                        sent = ok && co_await flow->tunnel->send(wire);
+                    }
+                    if (!sent) break;
                     flow->session.touched = Clock::now(); flow->session.count_traffic(true, pkt_len, true, outbound);
+                }
+                flow->cancel();
+                co_return capy::results<>{};
+            };
+            auto deliver = [&](std::span<std::uint8_t const> payload) {
+                flow->session.touched = Clock::now();
+                flow->session.count_traffic(false, payload.size(), true, outbound);
+                enqueue_reply(flow->client, payload);
+            };
+            auto native_reader = [&]() -> capy::task<capy::results<>> {
+                while (!stopping_ && flow->active) {
+                    auto packet = co_await pt.native.receive();
+                    if (!packet || stopping_ || !flow->active) break;
+                    if (packet->destination.matches(target_addr_)) deliver(packet->payload);
                 }
                 flow->cancel();
                 co_return capy::results<>{};
             };
             auto reader = [&]() -> capy::task<capy::results<>> {
                 std::array<std::uint8_t, 65536> buf;
-                net::DatagramDecoder dec(flow->framing, target_addr_);
+                net::DatagramDecoder dec(pt.framing, target_addr_);
                 while (!stopping_ && flow->active) {
                     auto n = co_await flow->tunnel->read(buf);
                     if (!n || !*n || stopping_ || !flow->active) break;
@@ -321,9 +340,7 @@ namespace relay {
                         auto step = dec.next(span);
                         span = span.subspan(step.consumed);
                         if (step.status == net::DatagramStatus::accepted) {
-                            flow->session.touched = Clock::now();
-                            flow->session.count_traffic(false, step.payload.size(), true, outbound);
-                            enqueue_reply(flow->client, step.payload);
+                            deliver(step.payload);
                         } else if (step.status != net::DatagramStatus::incomplete) {
                             flow->cancel();
                             co_return capy::results<>{};
@@ -333,7 +350,7 @@ namespace relay {
                 flow->cancel();
                 co_return capy::results<>{};
             };
-            (void)co_await capy::when_all(writer(), reader());
+            (void)co_await capy::when_all(writer(), pt.native ? native_reader() : reader());
         }
 
         auto handle_incoming(io::endpoint const& client, std::span<std::uint8_t const> payload, Clock::time_point now) -> void {

@@ -38,7 +38,7 @@ namespace relay {
             }
 
             auto udp_drive(Session& session, io::io_context& context, net::associated_udp::UdpIngress& ingress,
-                UdpResolution& resolution, UotState& uot_state) -> capy::task<capy::results<>> {
+                UdpResolution& resolution, DatagramTunnels& datagram_tunnels) -> capy::task<capy::results<>> {
                 using namespace std::chrono_literals;
                 try {
                     while (!session.closed) {
@@ -54,24 +54,24 @@ namespace relay {
                                 if (session.cancel_dns) session.cancel_dns(session.dns_operation);
                             }
 #ifdef NEXUS_ENABLE_FAKEIP
-                            if (uot_state.aliases) uot_state.aliases->expire(Clock::now());
+                            if (datagram_tunnels.aliases) datagram_tunnels.aliases->expire(Clock::now());
 #endif
-                            if (uot_state.active_deadline && Clock::now() >= *uot_state.active_deadline) {
-                                session.close(); uot_state.cancel(); break;
+                            if (datagram_tunnels.active_deadline && Clock::now() >= *datagram_tunnels.active_deadline) {
+                                session.close(); datagram_tunnels.cancel(); break;
                             }
                             busy = (result->input && !result->input_backpressured && !result->route_pending && !result->tunnel_pending) ||
                                 result->forwarded || result->delivered || result->output_dropped || result->input_error.has_value();
                             if (!busy) break;
                         }
                         if (session.closed) break;
-                        auto deadline = uot_state.active_deadline.value_or(Clock::time_point::max());
+                        auto deadline = datagram_tunnels.active_deadline.value_or(Clock::time_point::max());
                         if (resolution.active && !resolution.canceled) deadline = std::min(deadline, resolution.deadline);
                         auto ready = co_await ingress.wait(context, report, deadline);
                         if (!ready) { session.close(); break; }
                     }
-                    uot_state.cancel(); ingress.close();
+                    datagram_tunnels.cancel(); ingress.close();
                     co_return capy::results<>{};
-                } catch (...) { uot_state.cancel(); ingress.close(); session.close(); throw; }
+                } catch (...) { datagram_tunnels.cancel(); ingress.close(); session.close(); throw; }
             }
 
             auto udp_inspect_quic(Session& session, net::associated_udp::UdpIngress& ingress, UdpResolution& resolution,
@@ -461,7 +461,7 @@ namespace relay {
                 });
             }
 #endif
-            UotState uot_state;
+            DatagramTunnels datagram_tunnels;
             UdpResolution resolution;
             auto endpoint = ingress.open(bind);
             if (!endpoint) { (void)co_await reply(request_api, session, 1); session.close(); session.done = true; co_return; }
@@ -485,15 +485,15 @@ namespace relay {
                 std::vector<capy::task<capy::results<>>> tasks;
                 tasks.reserve(5);
                 tasks.push_back(udp_control(session, ingress));
-                tasks.push_back(udp_drive(session, context, ingress, resolution, uot_state));
+                tasks.push_back(udp_drive(session, context, ingress, resolution, datagram_tunnels));
                 tasks.push_back(udp_ordered(session, context, ingress, resolution, policy));
-                tasks.push_back(uot_sender(session, context, ingress, uot_state));
+                tasks.push_back(datagram_tunnel_sender(session, context, ingress, datagram_tunnels));
                 if (session.tunnel_factories && !session.tunnel_factories->empty())
-                    tasks.push_back(uot_state.readers.run([&session, &ingress, &uot_state](std::size_t index) {
-                        return uot_reader(session, ingress, uot_state, index);
+                    tasks.push_back(datagram_tunnels.readers.run([&session, &ingress, &datagram_tunnels](std::size_t index) {
+                        return datagram_tunnel_reader(session, ingress, datagram_tunnels, index);
                     }));
                 (void)co_await capy::when_all(std::move(tasks));
-            } catch (...) { uot_state.cancel(); ingress.close(); session.close(); session.done = true; throw; }
+            } catch (...) { datagram_tunnels.cancel(); ingress.close(); session.close(); session.done = true; throw; }
             ingress.close(); association->close(); session.close(); session.done = true;
         }
     }

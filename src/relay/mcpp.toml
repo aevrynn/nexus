@@ -171,7 +171,7 @@ sources = [
     "session/session_internal.cppm", "session/session_udp_types.cppm", "session/session_udp_alias_tunnel.cppm",
     "session/session_traffic.cpp", "session/session.cpp", "session/session_request.cpp",
     "session/session_direct_relay.cpp", "session/session_http.cpp", "session/session_redirect.cpp",
-    "session/session_udp_framed.cpp", "session/session_udp_tunnel.cpp", "session/session_udp_fakeip.cpp", "session/session_udp_route.cpp",
+    "session/session_udp_replies.cpp", "session/session_udp_tunnel.cpp", "session/session_udp_fakeip.cpp", "session/session_udp_route.cpp",
     "dns/dns_internal.cppm", "dns/dns.cpp",
     "outbound/dial.cpp", "routing/route_resolve.cpp", "dns/redirect_tcp_dns.cpp", "routing/route_resolve_udp.cpp", "outbound/tunnel_connect.cpp",
     "http/http_buffers.cppm", "plugin/stream_constraints.cppm", "plugin/plugin_io.cppm", "plugin/plugin_options.cppm", "plugin/plugin.cppm",

@@ -127,7 +127,7 @@ namespace relay::http_inbound {
         child.tunnel = (*child.tunnel_factories)[outbound - 2](child, context, false);
         if (!child.tunnel) { co_await send_h3_status(h, "502", until); co_return; }
         auto pt = child.tunnel->packet_transport();
-        if (pt.kind != net::PacketTransportKind::framed) {
+        if (pt.kind != net::PacketTransportKind::framed && !pt.native) {
             co_await send_h3_status(h, "502", until); co_return;
         }
         auto framing = pt.framing;
@@ -149,12 +149,32 @@ namespace relay::http_inbound {
                 if (!pkt) break;
                 auto credit = child.reserve_principal_datagram(true, pkt->size());
                 if (!credit) continue;
-                if (!net::encode_datagram_into(wire, framing, pa, *pkt)) break;
+                if (!pt.native && !net::encode_datagram_into(wire, framing, pa, *pkt)) break;
                 credit->submit();
-                if (!co_await child.tunnel->send(wire)) break;
+                auto sent = pt.native ? co_await pt.native.send(pa, *pkt) : co_await child.tunnel->send(wire);
+                if (!sent) break;
                 credit->complete(pkt->size());
                 child.touched = parent.touched = Clock::now();
                 child.count_traffic(true, pkt->size(), true, outbound);
+            }
+            child.close();
+            co_return capy::results<>{};
+        };
+        auto deliver = [&](std::span<std::uint8_t const> payload) {
+            auto credit = child.reserve_principal_datagram(false, payload.size());
+            if (!credit) return true;
+            if (!h.send_datagram(payload)) return false;
+            credit->complete(payload.size());
+            child.count_traffic(false, payload.size(), true, outbound);
+            return true;
+        };
+        auto native_dn = [&]() -> capy::task<capy::results<>> {
+            while (!child.closed && !parent.closed) {
+                auto packet = co_await pt.native.receive();
+                if (!packet || child.closed || parent.closed) break;
+                if (!packet->destination.matches(pa)) continue;
+                if (!deliver(packet->payload)) break;
+                child.touched = parent.touched = Clock::now();
             }
             child.close();
             co_return capy::results<>{};
@@ -170,14 +190,10 @@ namespace relay::http_inbound {
                     auto step = dec.next(span);
                     span = span.subspan(step.consumed);
                     if (step.status == net::DatagramStatus::accepted) {
-                        auto credit = child.reserve_principal_datagram(false, step.payload.size());
-                        if (!credit) continue;
-                        if (!h.send_datagram(step.payload)) {
+                        if (!deliver(step.payload)) {
                             child.close();
                             co_return capy::results<>{};
                         }
-                        credit->complete(step.payload.size());
-                        child.count_traffic(false, step.payload.size(), true, outbound);
                     } else if (step.status != net::DatagramStatus::incomplete) {
                         child.close();
                         co_return capy::results<>{};
@@ -188,7 +204,7 @@ namespace relay::http_inbound {
             child.close();
             co_return capy::results<>{};
         };
-        (void)co_await capy::when_all(up(), dn());
+        (void)co_await capy::when_all(up(), pt.native ? native_dn() : dn());
     }
 
     template<class H3H>

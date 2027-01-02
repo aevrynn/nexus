@@ -118,34 +118,25 @@ namespace relay::tcp_proxy_detail {
             stream_.cancel();
         }
 
-        auto send(std::span<std::uint8_t const> bytes) -> capy::task<bool> {
-#ifdef MCPP_FEATURE_PACKET_FILTER
-            if (packets_) return packets_->send(bytes);
-#endif
-            return send_stream(bytes);
-        }
+        auto send(std::span<std::uint8_t const> bytes) -> capy::task<bool> { return send_stream(bytes); }
 
         auto send_stream(std::span<std::uint8_t const> bytes) -> capy::task<bool> {
-            if (!ready_ || canceled_) co_return false;
+            if (!stream_ready()) co_return false;
             bool sent = false;
             if (codec_) sent = co_await codec_->send(bytes);
-            else if (udp_) sent = co_await udp_->send(bytes);
             else sent = co_await stream_.send(bytes);
             if (sent) session_.touched = Clock::now();
             co_return sent;
         }
 
         auto read(std::span<std::uint8_t> bytes) -> capy::task<std::expected<std::size_t, std::string>> {
-#ifdef MCPP_FEATURE_PACKET_FILTER
-            if (packets_) return packets_->read(bytes);
-#endif
             return read_stream(bytes);
         }
 
         auto read_stream(std::span<std::uint8_t> bytes) -> capy::task<std::expected<std::size_t, std::string>> {
-            if (!ready_ || canceled_) co_return std::unexpected("TCP proxy stream closed");
-            if (codec_ || udp_) {
-                auto count = codec_ ? co_await codec_->read(bytes) : co_await udp_->read(bytes);
+            if (!stream_ready()) co_return std::unexpected("TCP proxy stream closed");
+            if (codec_) {
+                auto count = co_await codec_->read(bytes);
                 if (count && *count) session_.touched = Clock::now();
                 co_return count;
             }
@@ -191,9 +182,25 @@ namespace relay::tcp_proxy_detail {
             return session_.download_stream(stream_, relay_local_);
         }
 
-        auto packet_transport() const noexcept -> net::PacketTransport {
+        auto send_packet(net::ProxyAddress const& address, std::span<std::uint8_t const> payload) -> capy::task<bool> {
+#ifdef MCPP_FEATURE_PACKET_FILTER
+            if (packets_) return packets_->send(address, payload);
+#endif
+            return udp_->send(address, payload, session_.touched);
+        }
+
+        auto receive_packet() -> capy::task<std::optional<net::DatagramView>> {
+#ifdef MCPP_FEATURE_PACKET_FILTER
+            if (packets_) return packets_->receive();
+#endif
+            return udp_->receive(session_.touched);
+        }
+
+        auto packet_transport() noexcept -> net::PacketTransport {
             if (!profile_.udp || !profile_.plugin_profile || (detour_ && profile_.plugin_profile->datagram_socket))
                 return {};
+            if (profile_.plugin_profile->datagram_socket || profile_.plugin_profile->filter)
+                return net::PacketTransport::addressed(*this);
             return profile_.plugin_profile->packet_transport(codec_ ? codec_->state() : nullptr);
         }
 

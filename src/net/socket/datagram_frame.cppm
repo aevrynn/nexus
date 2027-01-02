@@ -2,6 +2,7 @@ module;
 #include "../../../include/nexus/protocol_packet_stream.h"
 export module net.datagram_frame;
 import std;
+import capy;
 
 export namespace net {
     enum class ProxyAddressFamily { ipv4, ipv6, domain };
@@ -25,25 +26,8 @@ export namespace net {
         bool connected=false,crlf=false;
         auto operator==(DatagramFraming const&) const -> bool = default;
     };
-    enum class PacketTransportKind { none, framed, channel };
+    enum class PacketTransportKind { none, framed, channel, native };
     using PacketPrefaceTable = nx_packet_preface_v1;
-    struct PacketTransport {
-        PacketTransportKind kind=PacketTransportKind::none;
-        DatagramFraming framing{};
-        PacketPrefaceTable const* preface = nullptr;
-        nx_packet_stream_v1 const* codec = nullptr;
-        void const* configuration = nullptr;
-
-        [[nodiscard]] static auto plugin(nx_packet_stream_v1 const& api, void const* configuration,
-                                         void const* session = nullptr) noexcept -> PacketTransport {
-            switch (api.kind(configuration, session)) {
-                case NX_ASSOC_FIXED: return {PacketTransportKind::framed, {.connected = true}};
-                case NX_ASSOC_ADDRESSED: return {PacketTransportKind::framed, {AddressWire::packetaddr}};
-                case NX_ASSOC_SHARED: return {PacketTransportKind::channel, {}, nullptr, &api, configuration};
-                default: return {};
-            }
-        }
-    };
     struct DatagramResult {
         DatagramStatus status=DatagramStatus::incomplete;
         std::size_t consumed=0;
@@ -83,60 +67,77 @@ export namespace net {
     inline auto address_view(ProxyAddress const& a) noexcept -> AddressView {
         return {a.family, {a.bytes.data(), a.length}, a.port};
     }
+    inline auto udp_destination(ProxyAddress const& address) noexcept -> nx_destination {
+        nx_destination result;
+        result.network = NX_UDP;
+        result.family = address.family == ProxyAddressFamily::ipv4 ? 4 :
+                        address.family == ProxyAddressFamily::ipv6 ? 6 : 0;
+        result.length = address.length;
+        result.port = address.port;
+        std::copy_n(address.bytes.data(), address.length, result.host);
+        return result;
+    }
+
+    inline auto udp_address_view(nx_destination const& address) noexcept -> std::optional<AddressView> {
+        if (address.network != NX_UDP || !address.port) return std::nullopt;
+        auto family = ProxyAddressFamily::domain;
+        if (address.family == 4 && address.length == 4) family = ProxyAddressFamily::ipv4;
+        else if (address.family == 6 && address.length == 16) family = ProxyAddressFamily::ipv6;
+        else if (address.family || !address.length) return std::nullopt;
+        return AddressView{family, {address.host, address.length}, address.port};
+    }
+
     struct DatagramView {
         AddressView destination;
         std::span<std::uint8_t const> payload;
+    };
+    // One writer and one reader on the tunnel's executor. A received view
+    // is borrowed until the next receive. Cancel and join before destruction.
+    struct NativePacketPort {
+        struct Operations {
+            capy::task<bool> (*send)(void*, ProxyAddress const&, std::span<std::uint8_t const>);
+            capy::task<std::optional<DatagramView>> (*receive)(void*);
+        };
+        void* context = nullptr;
+        Operations const* operations = nullptr;
 
-        inline auto wire() const noexcept -> nx_uot_view {
-            auto const& a = destination;
-            std::uint8_t family = a.family == ProxyAddressFamily::ipv4 ? 4 :
-                                  a.family == ProxyAddressFamily::ipv6 ? 6 :
-                                  a.family == ProxyAddressFamily::domain ? 0 : 255;
-            return {a.bytes.data(), payload.data(), a.bytes.size(), payload.size(), a.port, family};
+        explicit operator bool() const noexcept { return operations != nullptr; }
+        auto send(ProxyAddress const& address, std::span<std::uint8_t const> payload) const -> capy::task<bool> {
+            return operations->send(context, address, payload);
         }
-        inline auto size() const noexcept -> std::size_t {
-            auto v = wire();
-            return nx_uot_size(&v);
-        }
-        inline auto write(std::span<std::uint8_t> out) const noexcept -> std::size_t {
-            auto v = wire();
-            return nx_uot_write(&v, out.data(), out.size());
+        auto receive() const -> capy::task<std::optional<DatagramView>> {
+            return operations->receive(context);
         }
     };
-    // Single-frame tunnel send. Reject truncation and trailing bytes.
-    inline auto parse_uot(std::span<std::uint8_t const> bytes) noexcept -> std::optional<DatagramView> {
-        nx_uot_view v;
-        auto n = nx_uot_read(bytes.data(), bytes.size(), &v);
-        if (n <= 0 || std::size_t(n) != bytes.size()) return {};
-        auto family = v.family == 4 ? ProxyAddressFamily::ipv4 :
-                      v.family == 6 ? ProxyAddressFamily::ipv6 : ProxyAddressFamily::domain;
-        return DatagramView{{family, {v.address, v.address_size}, v.port}, {v.payload, v.payload_size}};
-    }
+    struct PacketTransport {
+        PacketTransportKind kind=PacketTransportKind::none;
+        DatagramFraming framing{};
+        PacketPrefaceTable const* preface = nullptr;
+        nx_packet_stream_v1 const* codec = nullptr;
+        void const* configuration = nullptr;
+        NativePacketPort native{};
 
-    // One retained frame on short reads. Full frames go directly to the reader.
-    class DatagramOutputFrame {
-        std::unique_ptr<std::uint8_t[]> storage_;
-        std::size_t capacity_ = 0, offset_ = 0, end_ = 0;
-    public:
-        inline auto pending() const noexcept -> bool { return offset_ < end_; }
-        inline auto drain(std::span<std::uint8_t> dst) noexcept -> std::size_t {
-            auto n = std::min(dst.size(), end_ - offset_);
-            if (n) std::memcpy(dst.data(), storage_.get() + offset_, n);
-            offset_ += n;
-            return n;
+        template<class Carrier>
+        static auto addressed(Carrier& carrier) noexcept -> PacketTransport {
+            static constexpr NativePacketPort::Operations operations{
+                [](void* context, ProxyAddress const& address, std::span<std::uint8_t const> payload) {
+                    return static_cast<Carrier*>(context)->send_packet(address, payload);
+                },
+                [](void* context) {
+                    return static_cast<Carrier*>(context)->receive_packet();
+                }
+            };
+            return {.kind = PacketTransportKind::native, .native = {&carrier, &operations}};
         }
-        inline auto deliver(DatagramView frame, std::span<std::uint8_t> dst) -> std::size_t {
-            if (pending() || dst.empty()) return 0;
-            auto n = frame.size();
-            if (!n) return 0;
-            if (n <= dst.size()) return frame.write(dst);
-            if (capacity_ < n) {
-                storage_ = std::make_unique_for_overwrite<std::uint8_t[]>(n);
-                capacity_ = n;
+
+        [[nodiscard]] static auto plugin(nx_packet_stream_v1 const& api, void const* configuration,
+                                         void const* session = nullptr) noexcept -> PacketTransport {
+            switch (api.kind(configuration, session)) {
+                case NX_ASSOC_FIXED: return {PacketTransportKind::framed, {.connected = true}};
+                case NX_ASSOC_ADDRESSED: return {PacketTransportKind::framed, {AddressWire::packetaddr}};
+                case NX_ASSOC_SHARED: return {PacketTransportKind::channel, {}, nullptr, &api, configuration};
+                default: return {};
             }
-            offset_ = 0;
-            end_ = frame.write({storage_.get(), n});
-            return drain(dst);
         }
     };
     auto encode_datagram_into(std::vector<std::uint8_t>& output,DatagramFraming framing,ProxyAddress const& address,

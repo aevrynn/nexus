@@ -164,30 +164,44 @@ export namespace net::stream_datagrams {
                     auto peer=index<state.routed.soft_cap() ? ProxyAddress{} : peer_address(state.fixed.peer(index-state.routed.soft_cap()));
                     DatagramDecoder decoder(slot.framing,peer);
                     platform::ThreadLocalBytePool<16384,4> buffer;
-                    if (!buffer.acquire()) { state.session.close(); state.cancel(); co_return capy::results<>{}; }
-                    auto bytes=std::span(buffer.get(),buffer.size);
+                    if (!slot.native && !buffer.acquire()) { state.session.close(); state.cancel(); co_return capy::results<>{}; }
+                    std::size_t offset=0,end=0;
                     while (!state.session.closed && !slot.rotating) {
-                        auto n=co_await slot.tunnel->read(bytes);
-                        if (!n || !*n || *n>bytes.size()) { if (!slot.rotating) state.session.close(); break; }
-                        std::size_t offset=0;
-                        while (offset<*n && !state.session.closed && !slot.rotating) {
-                            auto packet=decoder.next(bytes.subspan(offset,*n-offset)); offset+=packet.consumed;
-                            if (packet.status==DatagramStatus::incomplete) break;
-                            if (packet.status!=DatagramStatus::accepted || packet.destination.family==ProxyAddressFamily::domain) { state.session.close(); break; }
-                            UdpEndpoint source{packet.destination.family==ProxyAddressFamily::ipv4 ? std::uint8_t{4} : std::uint8_t{6},{},packet.destination.port};
-                            std::copy_n(packet.destination.bytes.begin(),packet.destination.length,source.address.begin());
-                            while (!state.session.closed && !slot.rotating && slot.authorization.classify(source)==UdpReplyAuthorization::pending) {
-                                slot.auth_wake.clear();
-                                if (slot.authorization.classify(source)!=UdpReplyAuthorization::pending) break;
-                                auto [error]=slot.active_deadline ? co_await io::timeout(slot.auth_wake.wait(),*slot.active_deadline) : co_await slot.auth_wake.wait();
-                                if (error && state.session.closed) break;
+                        DatagramResult decoded;
+                        std::optional<DatagramView> packet;
+                        if (slot.native) {
+                            packet=co_await slot.native.receive();
+                            if (!packet) { if (!slot.rotating) state.session.close(); break; }
+                        } else {
+                            auto bytes=std::span(buffer.get(),buffer.size);
+                            if (offset==end) {
+                                auto n=co_await slot.tunnel->read(bytes);
+                                if (!n || !*n || *n>bytes.size()) { if (!slot.rotating) state.session.close(); break; }
+                                offset=0; end=*n;
                             }
-                            if (!state.session.closed && !slot.rotating && slot.authorization.accepts(source)) {
-                                auto sr=try_send_reply_sync(state,replies,packet.destination,packet.payload,true,slot.outbound);
-                                if (sr==SyncReplyResult::failed || (sr==SyncReplyResult::need_async &&
-                                    !co_await send_reply(state,replies,packet.destination,packet.payload,Clock::now()+300s,true,slot.outbound))) {
-                                    state.session.close(); break;
-                                }
+                            if (state.session.closed || slot.rotating) break;
+                            decoded=decoder.next(bytes.first(end).subspan(offset));
+                            offset+=decoded.consumed;
+                            if (decoded.status==DatagramStatus::incomplete) { offset=end; continue; }
+                            if (decoded.status!=DatagramStatus::accepted) { state.session.close(); break; }
+                            packet=DatagramView{address_view(decoded.destination),decoded.payload};
+                        }
+                        auto const& address=packet->destination;
+                        if (address.family==ProxyAddressFamily::domain) { state.session.close(); break; }
+                        UdpEndpoint source{address.family==ProxyAddressFamily::ipv4 ? std::uint8_t{4} : std::uint8_t{6},{},address.port};
+                        std::ranges::copy(address.bytes,source.address.begin());
+                        while (!state.session.closed && !slot.rotating && slot.authorization.classify(source)==UdpReplyAuthorization::pending) {
+                            slot.auth_wake.clear();
+                            if (slot.authorization.classify(source)!=UdpReplyAuthorization::pending) break;
+                            auto [error]=slot.active_deadline ? co_await io::timeout(slot.auth_wake.wait(),*slot.active_deadline) : co_await slot.auth_wake.wait();
+                            if (error && state.session.closed) break;
+                        }
+                        if (!state.session.closed && !slot.rotating && slot.authorization.accepts(source)) {
+                            auto const reply=peer_address(source);
+                            auto sr=try_send_reply_sync(state,replies,reply,packet->payload,true,slot.outbound);
+                            if (sr==SyncReplyResult::failed || (sr==SyncReplyResult::need_async &&
+                                !co_await send_reply(state,replies,reply,packet->payload,Clock::now()+300s,true,slot.outbound))) {
+                                state.session.close(); break;
                             }
                         }
                     }

@@ -61,7 +61,7 @@ namespace relay {
         }
     };
     struct TunnelFacade : pro::facade_builder
-        ::add_convention<pro::member_dispatch<"packet_transport">, net::PacketTransport() const noexcept>
+        ::add_convention<pro::member_dispatch<"packet_transport">, net::PacketTransport() noexcept>
         ::add_convention<TunnelConnectPackets, capy::task<TunnelConnectResult>(Clock::time_point),
             capy::task<TunnelConnectResult>(net::ProxyAddress const&, Clock::time_point)>
         ::add_convention<pro::member_dispatch<"connect_until">, capy::task<TunnelConnectResult>(io::endpoint, Clock::time_point)>

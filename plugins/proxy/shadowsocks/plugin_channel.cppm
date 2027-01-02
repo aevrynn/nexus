@@ -77,16 +77,8 @@ export namespace ss2022 {
         }
     };
 
-    [[nodiscard]] inline auto destination(nx_destination const& target, Writable output) noexcept
-        -> Result<Bytes> {
-        if (target.network == NX_UDP) {
-            output[0] = 3;
-            output[1] = static_cast<Byte>(udp_marker.size());
-            std::memcpy(output.data() + 2, udp_marker.data(), udp_marker.size());
-            write_be(output.data() + 2 + udp_marker.size(), std::uint16_t{});
-            return output.first(udp_marker.size() + 4);
-        }
-        if (target.network != NX_TCP || !target.port || !target.length) return std::unexpected(Error::address);
+    [[nodiscard]] inline auto packet_address(nx_destination const& target, Writable output) noexcept -> Result<Bytes> {
+        if (!target.port || !target.length) return std::unexpected(Error::address);
         std::size_t start = 1;
         if (!target.family) {
             output[0] = 3;
@@ -101,6 +93,18 @@ export namespace ss2022 {
         std::memcpy(output.data() + start, target.host, target.length);
         write_be(output.data() + start + target.length, target.port);
         return output.first(start + target.length + 2);
+    }
+
+    [[nodiscard]] inline auto destination(nx_destination const& target, Writable output) noexcept -> Result<Bytes> {
+        if (target.network == NX_UDP) {
+            output[0] = 3;
+            output[1] = static_cast<Byte>(udp_marker.size());
+            std::memcpy(output.data() + 2, udp_marker.data(), udp_marker.size());
+            write_be(output.data() + 2 + udp_marker.size(), std::uint16_t{});
+            return output.first(udp_marker.size() + 4);
+        }
+        if (target.network != NX_TCP) return std::unexpected(Error::address);
+        return packet_address(target, output);
     }
 
     [[nodiscard]] inline auto parse_destination(Bytes address, bool uot, nx_destination& target) noexcept

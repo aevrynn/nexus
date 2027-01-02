@@ -139,7 +139,7 @@ export namespace relay::plugin {
         nx_datagram_socket_v1 const* datagram_socket{};
         nx_listener_v1 const* listener{};
         nx_record_v1 const* first_record{};
-        nx_packet_filter_v1 const* filter{};
+        nx_packet_filter_v2 const* filter{};
         nx_packet_stream_v1 const* packets{};
         decltype(nx_stream_constraints_v1::direct) direct{};
         nx_exchange_v1 const* exchange{};
@@ -154,11 +154,7 @@ export namespace relay::plugin {
             return {(api->capabilities & NX_SOCKS_ADDRESS) ? net::AddressWire::socks : net::AddressWire::uot,
                     false, (api->capabilities & NX_TRAILING_CRLF) != 0};
         }
-        auto framing() const noexcept -> net::DatagramFraming {
-            if (!filter) return framing_for(api);
-            return {(filter->framing & NX_SOCKS_ADDRESS) ? net::AddressWire::socks : net::AddressWire::uot,
-                    false, (filter->framing & NX_TRAILING_CRLF) != 0};
-        }
+        auto framing() const noexcept -> net::DatagramFraming { return framing_for(api); }
         auto packet_transport(void const* session = nullptr) const noexcept -> net::PacketTransport {
             if (packets) return net::PacketTransport::plugin(*packets, configuration, session);
             if (!(api->capabilities & NX_DATAGRAMS)) return {};

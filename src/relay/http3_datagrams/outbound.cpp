@@ -122,7 +122,7 @@ namespace relay {
             bool pooled_fresh_ = false;
             capy::async_event opened_event_;
             std::stop_source cancel_stop_;
-            net::DatagramOutputFrame datagram_;
+            std::vector<std::uint8_t> received_;
             net::ProxyAddress remote_addr_{};
 
             auto idle_limit() const noexcept -> std::chrono::milliseconds {
@@ -186,8 +186,8 @@ namespace relay {
                 }
             }
             auto connect_until(io::endpoint, Clock::time_point) -> capy::task<TunnelConnectResult> { co_return TunnelConnectResult::failed; }
-            auto packet_transport() const noexcept -> net::PacketTransport {
-                return {net::PacketTransportKind::framed, {}};
+            auto packet_transport() noexcept -> net::PacketTransport {
+                return net::PacketTransport::addressed(*this);
             }
             auto connect_packets(Clock::time_point deadline) -> capy::task<TunnelConnectResult> {
                 if (starting_ || launched_ || canceled_ || session_.closed || Clock::now()>=deadline)
@@ -227,20 +227,20 @@ namespace relay {
                 co_return last;
             }
 
-            auto send(std::span<std::uint8_t const> bytes) -> capy::task<bool> {
-                if (canceled_ || !launched_) co_return false;
-                auto frame = net::parse_uot(bytes);
-                if (!frame) co_return false;
+            auto send_packet(net::ProxyAddress const& address, std::span<std::uint8_t const> payload) -> capy::task<bool> {
+                if (canceled_ || !launched_ || !net::valid_proxy_address(address) || !address.port) co_return false;
+                auto target = net::address_view(address);
                 if (!opened_) {
-                    if (!frame->destination.store(remote_addr_)) co_return false;
-                    auto target = frame->wire();
+                    remote_addr_ = address;
+                    std::uint8_t family = address.family == net::ProxyAddressFamily::ipv4 ? 4 :
+                                  address.family == net::ProxyAddressFamily::ipv6 ? 6 : 0;
                     auto open_deadline = Clock::now() + std::chrono::milliseconds(profile_.timeout);
                     auto parent_stop = co_await capy::this_coro::stop_token;
                     std::stop_callback link_parent(parent_stop, [this]() noexcept { cancel_stop_.request_stop(); });
                     std::stop_callback link_session(session_.stop.get_token(), [this]() noexcept { cancel_stop_.request_stop(); });
                     for (;;) {
                         auto opened = co_await capy::run(cancel_stop_.get_token())(
-                            connection_->client.open_udp_stream(target.family, frame->destination.bytes,
+                            connection_->client.open_udp_stream(family, target.bytes,
                                 remote_addr_.port, open_deadline));
                         if (opened) {
                             udp_stream_id_ = *opened;
@@ -261,15 +261,15 @@ namespace relay {
                     }
                     opened_ = true;
                     opened_event_.set();
-                } else if (!frame->destination.matches(remote_addr_)) co_return false;
+                } else if (!target.matches(remote_addr_)) co_return false;
                 auto& client = connection_->client;
-                auto state = client.send_udp_stream(*udp_stream_id_, frame->payload);
+                auto state = client.send_udp_stream(*udp_stream_id_, payload);
                 if (state == http3_datagrams::UdpWrite::blocked) {
                     auto deadline = Clock::now() + profile_.client->transport().idle_timeout;
                     while (state == http3_datagrams::UdpWrite::blocked) {
                         if (!co_await client.wait_udp_writable(*udp_stream_id_, deadline) || canceled_ || session_.closed)
                             co_return false;
-                        state = client.send_udp_stream(*udp_stream_id_, frame->payload);
+                        state = client.send_udp_stream(*udp_stream_id_, payload);
                     }
                 }
                 if (state != http3_datagrams::UdpWrite::sent) co_return false;
@@ -277,29 +277,26 @@ namespace relay {
                 co_return true;
             }
 
-            auto read(std::span<std::uint8_t> bytes) -> capy::task<std::expected<std::size_t, std::string>> {
-                if (canceled_ || !launched_) co_return std::unexpected("HTTP/3 closed");
+            auto receive_packet() -> capy::task<std::optional<net::DatagramView>> {
+                if (canceled_ || !launched_) co_return std::nullopt;
                 while (!opened_) {
                     opened_event_.clear();
                     if (opened_) break;
-                    if (canceled_ || session_.closed) co_return std::unexpected("HTTP/3 closed");
-                    auto [ec] = co_await opened_event_.wait();
-                    if (ec) co_return std::unexpected("HTTP/3 interrupted");
+                    if (canceled_ || session_.closed) co_return std::nullopt;
+                    auto [error] = co_await opened_event_.wait();
+                    if (error) co_return std::nullopt;
                 }
-                for (;;) {
-                    if (bytes.empty()) co_return std::size_t{};
-                    if (datagram_.pending()) {
-                        session_.touched = Clock::now();
-                        co_return datagram_.drain(bytes);
-                    }
-                    auto deadline = Clock::now() + std::chrono::seconds(300);
-                    auto pkt = co_await connection_->client.receive_udp_stream(*udp_stream_id_, deadline);
-                    if (!pkt) co_return std::unexpected("HTTP/3 datagram stream closed");
-                    if (auto written = datagram_.deliver({net::address_view(remote_addr_), *pkt}, bytes)) {
-                        session_.touched = Clock::now();
-                        co_return written;
-                    }
-                }
+                if (canceled_ || session_.closed) co_return std::nullopt;
+                auto deadline = Clock::now() + std::chrono::seconds(300);
+                auto packet = co_await connection_->client.receive_udp_stream(*udp_stream_id_, deadline);
+                if (!packet || canceled_ || session_.closed) co_return std::nullopt;
+                received_ = std::move(*packet);
+                session_.touched = Clock::now();
+                co_return net::DatagramView{net::address_view(remote_addr_), received_};
+            }
+            auto send(std::span<std::uint8_t const>) -> capy::task<bool> { return Session::unavailable_transfer(); }
+            auto read(std::span<std::uint8_t>) -> Session::ReadTask {
+                co_return std::unexpected("datagram tunnel has no byte stream");
             }
             auto close_output() -> capy::task<bool> { co_return true; }
             auto upload() -> capy::task<bool> { co_return false; }

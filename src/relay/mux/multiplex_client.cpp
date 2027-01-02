@@ -272,7 +272,7 @@ namespace relay::multiplex {
             return self.start(target, deadline);
         }
 
-        auto packet_transport(this Tunnel const& self) noexcept -> net::PacketTransport {
+        auto packet_transport(this Tunnel& self) noexcept -> net::PacketTransport {
             if (self.ensure_packet_fallback()) return self.packet_fallback_->packet_transport();
             auto const& profile = self.worker_.profile;
             if (!profile.udp) return {};

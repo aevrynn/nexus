@@ -2,6 +2,7 @@ module;
 #include <nexus/protocol_keyed.h>
 export module plugin.shadowsocks.client;
 import std;
+import plugin.shadowsocks.channel;
 import plugin.shadowsocks.clock;
 import plugin.shadowsocks.crypto;
 import plugin.shadowsocks.packets;
@@ -78,23 +79,23 @@ export namespace ss2022 {
     public:
         Client(Profile const& profile, PacketKeys keys) : profile_(profile), keys_(std::move(keys)) {}
 
-        [[nodiscard]] auto encode(this Client& self, Bytes input, Writable wire) -> Result<std::size_t> {
-            auto size = address_size(input);
-            if (!size || input.size() < size + 2 || !port(input.first(size)) ||
-                read_be<std::uint16_t>(input.data() + size) != input.size() - size - 2)
-                return std::unexpected(Error::address);
-            auto selected = self.family(input.front() == 4);
+        [[nodiscard]] auto encode(this Client& self, nx_destination const& target, Bytes payload, Writable wire)
+            -> Result<std::size_t> {
+            std::array<Byte, max_address> storage;
+            auto address = packet_address(target, storage);
+            if (!address) return std::unexpected(address.error());
+            auto selected = self.family(target.family == 6);
             if (!selected) return std::unexpected(selected.error());
             auto& family = **selected;
             auto now = self.profile_.crypto.sample();
             if (!now) return std::unexpected(now.error());
             auto number = family.history.next(*now);
             if (!number) return std::unexpected(number.error());
-            Packet packet{family.id, *number, now->wall, input.first(size), input.subspan(size + 2)};
+            Packet packet{family.id, *number, now->wall, *address, payload};
             return self.keys_.encode(self.profile_.crypto, family.tx, packet, {}, wire);
         }
 
-        [[nodiscard]] auto decode(this Client& self, Writable wire) -> Result<Bytes> {
+        [[nodiscard]] auto decode(this Client& self, Writable wire, nx_destination& source) -> Result<Bytes> {
             auto now = self.profile_.crypto.sample();
             if (!now) return std::unexpected(now.error());
             bool active = false;
@@ -122,16 +123,10 @@ export namespace ss2022 {
                 family.previous = std::move(family.current);
                 family.current = {fields->session, std::move(packet.candidate)};
             }
-            if (!port(fields->address)) return std::unexpected(Error::address);
-
-            // Move just the address into two consumed prefix bytes. A zero
-            // length payload is an ordinary datagram with a zero length word.
-            auto size = fields->address.size();
-            auto offset = static_cast<std::size_t>(fields->address.data() - wire.data()) - 2;
-            auto output = wire.subspan(offset, size + 2 + fields->payload.size());
-            std::memmove(output.data(), fields->address.data(), size);
-            write_be(output.data() + size, static_cast<std::uint16_t>(fields->payload.size()));
-            return output;
+            auto address = parse_destination(fields->address, false, source);
+            if (!address) return std::unexpected(address.error());
+            source.network = NX_UDP;
+            return fields->payload;
         }
     };
 
@@ -145,20 +140,21 @@ export namespace ss2022 {
 
     inline auto destroy_packets(void* state) noexcept -> void { delete static_cast<Client*>(state); }
 
-    [[nodiscard]] inline auto encode_packet(void* state, Byte const* input, std::size_t length,
-                                           nx_buffer* out) noexcept -> int try {
+    [[nodiscard]] inline auto encode_packet(void* state, nx_destination const* destination, Byte const* payload,
+                                           std::size_t length, nx_buffer* out) noexcept -> int try {
         auto* wire = nx_buffer_data(out);
-        if (!state || !input || length > max_body || !wire) return -1;
-        auto size = static_cast<Client*>(state)->encode({input, length}, {wire, out->capacity - out->offset});
+        if (!state || !destination || destination->network != NX_UDP || (length && !payload) || length > max_body || !wire)
+            return -1;
+        auto size = static_cast<Client*>(state)->encode(*destination, {payload, length}, {wire, out->capacity - out->offset});
         if (!size) return -1;
         out->length = *size;
         return NX_READY;
     } catch (...) { return -1; }
 
-    [[nodiscard]] inline auto decode_packet(void* state, nx_buffer* wire) noexcept -> int try {
+    [[nodiscard]] inline auto decode_packet(void* state, nx_buffer* wire, nx_destination* source) noexcept -> int try {
         auto* input = nx_buffer_data(wire);
-        if (!state || !input || wire->length > max_body) return -1;
-        auto frame = static_cast<Client*>(state)->decode({input, wire->length});
+        if (!state || !input || !source || wire->length > max_body) return -1;
+        auto frame = static_cast<Client*>(state)->decode({input, wire->length}, *source);
         if (!frame) {
             switch (frame.error()) {
             case Error::conflict:
@@ -175,9 +171,9 @@ export namespace ss2022 {
         return NX_READY;
     } catch (...) { return -1; }
 
-    inline constexpr nx_packet_filter_v1 packets{
-        NX_PACKET_FILTER_ABI, sizeof(nx_packet_filter_v1), NX_SOCKS_ADDRESS,
-        aes_overhead + max_identities * 16 + header_size - 2,
+    inline constexpr nx_packet_filter_v2 packets{
+        NX_PACKET_FILTER_ABI, sizeof(nx_packet_filter_v2),
+        aes_overhead + max_identities * 16 + header_size + 4,
         open_packets, destroy_packets, encode_packet, decode_packet
     };
 }

@@ -54,7 +54,7 @@ NX_PLUGIN_ENTRY(ssh) {
 | --- | --- | --- |
 | 普通有序流，握手后可继续编解码 | `NX_INBOUND`、`NX_OUTBOUND` | `nx_configure_v1.configure` 创建配置，根表提供 `open`、`handshake`、`close`，或使用 `nx_transport_v1` 创建已连接流上的状态 |
 | 只做出站握手，或在已认证承载上准入 | `NX_OUTBOUND` 或 `NX_INBOUND` | [`nx_setup_v2`](../../include/nexus/protocol_plugin.h)、[`nx_admission_v2`](../../include/nexus/protocol_admission.h) |
-| 持续过滤、顺序复用或利用 TLS 握手 | 流角色 | [`nx_keyed_v2`](../../include/nexus/protocol_keyed.h)、[`nx_stream_pool_v1`](../../include/nexus/protocol_pool.h)、[`nx_exchange_v1`](../../include/nexus/protocol_secure_stream.h) |
+| 持续过滤、顺序复用或利用 TLS 握手 | 流角色 | [`nx_keyed_v3`](../../include/nexus/protocol_keyed.h)、[`nx_stream_pool_v1`](../../include/nexus/protocol_pool.h)、[`nx_exchange_v1`](../../include/nexus/protocol_secure_stream.h) |
 | 同一物理连接上的并发子流或 HTTP 交换 | 流角色 | [`nx_multiplex_v1`](../../include/nexus/protocol_multiplex.h)、[`nx_http_stream_v1`](../../include/nexus/protocol_http.h) |
 | 加密流中的可复用子流承载 | `NX_TRANSPORT` | [`nx_multiplex_transport_v1`](../../include/nexus/protocol_multiplex_transport.h) |
 | 一个或多个 HTTP 请求承载逻辑字节流 | `NX_TRANSPORT` | [`nx_http_channel_v3`](../../include/nexus/protocol_http_channel.h) |
@@ -124,7 +124,7 @@ outbounds {
 | --- | --- |
 | `const nx_options_v1 *`，或 `nx_http_config.options` | 在本次回调有效的结构化视图。没有配置时节点数为零。通用转换将非空原始文本映射为一个无名节点的唯一字符串参数。要求结构化输入的角色可提前拒绝文本 |
 | `nx_configure_v1.configure`、`nx_setup_v2.prepare`、`nx_admission_config.options` | 统一借用 `nx_options_v1`。同一张根表可为不同角色声明独立的配置工厂 |
-| `nx_keyed_v2.configure` | 除结构化选项和资源句柄之外，可按 `max_keys` 要求宿主提供有序的 `nx_key_view` 密钥视图。宿主读取 `options` 外声明的 `host-key-file`，去掉一个末尾 LF 或 CRLF，再严格解码 Base64 |
+| `nx_keyed_v3.configure` | 除结构化选项和资源句柄之外，可按 `max_keys` 要求宿主提供有序的 `nx_key_view` 密钥视图。宿主读取 `options` 外声明的 `host-key-file`，去掉一个末尾 LF 或 CRLF，再严格解码 Base64 |
 
 ### 结构化选项
 
@@ -136,7 +136,7 @@ static constexpr nx_configure_v1 factory{NX_CONFIGURE_ABI, sizeof(nx_configure_v
 static constexpr nx_extension extensions[]{{NX_CONFIGURE_EXTENSION, &factory}};
 ```
 
-迁移旧插件时保留 `nx_protocol_v4`，将 `reserved_configure` 留空，删除旧的选项格式能力位。宿主会拒绝仍填写旧文本回调的描述符。仅握手、请求准入和密钥过滤扩展分别升级到 `nx_setup_v2`、`nx_admission_v2` 和 `nx_keyed_v2`，需要用新头文件重新编译。宿主会在装载时校验扩展版本和必需回调。
+迁移旧插件时保留 `nx_protocol_v4`，将 `reserved_configure` 留空，删除旧的选项格式能力位。宿主会拒绝仍填写旧文本回调的描述符。仅握手、请求准入和密钥过滤扩展分别升级到 `nx_setup_v2`、`nx_admission_v2` 和 `nx_keyed_v3`，需要用新头文件重新编译。宿主会在装载时校验扩展版本和必需回调。
 
 [`protocol_options.h`](../../include/nexus/protocol_options.h) 声明节点、属性、值和文件访问接口。先调用 `nx_options_valid(options)`，再遍历 `nodes[0..count)`。每个 `nx_option_node` 包含名称、可选类型标注、位置参数、属性及子节点。节点有序，同名节点可以重复。参数和属性各自保留顺序。KDL 解析器对同一节点的同名属性保留最后一个值，需要重复表达时使用多个节点。
 
@@ -359,9 +359,9 @@ routing { final "upstream"; }
 
 Shadowsocks 的第一份密钥是用户密钥，后续身份密钥按从外到内排序。出站至多接受八份身份密钥，入站与 ChaCha20 均只接受一份主密钥。显式库配置可以使用标量方法名或 `options { method "2022-blake3-aes-128-gcm"; }`。带 `host-key-file` 的凭据监听器只接受一个方法名，宿主以该值、描述符和密钥共同标识 UDP 重放历史。
 
-[`nx_keyed_v2`](../../include/nexus/protocol_keyed.h) 以 `configure(services, role, mode, options, resource, keys, count)` 准备配置。流状态由 `transport.open` 创建。工厂在配置阶段接收 `mode`，零表示只处理 TCP，`NX_PACKET_STREAM` 表示流内数据报，`NX_PACKET_NATIVE` 表示原生数据报。支持何种方式由表的 `modes` 指明。采用 `first_record` 时第一条记录的头部与解码回调单独提供。
+[`nx_keyed_v3`](../../include/nexus/protocol_keyed.h) 以 `configure(services, role, mode, options, resource, keys, count)` 准备配置。流状态由 `transport.open` 创建。工厂在配置阶段接收 `mode`，零表示只处理 TCP，`NX_PACKET_STREAM` 表示流内数据报，`NX_PACKET_NATIVE` 表示原生数据报。支持何种方式由表的 `modes` 指明。采用 `first_record` 时第一条记录的头部与解码回调单独提供。
 
-- 原生数据报过滤器每个关联有独立的 `open` 和 `destroy`。一次 `encode` 或 `decode` 处理一个完整数据报。`NX_PACKET_DROP` 丢弃当前报文，负值终止关联。宿主按 `overhead` 预留空间，插件负责认证和序号。
+- 原生数据报过滤器 `nx_packet_filter_v2` 每个关联有独立的 `open` 和 `destroy`。`encode` 借用目的地址及载荷，并将线格式写入宿主缓冲。宿主按地址字节数、载荷大小与 `overhead` 之和预留空间，上限 65535 字节。`decode` 原位解密，分开返回源地址及缓冲内的载荷窗口。两种回调都只可调整缓冲的偏移与长度。`NX_PACKET_DROP` 丢弃当前报文，负值终止关联。
 - [`nx_listener_v1`](../../include/nexus/protocol_listener.h) 提供静态用户目录和动态覆盖层。静态用户优先，更新失败时旧快照继续生效。包监听器维护身份、重放历史、对端与流编号，宿主保管配额和租约。退役旧代次时不得把过期关联交给新用户。
 - [`nx_packet_stream_v1`](../../include/nexus/protocol_packet_stream.h) 在双向字节流上区分共享通道、固定对端和逐包地址。只有 `NX_ASSOC_PAYLOAD` 标记表示交付数据报，长度为零依然是一个有效数据报。仅有 `NX_ASSOC_OPEN` 时只创建关联。非零发送事务须在整次写操作结束后通过 `finish` 完成一次，短写终止该流。
 - 同一头文件的 `nx_stream_constraints_v1` 在绑定时给出 TLS、可移交流或其他承载要求。模块不能假定每种承载都能交出原始字节流。

@@ -42,7 +42,7 @@ namespace relay {
             Node* node_=nullptr;
             std::optional<Node::Client::Channel> channel_;
             std::optional<quic_app::Flow> udp_;
-            net::DatagramOutputFrame reply_;
+            Node::Client::Packet received_;
             std::optional<platform::SocketBinding> binding_;
             bool relay_local_,ready_=false,canceled_=false,pooled_node_=false;
             auto release() noexcept -> void {
@@ -207,8 +207,8 @@ namespace relay {
                 else std::ranges::copy(endpoint.address().to_v6().to_bytes(), target.host);
                 return connect(target, deadline);
             }
-            auto packet_transport() const noexcept -> net::PacketTransport {
-                return profile_.udp ? net::PacketTransport{net::PacketTransportKind::framed, {}} : net::PacketTransport{};
+            auto packet_transport() noexcept -> net::PacketTransport {
+                return profile_.udp ? net::PacketTransport::addressed(*this) : net::PacketTransport{};
             }
             auto connect_packets(Clock::time_point deadline) -> capy::task<TunnelConnectResult> {
                 return connect({.network = NX_UDP}, deadline);
@@ -290,63 +290,58 @@ namespace relay {
                 }
                 co_return Clock::now()>=deadline ? TunnelConnectResult::timeout : TunnelConnectResult::failed;
             }
-            auto send(std::span<std::uint8_t const> bytes) -> capy::task<bool> {
-                if (!ready_ || canceled_) co_return false;
-                if (udp_) {
-                    auto frame = net::parse_uot(bytes);
-                    if (!frame) co_return false;
-                    auto dst = packet_destination(frame->destination);
-                    auto& client = node_->client;
-                    auto& app = client.application();
-                    auto deadline = Clock::now() + std::chrono::seconds(10);
-                    quic_app::Gateway::PacketLease lease(app, *udp_);
-                    while (!canceled_ && !session_.closed && client.active(*udp_) && Clock::now() < deadline) {
-                        auto& changed = client.driver().changed();
-                        auto status = lease.send(dst, frame->payload);
-                        if (status == NX_QUIC_OK) {
-                            session_.touched = Clock::now();
-                            co_return true;
-                        }
-                        if (status != NX_QUIC_PENDING && status != NX_QUIC_BLOCKED) co_return false;
-                        changed.clear();
-                        auto [error] = co_await corosio::timeout(changed.wait(), deadline);
-                        if (error) co_return false;
+            auto send_packet(net::ProxyAddress const& address, std::span<std::uint8_t const> payload) -> capy::task<bool> {
+                if (!ready_ || canceled_ || !udp_ || !net::valid_proxy_address(address) || !address.port) co_return false;
+                auto dst = packet_destination(net::address_view(address));
+                auto& client = node_->client;
+                auto& app = client.application();
+                auto deadline = Clock::now() + std::chrono::seconds(10);
+                quic_app::Gateway::PacketLease lease(app, *udp_);
+                while (!canceled_ && !session_.closed && client.active(*udp_) && Clock::now() < deadline) {
+                    auto& changed = client.driver().changed();
+                    auto status = lease.send(dst, payload);
+                    if (status == NX_QUIC_OK) {
+                        session_.touched = Clock::now();
+                        co_return true;
                     }
-                    co_return false;
+                    if (status != NX_QUIC_PENDING && status != NX_QUIC_BLOCKED) co_return false;
+                    changed.clear();
+                    auto [error] = co_await corosio::timeout(changed.wait(), deadline);
+                    if (error) co_return false;
                 }
+                co_return false;
+            }
+
+            auto receive_packet() -> capy::task<std::optional<net::DatagramView>> {
+                if (!ready_ || !udp_) co_return std::nullopt;
+                auto& client = node_->client;
+                while (!canceled_ && !session_.closed) {
+                    auto& changed = client.driver().changed();
+                    changed.clear();
+                    if (client.take_packet(*udp_, received_)) {
+                        session_.touched = Clock::now();
+                        co_return quic_app::datagram(received_.peer, received_.bytes);
+                    }
+                    if (!client.active(*udp_)) break;
+                    Node::Client::Reader reader(client, *udp_, received_);
+                    auto [error] = co_await changed.wait();
+                    if (canceled_ || session_.closed) break;
+                    if (reader.ready()) {
+                        session_.touched = Clock::now();
+                        co_return quic_app::datagram(received_.peer, received_.bytes);
+                    }
+                    if (error) break;
+                }
+                co_return std::nullopt;
+            }
+
+            auto send(std::span<std::uint8_t const> bytes) -> capy::task<bool> {
+                if (!ready_ || canceled_ || !channel_) co_return false;
                 auto result=co_await channel_->send(bytes);if (result) session_.touched=Clock::now();else cancel();co_return result;
             }
+
             auto read(std::span<std::uint8_t> bytes) -> capy::task<std::expected<std::size_t,std::string>> {
-                if (!ready_ || canceled_) co_return std::unexpected("QUIC stream closed");
-                if (udp_) {
-                    while (!canceled_ && !session_.closed) {
-                        auto& changed=node_->client.driver().changed();changed.clear();
-                        if (bytes.empty()) co_return std::size_t{};
-                        if (reply_.pending()) co_return reply_.drain(bytes);
-                        std::size_t written = 0;
-                        while (auto* packet = node_->client.packet(*udp_)) {
-                            auto frame = quic_app::datagram(packet->peer, packet->bytes);
-                            auto n = written ? frame.write(bytes.subspan(written)) : reply_.deliver(frame, bytes);
-                            if (!n && written && frame.size()) break;
-                            written += n;
-                            node_->client.consume(*udp_);
-                            if (written == bytes.size()) break;
-                        }
-                        if (written) {
-                            session_.touched = Clock::now();
-                            co_return written;
-                        }
-                        if (!node_->client.active(*udp_)) break;
-                        Node::Client::Reader reader(node_->client, *udp_, bytes);
-                        auto [error] = co_await changed.wait();
-                        if (auto n = reader.written()) {
-                            session_.touched = Clock::now();
-                            co_return n;
-                        }
-                        if (error) break;
-                    }
-                    co_return std::unexpected("QUIC datagram connection closed");
-                }
+                if (!ready_ || canceled_ || !channel_) co_return std::unexpected("QUIC stream closed");
                 auto result=co_await channel_->read(bytes);if (!result) {cancel();co_return std::unexpected("QUIC stream read failed");}
                 if (*result) session_.touched=Clock::now();co_return *result;
             }

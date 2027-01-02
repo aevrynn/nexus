@@ -11,13 +11,13 @@ extern "C" {
    on a connected datagram path. The host owns neither session state nor
    key ordering, record layouts, replay windows or sequence numbers. */
 #define NX_KEYED_EXTENSION "nexus.keyed"
-#define NX_KEYED_ABI 2u
+#define NX_KEYED_ABI 3u
 #define NX_KEY_SERVICES_ABI 1u
 #define NX_KEY_AUTH_FAILED (-2)
 #define NX_SHA384 3u
 #define NX_SHA512 4u
 #define NX_SHA1 5u
-#define NX_PACKET_FILTER_ABI 1u
+#define NX_PACKET_FILTER_ABI 2u
 #define NX_PACKET_DROP 1
 #define NX_PACKET_STREAM 1u
 #define NX_PACKET_NATIVE 2u
@@ -250,32 +250,34 @@ NX_SDK_INLINE const nx_key_services_v1 *nx_host_keys(const nx_host_v1 *host) {
         nx_key_services_valid(host->keys) ? host->keys : NULL;
 }
 
-/* One association per open, one worker. The host routes one complete
-   addressed frame at a time. encode has room for min(65535, length+overhead).
-   decode owns the input window only for this call and may replace its view
-   with a shorter authenticated frame. NX_PACKET_DROP discards one datagram
-   without ending the association. A negative status terminates it. */
-typedef struct nx_packet_filter_v1 {
+/* One association per open, one worker. Encode borrows the destination
+   and payload and produces one wire datagram in the supplied window.
+   The window has room for min(65535, destination.length + length + overhead).
+   Decode verifies the datagram in place and updates the window to the
+   payload, returning its source separately. Both calls may change offset
+   and length within the original base and capacity. NX_PACKET_DROP discards
+   one datagram. A negative status terminates the association. */
+typedef struct nx_packet_filter_v2 {
     uint32_t version, size;
-    uint32_t framing, overhead; /* NX_SOCKS_ADDRESS and NX_TRAILING_CRLF */
+    uint32_t overhead;
     void *(*open)(const void *config);
     void (*destroy)(void *state);
-    int (*encode)(void *state, const uint8_t *input, size_t length, nx_buffer *wire);
-    int (*decode)(void *state, nx_buffer *wire);
-} nx_packet_filter_v1;
+    int (*encode)(void *state, const nx_destination *destination,
+                  const uint8_t *payload, size_t length, nx_buffer *wire);
+    int (*decode)(void *state, nx_buffer *wire, nx_destination *source);
+} nx_packet_filter_v2;
 
-NX_SDK_INLINE int nx_packet_filter_valid(const nx_packet_filter_v1 *p) {
+NX_SDK_INLINE int nx_packet_filter_valid(const nx_packet_filter_v2 *p) {
     return p && p->version == NX_PACKET_FILTER_ABI && p->size >= sizeof(*p) &&
-        !(p->framing & ~(NX_SOCKS_ADDRESS | NX_TRAILING_CRLF)) &&
         p->overhead <= 65535 && p->open && p->destroy && p->encode && p->decode;
 }
 
-typedef struct nx_keyed_v2 {
+typedef struct nx_keyed_v3 {
     uint32_t version, size;
     /* Optional first receive record. If present it is mandatory even before
        EOF. Its header and decoder replace records for exactly one record. */
     const nx_record_v1 *(*first_record)(const void *configuration);
-    const nx_packet_filter_v1 *packets;
+    const nx_packet_filter_v2 *packets;
     uint32_t modes; /* optional NX_PACKET_BY_FAMILY */
     /* Zero forbids host-key-file. Otherwise the host supplies 1..max_keys
        strictly decoded Base64 credentials in configuration order. */
@@ -290,12 +292,12 @@ typedef struct nx_keyed_v2 {
     void *(*configure)(const nx_key_services_v1 *services, uint32_t role, uint32_t mode,
                        const nx_options_v1 *options, void *resource,
                        const nx_key_view *keys, size_t count);
-} nx_keyed_v2;
+} nx_keyed_v3;
 
-NX_SDK_INLINE const nx_keyed_v2 *nx_protocol_keyed(const nx_protocol_v4 *api) {
-    return (const nx_keyed_v2 *)nx_protocol_extension(api, NX_KEYED_EXTENSION, NX_KEYED_ABI);
+NX_SDK_INLINE const nx_keyed_v3 *nx_protocol_keyed(const nx_protocol_v4 *api) {
+    return (const nx_keyed_v3 *)nx_protocol_extension(api, NX_KEYED_EXTENSION, NX_KEYED_ABI);
 }
-NX_SDK_INLINE int nx_keyed_valid(const nx_keyed_v2 *p) {
+NX_SDK_INLINE int nx_keyed_valid(const nx_keyed_v3 *p) {
     return p && p->version == NX_KEYED_ABI && p->size >= sizeof(*p) && p->configure &&
         !(p->modes & ~(NX_PACKET_STREAM | NX_PACKET_NATIVE | NX_PACKET_BY_FAMILY)) &&
         (!(p->modes & NX_PACKET_BY_FAMILY) || (p->modes & NX_PACKET_NATIVE)) &&

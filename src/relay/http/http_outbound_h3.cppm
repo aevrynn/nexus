@@ -213,7 +213,7 @@ namespace relay::http_outbound {
         std::optional<Lease> lease_;
         ByteStream stream_;
         net::ProxyAddress remote_addr_{};
-        net::DatagramOutputFrame datagram_;
+        std::vector<std::uint8_t> received_;
         bool ready_ = false, udp_mode_ = false, udp_opened_ = false, canceled_ = false, lease_reused_ = false;
         bool up_done_ = false, down_done_ = false;
         capy::async_event udp_opened_event_;
@@ -237,8 +237,8 @@ namespace relay::http_outbound {
         }
         auto connect_until(corosio::endpoint dst, Clock::time_point deadline) -> capy::task<TunnelConnectResult> { return connect_auth(format_authority(dst), deadline); }
         auto connect_domain(std::string_view domain, std::uint16_t port, Clock::time_point deadline) -> capy::task<TunnelConnectResult> { return connect_auth(format_domain_authority(domain, port), deadline); }
-        auto packet_transport() const noexcept -> net::PacketTransport {
-            return worker_.enable_datagrams ? net::PacketTransport{net::PacketTransportKind::framed, {}} : net::PacketTransport{};
+        auto packet_transport() noexcept -> net::PacketTransport {
+            return worker_.enable_datagrams ? net::PacketTransport::addressed(*this) : net::PacketTransport{};
         }
         auto connect_packets(Clock::time_point deadline) -> capy::task<TunnelConnectResult> { return connect_packets(net::ProxyAddress{}, deadline); }
         auto connect_packets(net::ProxyAddress const&, Clock::time_point deadline) -> capy::task<TunnelConnectResult> {
@@ -252,76 +252,71 @@ namespace relay::http_outbound {
             co_return TunnelConnectResult::connected;
         }
 
+        auto send_packet(net::ProxyAddress const& address, std::span<std::uint8_t const> payload) -> capy::task<bool> {
+            if (!ready_ || canceled_ || !udp_mode_ || !net::valid_proxy_address(address) || !address.port) co_return false;
+            if (!udp_opened_) {
+                if (!lease_) co_return false;
+                remote_addr_ = address;
+                auto open_deadline = Clock::now() + std::chrono::milliseconds(stream_.profile.timeout_ms);
+                auto open_dl = lease_reused_ ? std::min(open_deadline, Clock::now() + std::chrono::seconds(3)) : open_deadline;
+                auto open_op = lease_->connection().open_datagrams(
+                    stream_.profile.client_profile->authority(), remote_addr_, *stream_.profile.http, open_dl);
+                auto st = co_await net::OperationToken(std::move(open_op), stop_);
+                if (!st && !canceled_ && !session_.closed && (!lease_->connection().usable() || (lease_reused_ && Clock::now() >= open_dl)) && Clock::now() < open_deadline) {
+                    std::uint64_t skip_seq = 0;
+                    if (!lease_->connection().usable() || lease_->connection().leased_count() <= 1) lease_->connection().stop();
+                    else skip_seq = lease_->sequence();
+                    lease_.reset();
+                    lease_reused_ = false;
+                    auto fresh = co_await acquire_pooled_connection(worker_, stop_, open_deadline, skip_seq);
+                    if (fresh.lease && !canceled_ && !session_.closed) {
+                        lease_.emplace(std::move(*fresh.lease));
+                        auto retry_op = lease_->connection().open_datagrams(
+                            stream_.profile.client_profile->authority(), remote_addr_, *stream_.profile.http, open_deadline);
+                        st = co_await net::OperationToken(std::move(retry_op), stop_);
+                    }
+                }
+                if (!st || canceled_ || session_.closed) {
+                    if (st) (*st)->release();
+                    lease_.reset();
+                    co_return false;
+                }
+                stream_.handle = std::move(*st);
+                udp_opened_ = true;
+                udp_opened_event_.set();
+            } else if (!net::address_view(address).matches(remote_addr_)) co_return false;
+            bool ok = stream_.handle->send_datagram(payload);
+            if (ok) session_.touched = Clock::now();
+            co_return ok;
+        }
+
         auto send(std::span<std::uint8_t const> bytes) -> capy::task<bool> {
-            if (!ready_ || canceled_) co_return false;
-            if (udp_mode_) {
-                auto frame = net::parse_uot(bytes);
-                if (!frame) co_return false;
-                if (!udp_opened_) {
-                    if (!lease_) co_return false;
-                    if (!frame->destination.store(remote_addr_)) co_return false;
-                    auto open_deadline = Clock::now() + std::chrono::milliseconds(stream_.profile.timeout_ms);
-                    auto open_dl = lease_reused_ ? std::min(open_deadline, Clock::now() + std::chrono::seconds(3)) : open_deadline;
-                    auto open_op = lease_->connection().open_datagrams(
-                        stream_.profile.client_profile->authority(), remote_addr_, *stream_.profile.http, open_dl);
-                    auto st = co_await net::OperationToken(std::move(open_op), stop_);
-                    if (!st && !canceled_ && !session_.closed && (!lease_->connection().usable() || (lease_reused_ && Clock::now() >= open_dl)) && Clock::now() < open_deadline) {
-                        std::uint64_t skip_seq = 0;
-                        if (!lease_->connection().usable() || lease_->connection().leased_count() <= 1) lease_->connection().stop();
-                        else skip_seq = lease_->sequence();
-                        lease_.reset();
-                        lease_reused_ = false;
-                        auto fresh = co_await acquire_pooled_connection(worker_, stop_, open_deadline, skip_seq);
-                        if (fresh.lease && !canceled_ && !session_.closed) {
-                            lease_.emplace(std::move(*fresh.lease));
-                            auto retry_op = lease_->connection().open_datagrams(
-                                stream_.profile.client_profile->authority(), remote_addr_, *stream_.profile.http, open_deadline);
-                            st = co_await net::OperationToken(std::move(retry_op), stop_);
-                        }
-                    }
-                    if (!st || canceled_ || session_.closed) {
-                        if (st) (*st)->release();
-                        lease_.reset();
-                        co_return false;
-                    }
-                    stream_.handle = std::move(*st);
-                    udp_opened_ = true;
-                    udp_opened_event_.set();
-                } else if (!frame->destination.matches(remote_addr_)) co_return false;
-                bool ok = stream_.handle->send_datagram(frame->payload);
-                if (ok) session_.touched = Clock::now();
-                co_return ok;
-            }
+            if (!ready_ || canceled_ || udp_mode_) co_return false;
             if (!stream_.handle) co_return false;
             bool ok = co_await stream_.send(bytes);
             if (ok) session_.touched = Clock::now();
             co_return ok;
         }
 
-        auto read(std::span<std::uint8_t> bytes) -> capy::task<std::expected<std::size_t, std::string>> {
-            if (!ready_ || canceled_) co_return std::unexpected("HTTP/3 tunnel closed");
-            if (udp_mode_) {
-                while (!udp_opened_) {
-                    udp_opened_event_.clear();
-                    if (udp_opened_) break;
-                    if (canceled_ || session_.closed) co_return std::unexpected("HTTP/3 UDP closed");
-                    auto [ec] = co_await udp_opened_event_.wait();
-                    if (ec) co_return std::unexpected("HTTP/3 UDP interrupted");
-                }
-                for (;;) {
-                    if (bytes.empty()) co_return std::size_t{};
-                    if (datagram_.pending()) {
-                        session_.touched = Clock::now();
-                        co_return datagram_.drain(bytes);
-                    }
-                    auto pkt = co_await stream_.handle->recv_datagram(stream_.deadline());
-                    if (!pkt) co_return std::unexpected("HTTP/3 datagram stream closed");
-                    if (auto written = datagram_.deliver({net::address_view(remote_addr_), *pkt}, bytes)) {
-                        session_.touched = Clock::now();
-                        co_return written;
-                    }
-                }
+        auto receive_packet() -> capy::task<std::optional<net::DatagramView>> {
+            if (!ready_ || canceled_ || !udp_mode_) co_return std::nullopt;
+            while (!udp_opened_) {
+                udp_opened_event_.clear();
+                if (udp_opened_) break;
+                if (canceled_ || session_.closed) co_return std::nullopt;
+                auto [error] = co_await udp_opened_event_.wait();
+                if (error) co_return std::nullopt;
             }
+            if (canceled_ || session_.closed) co_return std::nullopt;
+            auto packet = co_await stream_.handle->recv_datagram(stream_.deadline());
+            if (!packet || canceled_ || session_.closed) co_return std::nullopt;
+            received_ = std::move(*packet);
+            session_.touched = Clock::now();
+            co_return net::DatagramView{net::address_view(remote_addr_), received_};
+        }
+
+        auto read(std::span<std::uint8_t> bytes) -> capy::task<std::expected<std::size_t, std::string>> {
+            if (!ready_ || canceled_ || udp_mode_) co_return std::unexpected("HTTP/3 tunnel closed");
             if (!stream_.handle) co_return std::unexpected("HTTP/3 stream closed");
             auto r = co_await stream_.read(bytes);
             if (r) session_.touched = Clock::now();

@@ -17,11 +17,12 @@ import :session_interface;
 namespace relay::session_udp_detail {
     using ChannelStream=net::stream_datagrams::MultiplexStream<pro::proxy<TunnelFacade>>;
 
-    struct UotSlot {
+    struct DatagramTunnelSlot {
         std::size_t outbound = 1;
         pro::proxy<TunnelFacade> tunnel;
         net::UdpAuthorization authorization;
         net::DatagramFraming framing;
+        net::NativePacketPort native;
         ChannelStream packet_stream;
         std::unique_ptr<net::PacketChannel<ChannelStream>> channel;
         std::uint64_t handover = 0;
@@ -48,8 +49,8 @@ namespace relay::session_udp_detail {
         Clock::time_point deadline{};
     };
 
-    auto uot_read_framed(Session& session, net::associated_udp::UdpIngress& ingress,
+    auto read_addressed_replies(Session& session, net::associated_udp::UdpIngress& ingress,
         pro::proxy<TunnelFacade>& tunnel, net::UdpAuthorization& authorization, net::DatagramFraming framing,
-        std::size_t outbound, net::ProxyAddress peer, net::associated_udp::UdpPeer const* alias = nullptr, bool const* closing = nullptr,
+        net::NativePacketPort native, std::size_t outbound, net::ProxyAddress peer, net::associated_udp::UdpPeer const* alias = nullptr, bool const* closing = nullptr,
         Clock::time_point* touched = nullptr) -> capy::task<>;
 }

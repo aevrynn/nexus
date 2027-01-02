@@ -38,25 +38,35 @@ namespace fixture {
     }
     auto destroy(void* state) noexcept -> void { delete static_cast<Association*>(state); }
 
-    auto encode(void* state, Byte const* frame, std::size_t size, nx_buffer* wire) noexcept -> int {
+    constexpr std::size_t overhead = 10;
+    auto encode(void* state, nx_destination const* destination, Byte const* payload, std::size_t size,
+                nx_buffer* wire) noexcept -> int {
         auto& session = *static_cast<Association*>(state);
-        if (!nx_buffer_valid(wire) || wire->offset || wire->length || size < 11 ||
-            wire->capacity != std::min<std::size_t>(65535, size + 3) ||
-            frame[0] != 0 || frame[9] != '\r' || frame[10] != '\n') std::abort();
-        if (wire->capacity < size + 3) return -1;
-        if (size == 12 && frame[11] == '!') return -1;
-        if (size == 12 && frame[11] == 'X') {
+        if (!nx_buffer_valid(wire) || wire->offset || wire->length || !destination ||
+            destination->network != NX_UDP || destination->family != 4 || destination->length != 4 ||
+            !destination->port || wire->capacity != std::min<std::size_t>(65535, size + 4 + overhead)) std::abort();
+        if (wire->capacity < size + 4 + overhead) return -1;
+        if (size == 1 && payload[0] == '!') return -1;
+        if (size == 1 && payload[0] == 'X') {
             wire->length = wire->capacity + 1;
             return NX_READY;
         }
         wire->offset = 1;
-        auto* output = nx_buffer_append(wire, size + 2);
+        auto* output = nx_buffer_append(wire, size + 13);
         output[0] = 'Q';
         output[1] = ++session.sequence;
-        std::memcpy(output + 2, frame, size);
+        output[2] = 0;
+        std::copy_n(destination->host, 4, output + 3);
+        output[7] = static_cast<Byte>(destination->port >> 8);
+        output[8] = static_cast<Byte>(destination->port);
+        output[9] = static_cast<Byte>(size >> 8);
+        output[10] = static_cast<Byte>(size);
+        output[11] = '\r';
+        output[12] = '\n';
+        if (size) std::memcpy(output + 13, payload, size);
         return NX_READY;
     }
-    auto decode(void* state, nx_buffer* wire) noexcept -> int {
+    auto decode(void* state, nx_buffer* wire, nx_destination* source) noexcept -> int {
         auto* input = nx_buffer_data(wire);
         if (!input || !wire->length) return NX_PACKET_DROP;
         if (input[0] == '!') std::abort(); // Must be rejected by source address before decode.
@@ -66,14 +76,21 @@ namespace fixture {
         }
         auto& session = *static_cast<Association*>(state);
         if (wire->length < 2 || input[0] != 'R' || input[1] != session.sequence) return NX_PACKET_DROP;
-        return nx_buffer_consume(wire, 2) ? NX_READY : -1;
+        if (wire->length < 13 || input[2] || (std::size_t(input[9]) << 8 | input[10]) != wire->length - 13 ||
+            input[11] != '\r' || input[12] != '\n') return -1;
+        source->network = NX_UDP;
+        source->family = 4;
+        source->length = 4;
+        source->port = static_cast<std::uint16_t>(input[7] << 8 | input[8]);
+        std::copy_n(input + 3, 4, source->host);
+        return nx_buffer_consume(wire, 13) ? NX_READY : -1;
     }
 
-    constexpr nx_packet_filter_v1 packets{
-        NX_PACKET_FILTER_ABI, sizeof(nx_packet_filter_v1), NX_TRAILING_CRLF, 3, open, destroy, encode, decode,
+    constexpr nx_packet_filter_v2 packets{
+        NX_PACKET_FILTER_ABI, sizeof(nx_packet_filter_v2), overhead, open, destroy, encode, decode,
     };
-    constexpr nx_keyed_v2 filter{
-        .version = NX_KEYED_ABI, .size = sizeof(nx_keyed_v2),
+    constexpr nx_keyed_v3 filter{
+        .version = NX_KEYED_ABI, .size = sizeof(nx_keyed_v3),
         .packets = &packets, .modes = NX_PACKET_NATIVE, .max_keys = 1, .configure = configure,
     };
     constexpr nx_extension extensions[] = {{NX_KEYED_EXTENSION, &filter}};

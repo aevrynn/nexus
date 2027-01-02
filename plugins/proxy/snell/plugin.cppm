@@ -47,9 +47,9 @@ namespace snell {
                 return {message.data(), message.size()};
             }
         };
-        constexpr nx_keyed_v2 keyed{
+        constexpr nx_keyed_v3 keyed{
             .version = NX_KEYED_ABI,
-            .size = sizeof(nx_keyed_v2),
+            .size = sizeof(nx_keyed_v3),
             .modes = NX_PACKET_STREAM,
             .configure = [](nx_key_services_v1 const* services, std::uint32_t role, std::uint32_t mode,
                             nx_options_v1 const* options, void* listeners, nx_key_view const*, std::size_t count) noexcept -> void* {

@@ -1,4 +1,4 @@
-// SOCKS5 UDP tunnel sender and reader coroutine tasks.
+// Routed datagram association sender and reader tasks.
 module;
 
 module relay;
@@ -15,7 +15,7 @@ import net.packet_channel;
 import crypto;
 
 namespace relay::session_udp_detail {
-    auto uot_sender(Session& session, io::io_context& context, net::associated_udp::UdpIngress& ingress, UotState& state)
+    auto datagram_tunnel_sender(Session& session, io::io_context& context, net::associated_udp::UdpIngress& ingress, DatagramTunnels& state)
         -> capy::task<capy::results<>> {
         try {
             std::optional<Clock::time_point> retry_deadline;
@@ -28,26 +28,26 @@ namespace relay::session_udp_detail {
 #ifdef NEXUS_ENABLE_FAKEIP
                 if (packet->alias) {
                     auto outbound = packet->outbound - 2;
-                    auto sent = UotAliasTunnels::Send::dropped;
+                    auto sent = AliasDatagramTunnels::Send::dropped;
                     if (session.tunnel_factories && outbound < session.tunnel_factories->size()) {
-                        if (!state.aliases) state.aliases = std::make_unique<UotAliasTunnels>(ingress, state.alias_cap, state.ordinary_limit());
+                        if (!state.aliases) state.aliases = std::make_unique<AliasDatagramTunnels>(ingress, state.alias_cap, state.ordinary_limit());
                         sent = co_await state.aliases->send(session, context, state.readers, *packet,
                             (*session.tunnel_factories)[outbound]);
                     }
-                    if (sent == UotAliasTunnels::Send::retry) {
+                    if (sent == AliasDatagramTunnels::Send::retry) {
                         // The exhausted alias is closed and detached by send().
                         // Let its canceled reader drain before retrying the same packet.
                         co_await capy::yield_to_executor();
                         continue;
                     }
-                    ingress.complete_tunnel(sent == UotAliasTunnels::Send::forwarded);
+                    ingress.complete_tunnel(sent == AliasDatagramTunnels::Send::forwarded);
                     continue;
                 }
 #endif
                 state.active_deadline = retry_deadline ? std::min(packet->deadline, *retry_deadline) : packet->deadline;
                 ingress.wake();
                 retry_deadline.reset();
-                struct ActivePacket { UotState& state; ~ActivePacket() { state.active_deadline.reset(); } } active{state};
+                struct ActivePacket { DatagramTunnels& state; ~ActivePacket() { state.active_deadline.reset(); } } active{state};
                 if (Clock::now() >= *state.active_deadline) { session.close(); break; }
                 auto outbound = packet->outbound - 2;
                 if (!session.tunnel_factories || outbound >= session.tunnel_factories->size()) {
@@ -55,7 +55,7 @@ namespace relay::session_udp_detail {
                 }
                 auto const& factory = (*session.tunnel_factories)[outbound];
                 auto target = packet->target;
-                auto cancel_victim = [&](UotSlot& v) noexcept {
+                auto cancel_victim = [&](DatagramTunnelSlot& v) noexcept {
                     v.rotating = true; v.ready = false; v.readiness.clear();
                     ingress.interrupt_replies();
                     if (v.channel) v.channel->cancel();
@@ -97,14 +97,13 @@ namespace relay::session_udp_detail {
                     auto connected = co_await slot.tunnel->connect_packets(packet_address(target), *state.active_deadline);
                     if (session.closed || Clock::now() >= *state.active_deadline) { session.close(); break; }
                     if (connected != TunnelConnectResult::connected) { session.close(); break; }
+                    slot.native = transport.native;
                     if (transport.kind == net::PacketTransportKind::channel) {
                         slot.packet_stream.tunnel = &slot.tunnel;
                         slot.packet_stream.deadline = &state.active_deadline; slot.packet_stream.closed = &session.closed;
                         slot.channel = std::make_unique<net::PacketChannel<ChannelStream>>(slot.packet_stream, transport);
                         if (!slot.channel->active()) { session.close(); break; }
-                    } else
-                    {
-                        if (transport.kind != net::PacketTransportKind::framed) { slot.tunnel = {}; ingress.complete_tunnel(); continue; }
+                    } else if (transport.kind == net::PacketTransportKind::framed) {
                         slot.framing = transport.framing;
                         if (transport.preface) {
                             net::PacketPreface preface;
@@ -154,7 +153,8 @@ namespace relay::session_udp_detail {
                     if (session.closed || Clock::now() >= *state.active_deadline) { session.close(); break; }
                     session.touched = Clock::now(); ingress.complete_tunnel(true); continue;
                 }
-                if (!net::encode_datagram_into(tx_frame, slot.framing, packet_address(target), packet->packet.data)) {
+                auto destination = packet_address(target);
+                if (!slot.native && !net::encode_datagram_into(tx_frame, slot.framing, destination, packet->packet.data)) {
                     ingress.complete_tunnel(); continue;
                 }
                 auto token = slot.authorization.begin(target);
@@ -163,7 +163,8 @@ namespace relay::session_udp_detail {
                     (void)slot.authorization.finish(*token, false); session.close(); break;
                 }
                 credit->submit();
-                auto sent = co_await slot.tunnel->send(tx_frame);
+                auto sent = slot.native ? co_await slot.native.send(destination, packet->packet.data)
+                                        : co_await slot.tunnel->send(tx_frame);
                 if (sent) {
                     credit->complete(packet->packet.data.size());
                     session.count_traffic(true, packet->packet.data.size(), true, packet->outbound);
@@ -177,7 +178,7 @@ namespace relay::session_udp_detail {
         } catch (...) { state.cancel(); session.close(); throw; }
     }
 
-    auto uot_reader(Session& session, net::associated_udp::UdpIngress& ingress, UotState& state, std::size_t index)
+    auto datagram_tunnel_reader(Session& session, net::associated_udp::UdpIngress& ingress, DatagramTunnels& state, std::size_t index)
         -> capy::task<capy::results<>> {
         try {
 #ifdef NEXUS_ENABLE_FAKEIP
@@ -209,7 +210,7 @@ namespace relay::session_udp_detail {
                 } else
                 {
                     auto peer = index < state.routed.soft_cap() ? net::ProxyAddress{} : packet_address(state.fixed.peer(index - state.routed.soft_cap()));
-                    co_await uot_read_framed(session, ingress, slot.tunnel, slot.authorization, slot.framing, slot.outbound, peer, nullptr, &slot.rotating);
+                    co_await read_addressed_replies(session, ingress, slot.tunnel, slot.authorization, slot.framing, slot.native, slot.outbound, peer, nullptr, &slot.rotating);
                     if (!slot.rotating) session.close();
                 }
                 slot.reader_active = false; slot.reader_done.set();
