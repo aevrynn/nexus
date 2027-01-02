@@ -3,15 +3,17 @@ set -euo pipefail
 
 # Packages macOS arm64 + iOS arm64 self-contained Nexus C-ABI dynamic frameworks into NexusCore.xcframework.
 # Usage:
-#   ./scripts/build-apple-xcframework.sh [--dry-run] [--out-dir <dir>]
+#   ./scripts/build-apple-xcframework.sh [--dry-run] [--online] [--out-dir <dir>]
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT_DIR="$ROOT/apple/Frameworks"
 DRY_RUN=0
+OFFLINE=1
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --dry-run) DRY_RUN=1; shift ;;
+        --online) OFFLINE=0; shift ;;
         --out-dir) OUT_DIR="${2:?--out-dir requires path}"; shift 2 ;;
         -h|--help)
             sed -n '4,6p' "$0"
@@ -35,8 +37,10 @@ for manifest in "$ROOT/mcpp/darwin-arm64/mcpp.toml" "$ROOT/mcpp/ios-arm64/mcpp.t
 done
 
 if [ "$DRY_RUN" -eq 1 ]; then
-    echo "[dry-run] step 1: (cd mcpp/darwin-arm64 && mcpp --offline build --target aarch64-macos --release --strict nexus-core-apple)"
-    echo "[dry-run] step 2: (cd mcpp/ios-arm64 && mcpp --offline build --target aarch64-ios --release --strict nexus-core-ios)"
+    mode=""
+    if [ "$OFFLINE" -eq 1 ]; then mode=" --offline"; fi
+    echo "[dry-run] step 1: (cd mcpp/darwin-arm64 && mcpp${mode} build --target aarch64-macos --release --strict nexus-core-apple)"
+    echo "[dry-run] step 2: (cd mcpp/ios-arm64 && mcpp${mode} build --target aarch64-ios --release --strict nexus-core-ios)"
     echo "[dry-run] step 3: verify exported nexus_core_* C ABI symbols and system-only dylib install names"
     echo "[dry-run] step 4: stage macOS (Versions/A) & iOS NexusCoreC.framework bundles with $HEADER"
     echo "[dry-run] step 5: xcodebuild -create-xcframework -> $OUT_DIR/NexusCore.xcframework"
@@ -55,7 +59,9 @@ fi
 build_dylib() {
     local pkg_dir="$1" triple="$2" target="$3"
     local dylib="$pkg_dir/target/$triple/release/bin/lib$target.dylib"
-    (cd "$pkg_dir" && mcpp --offline build --target "$triple" --release --strict "$target") >&2 || return 1
+    local args=(build --target "$triple" --release --strict "$target")
+    if [ "$OFFLINE" -eq 1 ]; then args=(--offline "${args[@]}"); fi
+    (cd "$pkg_dir" && mcpp "${args[@]}") >&2 || return 1
     if [[ ! -s "$dylib" ]]; then
         echo "error: expected shared library at $dylib" >&2
         return 1

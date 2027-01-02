@@ -270,7 +270,7 @@ jobs:
           && needs.audit.outputs.apple == 'true' }}
     name: Apple Swift 6 & macOS C++26 Core (arm64)
     runs-on: ${{ inputs.apple_runner == 'xcode-27' && 'xcode-27' || 'macos-latest' }}
-    timeout-minutes: 35
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
       - name: Detect Swift & Xcode toolchain version
@@ -315,16 +315,6 @@ jobs:
           swift build -c release
           mkdir -p ../target/ci-apple
           install -m 755 "$(swift build -c release --show-bin-path)/NexusMenuBarApp" ../target/ci-apple/
-      - name: Compile unsigned iOS app and Packet Tunnel extension
-        if: steps.swift-app.outputs.cache-hit != 'true'
-        working-directory: apple/iOS
-        run: |
-          command -v xcodegen || HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
-          xcodegen generate
-          xcodebuild -quiet -configuration Debug -project Nexus.xcodeproj -scheme Nexus \
-            -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/ios" \
-            CODE_SIGNING_ALLOWED=NO build
-          test -x "$RUNNER_TEMP/ios/Build/Products/Debug-iphoneos/Nexus.app/PlugIns/PacketTunnel.appex/PacketTunnel"
       - name: Reuse identical arm64 cores for Apple UI changes
         id: mac-core
         if: github.event_name == 'push' || github.event_name == 'pull_request'
@@ -345,7 +335,7 @@ jobs:
             ~/.mcpp/registry
             ~/.mcpp/cache
             ~/.mcpp/indices
-          key: apple-macos-mcpp-v${{ env.MCPP_VER }}-${{ hashFiles('mcpp.lock', 'mcpp/darwin-arm64/mcpp.toml', '3rdparty/mcpp-index/**/*.lua', '3rdparty/patches/**') }}
+          key: apple-macos-mcpp-v${{ env.MCPP_VER }}-${{ hashFiles('mcpp.lock', 'mcpp/darwin-arm64/mcpp.toml', 'mcpp/ios-arm64/mcpp.toml', '3rdparty/mcpp-index/**/*.lua', '3rdparty/patches/**') }}
           restore-keys: |
             apple-macos-mcpp-v${{ env.MCPP_VER }}-
       - name: Cache macOS incremental mcpp build
@@ -355,6 +345,7 @@ jobs:
           path: |
             ~/.mcpp/build-cache
             mcpp/darwin-arm64/target
+            mcpp/ios-arm64/target
             mcpp/apple-client/target
             desktop/target
           key: apple-macos-build-v3-${{ env.SIDECAR_PROFILE }}-${{ env.MCPP_VER }}-${{ hashFiles('3rdparty/modules/**') }}-${{ steps.swift-env.outputs.core }}-${{ hashFiles('desktop/mcpp.*', 'desktop/build.mcpp', 'desktop/slint-plugin/**', 'desktop/src/**', 'desktop/ui/**', 'desktop/tests/process_lifecycle_test.cpp') }}
@@ -382,7 +373,6 @@ jobs:
           bash scripts/build-macos-workspace.sh target/ci-apple
       - name: Verify macOS arm64 core and package the Swift app with its icon
         run: |
-          bash scripts/build-apple-xcframework.sh --dry-run
           DARWIN_BIN="$PWD/target/ci-apple/nxd"
           "$DARWIN_BIN" --version --json | tee /dev/stderr | grep -q '"backend":"kqueue"'
           "$DARWIN_BIN" --help | grep -q 'usage: nxd '
@@ -394,6 +384,22 @@ jobs:
           "$out/Nexus.app/Contents/Helpers/nxd" --help | grep -q 'usage: nxd '
           cmp desktop/ui/icons/nexus-prism.svg "$out/Nexus.app/Contents/Resources/nexus-desktop.svg"
           python3 tests/workspace_library.py "$out/Nexus.app/Contents/Frameworks/libnexus_workspace.dylib"
+
+      - name: Build and verify the native Apple forwarding frameworks
+        run: bash scripts/build-apple-xcframework.sh --online
+      - name: Link the unsigned iOS app and Packet Tunnel with the native core
+        working-directory: apple/iOS
+        run: |
+          command -v xcodegen || HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+          xcodegen generate
+          xcodebuild -quiet -configuration Debug -project Nexus.xcodeproj -scheme Nexus \
+            -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/ios" \
+            CODE_SIGNING_ALLOWED=NO build
+          app="$RUNNER_TEMP/ios/Build/Products/Debug-iphoneos/Nexus.app"
+          tunnel="$app/PlugIns/PacketTunnel.appex/PacketTunnel"
+          test -x "$tunnel"
+          test -f "$app/Frameworks/NexusCoreC.framework/NexusCoreC"
+          otool -L "$tunnel" | grep -F 'NexusCoreC.framework/NexusCoreC'
 
   linux-glibc-build:
     needs: audit
