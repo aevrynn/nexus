@@ -144,10 +144,10 @@ namespace {
         auto ok = config::parse_kdl(document);
         expect(ok.has_value(), ok ? "149C: kdl ok" : "149C: kdl failed: " + ok.error());
         if (ok) {
-            expect(ok->inbounds[0].admission && ok->inbounds[0].admission->transport && ok->inbounds[0].admission->transport->websocket, "149C: trojan ws inbound");
+            expect(ok->inbounds[0].admission && ok->inbounds[0].admission->transport && ok->inbounds[0].admission->transport->library == "module:websocket", "149C: trojan ws inbound");
             expect(ok->inbounds[1].admission && ok->inbounds[1].admission->http_tunnel && ok->inbounds[1].admission->http_tunnel->library == "module:grpc", "149C: anytls grpc inbound");
-            expect(ok->tcp_proxy_outbounds[0].config.transport && !ok->tcp_proxy_outbounds[0].config.transport->websocket, "149C: trojan hu outbound");
-            expect(ok->tcp_proxy_outbounds[1].config.transport && ok->tcp_proxy_outbounds[1].config.transport->websocket, "149C: anytls ws outbound");
+            expect(ok->tcp_proxy_outbounds[0].config.transport && ok->tcp_proxy_outbounds[0].config.transport->library == "module:httpupgrade", "149C: trojan hu outbound");
+            expect(ok->tcp_proxy_outbounds[1].config.transport && ok->tcp_proxy_outbounds[1].config.transport->library == "module:websocket", "149C: anytls ws outbound");
             auto const& snell = ok->tcp_proxy_outbounds.at(2).config.plugin;
             expect(snell && snell->library == "module:snell" && snell->options.empty() &&
                    std::ranges::any_of(snell->structured_options.nodes(), [](auto const& node) {

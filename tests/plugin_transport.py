@@ -13,9 +13,9 @@ HOST = "127.0.0.1"
 GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 
-async def read_frame(reader):
+async def read_frame(reader, expected=0x82):
     op, size = await reader.readexactly(2)
-    assert op == 0x82 and size & 128 and size & 127 < 126
+    assert op == expected and size & 128 and size & 127 < 126
     key = await reader.readexactly(4)
     data = await reader.readexactly(size & 127)
     return bytes(x ^ key[i & 3] for i, x in enumerate(data))
@@ -47,12 +47,15 @@ async def upgraded(reader, writer, websocket, early, secure):
     if early:
         hello = base64.urlsafe_b64decode(h[b"x-early"] + b"==")
     else:
+        assert b"x-early" not in h
         hello = await read_frame(reader) if websocket else await reader.readexactly(7)
     assert hello == b"\x01\x7f\x00\x00\x01\x1f\x90", hello
     payload = await read_frame(reader) if websocket else await reader.readexactly(4)
     assert payload == bytes(x ^ 0xa5 for x in b"test")
-    writer.write((b"\x82\x04" if websocket else b"") + payload)
+    writer.write(b"\x02\x02" + payload[:2] + b"\x89\x01?\x80\x02" + payload[2:] if websocket else payload)
     await writer.drain()
+    if websocket:
+        assert await read_frame(reader, 0x8a) == b"?"
 
 
 async def verify_plugin_transport(binary, root, library, config, running, reject):
@@ -66,15 +69,39 @@ async def verify_plugin_transport(binary, root, library, config, running, reject
     base = config(12345, 12346, library)
     ws = 'transport "websocket" { path "/plugin"; }'
     for body, error in (
-        (ws, "gRPC and WebSocket require authenticated TLS"),
+        (ws, "framed HTTP upgrades require TLS"),
         (f"{tls}; {ws}; {ws}", "duplicate plugin transport"),
         (tls.replace("verify #true", 'verify #true; alpn "h2"') + "; " + ws, "requires HTTP/1.1 ALPN"),
-        (tls + '; transport "httpupgrade" { max-early-data 3; }', "invalid or duplicate WebSocket"),
-        (tls + '; transport "websocket" { header "Connection" "close"; }', "invalid WebSocket transport profile"),
+        (tls + '; transport "http-upgrade" library="module:grpc";', "exactly one HTTP upgrade role"),
     ):
         await reject(binary, cfg, base.replace("udp #true", body), error, "check")
+    for kind, body, error in (
+        ("httpupgrade", "max-early-data 3;", "max-early-data"),
+        ("httpupgrade", 'early-data-header-name "X-Early";', "early-data-header-name"),
+        ("httpupgrade", 'host "a"; host "b";', "host"),
+        ("httpupgrade", 'path "relative";', "path"),
+        ("httpupgrade", 'path "/a"; path "/b";', "path"),
+        ("httpupgrade", 'host "bad\\r\\nInjected: x";', "host"),
+        ("httpupgrade", 'header "" "x";', "header"),
+        ("httpupgrade", 'header "Name";', "header"),
+        ("httpupgrade", 'header "Name" "bad\\nvalue";', "header"),
+        ("httpupgrade", 'header "X-Test" "value";' * 65, "header"),
+        ("httpupgrade", 'unknown "x";', "unknown"),
+        ("websocket", 'header "Connection" "close";', "rejected its options"),
+        ("websocket", 'max-early-data 8193;', "max-early-data"),
+        ("websocket", 'max-early-data -1;', "max-early-data"),
+        ("websocket", 'max-early-data 1024; max-early-data 2048;', "max-early-data"),
+        ("websocket", 'early-data-header-name "Host";', "rejected its options"),
+        ("websocket", 'early-data-header-name "Sec-WebSocket-Key";', "rejected its options"),
+        ("websocket", 'path "/ws?ed=9000";', "path"),
+        ("websocket", 'path "/ws?ed=abc";', "path"),
+        ("websocket", 'path "/ws?ed=1&ed=2";', "path"),
+    ):
+        expected = error if " " in error else "invalid HTTP upgrade option: " + error
+        config_body = f'{tls}; transport "{kind}" {{ {body} }}'
+        await reject(binary, cfg, base.replace("udp #true", config_body), expected, "check")
 
-    async def scenario(kind, detour=None, early=False, factory=False, secure=True):
+    async def scenario(kind, detour=None, early=False, factory=False, secure=True, absolute=False, query=False):
         outcomes = asyncio.Queue()
         finish = asyncio.Event()
 
@@ -93,8 +120,14 @@ async def verify_plugin_transport(binary, root, library, config, running, reject
             listener = await stack.enter_async_context(await asyncio.start_server(
                 peer, HOST, 0, ssl=context if secure else None))
             dest = listener.sockets[0].getsockname()[1]
-            transport = f'transport "{kind}" {{ path "/plugin"; header "X-Test" "fixture";'
-            if early:
+            path = "/plugin?ed=7" if query else "/plugin"
+            binding = f'"http-upgrade" library="{binary.with_name(f"nxd-{kind}.so")}"' if absolute else f'"{kind}"'
+            transport = f'transport {binding} {{ path "{path}"; header "X-Test" "fixture";'
+            if query:
+                transport += ' early-data-header-name "X-Early";'
+                if not early:
+                    transport += ' max-early-data 0;'
+            elif early:
                 transport += ' max-early-data 7; early-data-header-name "X-Early";'
             transport += ' }'
             lower = ""
@@ -129,12 +162,12 @@ async def verify_plugin_transport(binary, root, library, config, running, reject
 
     # Plain HTTPUpgrade takes its host header from the dial target. Its
     # prefetched acknowledgement has to survive handoff to either factory.
-    await scenario("httpupgrade", secure=False)
+    await scenario("httpupgrade", secure=False, absolute=True)
     await scenario("httpupgrade", factory=True, secure=False)
     await scenario("httpupgrade")
-    await scenario("websocket")
+    await scenario("websocket", absolute=True, query=True)
     await scenario("httpupgrade", "h2")
-    await scenario("websocket", "h3", early=True)
+    await scenario("websocket", "h3", early=True, query=True)
     await scenario("httpupgrade", "h2", factory=True)
     await scenario("websocket", "h3", early=True, factory=True)
 

@@ -16,6 +16,7 @@ import provider;
 import provider.kdl_escape;
 import provider.secret_file;
 import provider.workspace_compose;
+#include "endpoint_options.hpp"
 
 namespace {
     auto proxied(config::Config const& cfg, std::string_view library) {
@@ -357,13 +358,19 @@ namespace {
         auto const cfg_vless = proxied(cfg, "module:vless");
         require(cfg_vless.size() == 4, "expected 4 vless outbounds");
         auto const& ws_t = cfg_vless[0]->transport;
-        require(ws_t && ws_t->websocket && ws_t->max_early_data == 2048 &&
-                ws_t->early_data_header_name == "Sec-WebSocket-Protocol", "WS early data parsed");
+        require(ws_t && ws_t->library == "module:websocket", "WebSocket module selected");
+        endpoint_options::Fields ws_fields{ws_t->options, ws_t->options.nodes()};
+        require(ws_fields.number("max-early-data") == 2048 &&
+                ws_fields.text("early-data-header-name") == "Sec-WebSocket-Protocol", "WS early data forwarded");
         auto const& ws2_t = cfg_vless[1]->transport;
-        require(ws2_t && ws2_t->max_early_data == 8192 && ws2_t->early_data_header_name.empty(),
+        require(ws2_t && ws2_t->library == "module:websocket", "second WebSocket module selected");
+        endpoint_options::Fields ws2_fields{ws2_t->options, ws2_t->options.nodes()};
+        require(ws2_fields.number("max-early-data") == 8192 && !ws2_fields.find("early-data-header-name"),
                 "WS early data clamped to 8192 & invalid header omitted");
         auto const& hu_t = cfg_vless[2]->transport;
-        require(hu_t && !hu_t->websocket && hu_t->max_early_data == 0 && hu_t->early_data_header_name.empty(),
+        require(hu_t && hu_t->library == "module:httpupgrade", "HTTP Upgrade module selected");
+        endpoint_options::Fields hu_fields{hu_t->options, hu_t->options.nodes()};
+        require(!hu_fields.find("max-early-data") && !hu_fields.find("early-data-header-name"),
                 "httpupgrade must not emit WS early data");
         auto const& gr_t = cfg_vless[3]->http_tunnel;
         require(gr_t && gr_t->library == "module:grpc" &&
