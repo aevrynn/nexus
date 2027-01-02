@@ -437,3 +437,11 @@ XHTTP 以 `NX_TRANSPORT` 描述符和 `nx_http_channel_v2` 独立发布。VLESS 
 Linux 通过 20 个模块的装载和通信回归，包含普通 VLESS 的映射检查和缺 XHTTP 模块的配置拒绝。XHTTP H1、H2、H3 均通过回环转发。H2 池复用和替换通过 epoll 与 io_uring。Xray `b1ed35bdafa1625a8764fe8df95009fc66df0841` 通过 XHTTP 双向 stream-one 和 Nexus 客户端 packet-up 互通。sing-box `testing` 的 `6ce13cc0689d78a035b90d350103a7a5ac3f592c` 用于现有协议回归。Android 在 QEMU 通过 XHTTP 池回环，调试 APK 校验了内核和 20 个模块。Windows、Apple 原生发行及 Android 真机待验证。[Linux 装载回归](../../tests/protocol_plugin_e2e.py) · [池回归](../../tests/relay_http_pool_e2e.py) · [Xray 互通](../../tests/interop_xray.py) · [APK 校验](../../tests/android_protocol_modules.py)
 
 XHTTP 和 HTTP CONNECT 共用 H3 字节流状态、响应提交、等待及退役。关闭后回收的服务端流会归还 QUIC 并发信用。提交失败会释放已取得的原生流。XHTTP 的 H2/H3 请求头转换使用共用的小缓冲，8 个及以下字段省一次堆分配，较长的头列表保留堆回退。相对上表，Linux `nxd` 增加 384 B，Android 增加 768 B。Linux 的 HTTP CONNECT、CONNECT-UDP、Naive 和 XHTTP 回环通过。池装配和 gRPC 接入仍是后续工作。[H3 流 I/O](../../src/relay/http/http_h3_stream_io.cppm) · [HTTP CONNECT 回归](../../tests/naive_h2_h3_connect_udp_e2e.py)
+
+XHTTP 和 HTTP CONNECT 共用 H2 入站流票据、提交响应、写入等待和释放路径。转发写入的 DATA 在 nghttp2 消费或同步取消前借用调用方缓冲，省去一份逐流发送缓冲。相对工作区移除后的基线，Linux 和 Android 的 `nxd` 分别减少 6,912 B 和 3,520 B。Linux 通过 CONNECT、Naive、XHTTP 连接池和固定 Xray 对端验证，Android 通过发行构建与 QEMU 池回环。[共用 H2 流 I/O](../../src/relay/http/http_h2_stream_io.cppm) · [池回归](../../tests/relay_http_pool_e2e.py)
+
+#### gRPC 独立装载
+
+gRPC 隧道使用独立的 C++ 传输模块。记录前缀、载荷定位、初始元数据、请求超时和结束状态由插件处理。首部视图由宿主在同步提交时使用，解析后的记录通过偏移引用接收缓冲。语义表在配置绑定时获取。缺少模块的配置在校验时失败，转发过程中无需重新查找描述符。[gRPC 模块](../../plugins/transport/grpc/plugin.cppm) · [HTTP 记录与隧道契约](../../include/nexus/protocol_http_record.h)
+
+同档位的 Linux 和 Android `nxd` 分别为 18,074,216 B 和 15,609,200 B，独立 gRPC 模块分别为 201,552 B 和 59,912 B。Linux 检查了模块缺失、按需装载、代理转发和两个事件后端的池回归。Android QEMU 通过 gRPC 和 XHTTP 池回归。下一阶段把 gRPC 的 H2 会话与流信用迁到共用载体，并复用池的装配路径。[独立模块回归](../../tests/protocol_plugin_e2e.py) · [池回归](../../tests/relay_http_pool_e2e.py)
