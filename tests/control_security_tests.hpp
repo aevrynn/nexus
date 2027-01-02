@@ -51,9 +51,8 @@ namespace control_r2_b2_detail {
 
         // 1) Unregistered Tailscale -> state="stopped"; healthy MASQUE server & TUN -> "running".
         cli::run_detail::EndpointRuntimeHealth health_ok{};
-        health_ok.masque_server_healthy = {true};
-        health_ok.masque_server_ports = {8443};
-        health_ok.masque_tun_healthy = {true};
+        health_ok.http3_listeners = {{true, 8443, {}}};
+        health_ok.http3_tunnels = {{true, {}}};
         auto rows_stopped = cli::run_detail::build_endpoints_snapshot(cfg, health_ok);
         require(rows_stopped.size() == 3);
         require(rows_stopped[0].name == "ep-ts" && rows_stopped[0].state == "stopped");
@@ -62,10 +61,9 @@ namespace control_r2_b2_detail {
 
         // 2) Per-endpoint MASQUE server & TUN degradation reflected in /v1/endpoints rows.
         cli::run_detail::EndpointRuntimeHealth health_bad{};
-        health_bad.masque_server_healthy = {false};
-        health_bad.masque_server_ports = {0};
-        health_bad.masque_tun_healthy = {false};
-        health_bad.masque_runtime_healthy = false;
+        health_bad.http3_listeners = {{false, 0, {}}};
+        health_bad.http3_tunnels = {{false, {}}};
+        health_bad.quic_runtime_healthy = false;
         health_bad.tun_runtime_healthy = false;
         auto rows_bad = cli::run_detail::build_endpoints_snapshot(cfg, health_bad);
         require(rows_bad.size() == 3 && rows_bad[1].state == "degraded" && rows_bad[2].state == "degraded");
@@ -91,12 +89,12 @@ namespace control_r2_b2_detail {
         auto comp_msrv_bad = cli::run_detail::build_runtime_components(
             listeners, opt_masque, dns_rt, udp_ok, masque_bad, tun_ok);
         require(comp_msrv_bad.endpoints.state == "degraded" && !comp_msrv_bad.endpoints.healthy &&
-               comp_msrv_bad.endpoints.detail == "masque-server-failed");
+               comp_msrv_bad.endpoints.detail == "masque-server-degraded");
 
         auto comp_mtun_bad = cli::run_detail::build_runtime_components(
             listeners, opt_masque, dns_rt, udp_ok, masque_ok, tun_bad);
         require(comp_mtun_bad.endpoints.state == "degraded" && !comp_mtun_bad.endpoints.healthy &&
-               comp_mtun_bad.endpoints.detail == "masque-tun-failed");
+               comp_mtun_bad.endpoints.detail == "masque-client-degraded");
 
         std::optional<config::Config> opt_all = cfg;
         auto comp_ts_stopped = cli::run_detail::build_runtime_components(

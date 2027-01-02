@@ -218,12 +218,7 @@ export namespace cli::run_detail {
         comp.endpoints.count = ep_count;
         comp.endpoints.healthy = ep_ok;
         comp.endpoints.state = ep_count == 0 ? "disabled" : (ep_ok ? "running" : "degraded");
-        if (!ep_ok) {
-            if (bad_ep->type == "openvpn-server") comp.endpoints.detail = "openvpn-server-failed";
-            else if (bad_ep->type == "masque-server") comp.endpoints.detail = "masque-server-failed";
-            else if (bad_ep->type == "masque-client") comp.endpoints.detail = "masque-tun-failed";
-            else comp.endpoints.detail = bad_ep->type + "-" + bad_ep->state;
-        }
+        if (!ep_ok) comp.endpoints.detail = bad_ep->type + "-" + bad_ep->state;
         return comp;
     }
 
@@ -275,7 +270,6 @@ export namespace cli::run_detail {
         std::span<std::unique_ptr<RetiredTcpGeneration> const> retired_tcp = {},
         std::span<relay::TrafficBytes const> reclaimed_bytes = {},
         std::optional<control_api::RuntimeComponents> const& components = std::nullopt,
-        cli::IpListenerRuntime const* ip_listeners = nullptr,
         EndpointRuntimeHealth const* endpoint_health = nullptr,
         relay::Server const* endpoint_server = nullptr,
         std::optional<relay::OutboundTraffic> const& traffic_by_tag = {}) -> control_api::ControlSnapshot {
@@ -483,11 +477,9 @@ export namespace cli::run_detail {
                 }
             }
         }
-        if (need_endpoints && running) {
+        if (need_endpoints && running)
             snap.endpoints = endpoint_health ? build_endpoints_snapshot(*running, *endpoint_health)
-                : build_endpoints_snapshot(*running, !components || components->endpoints.detail != "masque-server-failed",
-                    !components || components->endpoints.detail != "masque-tun-failed", ip_listeners);
-        }
+                : build_endpoints_snapshot(*running);
         if (need_rules && running) snap.rules = build_rules_snapshot(*running);
         return snap;
     }

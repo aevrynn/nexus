@@ -38,12 +38,18 @@ export namespace cli::run_detail {
     }
 
     struct EndpointRuntimeHealth {
-        std::vector<bool> masque_server_healthy;
-        std::vector<std::uint16_t> masque_server_ports;
-        std::vector<std::string> masque_server_devices;
-        std::vector<bool> masque_tun_healthy;
-        std::vector<std::string> masque_tun_devices;
-        bool masque_runtime_healthy = true;
+        struct Listener {
+            bool healthy;
+            std::uint16_t port;
+            std::string device;
+        };
+        struct Tunnel {
+            bool healthy;
+            std::string device;
+        };
+        std::vector<Listener> http3_listeners;
+        std::vector<Tunnel> http3_tunnels;
+        bool quic_runtime_healthy = true;
         bool tun_runtime_healthy = true;
         cli::IpListenerRuntime const* ip_listeners = nullptr;
         cli::EndpointSystemTunRuntime const* system_endpoints = nullptr;
@@ -56,29 +62,23 @@ export namespace cli::run_detail {
         cli::IpListenerRuntime const* ip_listeners = nullptr,
         cli::EndpointSystemTunRuntime const* system_endpoints = nullptr,
         relay::SharedOutboundsHandle outbounds = {}) -> EndpointRuntimeHealth {
-        EndpointRuntimeHealth h{.masque_runtime_healthy = quic_app.healthy(), .tun_runtime_healthy = tun.healthy(),
+        EndpointRuntimeHealth h{.quic_runtime_healthy = quic_app.healthy(), .tun_runtime_healthy = tun.healthy(),
                                 .ip_listeners = ip_listeners, .system_endpoints = system_endpoints, .outbounds = std::move(outbounds)};
-        for (std::size_t i = 0, n = quic_app.endpoint_count(); i < n; ++i) {
-            h.masque_server_healthy.push_back(quic_app.endpoint_healthy(i));
-            h.masque_server_ports.push_back(quic_app.endpoint_bound_port(i));
-            h.masque_server_devices.push_back(quic_app.endpoint_device_name(i));
-        }
-        for (std::size_t i = 0, n = tun.endpoint_count(); i < n; ++i) {
-            h.masque_tun_healthy.push_back(tun.endpoint_healthy(i));
-            h.masque_tun_devices.push_back(tun.endpoint_device_name(i));
-        }
+        auto const listeners = quic_app.endpoint_count();
+        h.http3_listeners.reserve(listeners);
+        for (std::size_t i = 0; i < listeners; ++i)
+            h.http3_listeners.push_back({quic_app.endpoint_healthy(i), quic_app.endpoint_bound_port(i),
+                                         quic_app.endpoint_device_name(i)});
+        auto const tunnels = tun.endpoint_count();
+        h.http3_tunnels.reserve(tunnels);
+        for (std::size_t i = 0; i < tunnels; ++i)
+            h.http3_tunnels.push_back({tun.endpoint_healthy(i), tun.endpoint_device_name(i)});
         return h;
     }
 
     auto build_endpoints_snapshot(
         config::Config const& cfg,
-        EndpointRuntimeHealth const& rt_health) -> std::vector<control_api::EndpointStatusMetric>;
-
-    auto build_endpoints_snapshot(
-        config::Config const& cfg, bool masque_ok = true, bool tun_ok = true,
-        cli::IpListenerRuntime const* ip_listeners = nullptr,
-        cli::EndpointSystemTunRuntime const* system_endpoints = nullptr)
-        -> std::vector<control_api::EndpointStatusMetric>;
+        EndpointRuntimeHealth const& rt_health = {}) -> std::vector<control_api::EndpointStatusMetric>;
 }
 
 module :private;
@@ -89,7 +89,7 @@ namespace cli::run_detail {
         EndpointRuntimeHealth const& rt_health) -> std::vector<control_api::EndpointStatusMetric> {
         std::vector<control_api::EndpointStatusMetric> out;
         out.reserve(cfg.endpoints.size());
-        std::size_t listener_idx = 0, masque_srv_idx = 0, masque_tun_idx = 0;
+        std::size_t listener_idx = 0, http3_listener_idx = 0, http3_tunnel_idx = 0;
         auto apply_system_status = [&](control_api::EndpointStatusMetric& item, std::string_view name) {
             if (!item.system || !rt_health.system_endpoints) return;
             auto st = rt_health.system_endpoints->endpoint_status(name);
@@ -197,14 +197,11 @@ namespace cli::run_detail {
                 auto const& m = std::get<config::Http3ClientEndpoint>(ep.config);
                 item.addresses = m.local_addresses;
                 if (item.system) {
-                    bool const ok = masque_tun_idx < rt_health.masque_tun_healthy.size()
-                        ? rt_health.masque_tun_healthy[masque_tun_idx]
-                        : rt_health.tun_runtime_healthy;
-                    if (!ok) item.state = "degraded";
-                    if (masque_tun_idx < rt_health.masque_tun_devices.size() &&
-                        !rt_health.masque_tun_devices[masque_tun_idx].empty())
-                        item.interface_name = rt_health.masque_tun_devices[masque_tun_idx];
-                    ++masque_tun_idx;
+                    auto const* status = http3_tunnel_idx < rt_health.http3_tunnels.size()
+                        ? &rt_health.http3_tunnels[http3_tunnel_idx] : nullptr;
+                    if (!(status ? status->healthy : rt_health.tun_runtime_healthy)) item.state = "degraded";
+                    if (status && !status->device.empty()) item.interface_name = status->device;
+                    ++http3_tunnel_idx;
                 }
                 if (!m.host.empty()) item.detail = std::format("{}:{}", m.host, m.port);
                 break;
@@ -212,17 +209,13 @@ namespace cli::run_detail {
             case config::EndpointKind::http3_server: {
                 auto const& s = std::get<config::Http3ServerEndpoint>(ep.config);
                 item.addresses = s.addresses;
-                bool const ok = masque_srv_idx < rt_health.masque_server_healthy.size()
-                    ? rt_health.masque_server_healthy[masque_srv_idx]
-                    : rt_health.masque_runtime_healthy;
-                if (!ok) item.state = "degraded";
-                if (item.system && masque_srv_idx < rt_health.masque_server_devices.size() &&
-                    !rt_health.masque_server_devices[masque_srv_idx].empty())
-                    item.interface_name = rt_health.masque_server_devices[masque_srv_idx];
-                auto port = (masque_srv_idx < rt_health.masque_server_ports.size() && rt_health.masque_server_ports[masque_srv_idx])
-                    ? rt_health.masque_server_ports[masque_srv_idx] : s.listen_port;
+                auto const* status = http3_listener_idx < rt_health.http3_listeners.size()
+                    ? &rt_health.http3_listeners[http3_listener_idx] : nullptr;
+                if (!(status ? status->healthy : rt_health.quic_runtime_healthy)) item.state = "degraded";
+                if (item.system && status && !status->device.empty()) item.interface_name = status->device;
+                auto const port = status && status->port ? status->port : s.listen_port;
                 item.detail = std::format("port={}", port);
-                ++masque_srv_idx;
+                ++http3_listener_idx;
                 break;
             }
             }
@@ -231,13 +224,4 @@ namespace cli::run_detail {
         return out;
     }
 
-    auto build_endpoints_snapshot(
-        config::Config const& cfg, bool masque_ok, bool tun_ok,
-        cli::IpListenerRuntime const* ip_listeners,
-        cli::EndpointSystemTunRuntime const* system_endpoints)
-        -> std::vector<control_api::EndpointStatusMetric> {
-        return build_endpoints_snapshot(cfg, EndpointRuntimeHealth{
-            .masque_runtime_healthy = masque_ok, .tun_runtime_healthy = tun_ok,
-            .ip_listeners = ip_listeners, .system_endpoints = system_endpoints});
-    }
 }
