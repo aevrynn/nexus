@@ -12,6 +12,7 @@ import platform.socket_options;
 import tls.profiles;
 import tls.corosio_client;
 import tls.encrypted_extensions;
+import websocket.frame;
 import websocket.handshake;
 export import cli.svc_listener_transport;
 
@@ -90,7 +91,7 @@ export namespace cli::service_listener {
         if (!ws) return {.status = 101};
         if (!ws_api) return {};
         nx_websocket_upgrade_output output{};
-        auto decision = ws_api->service(websocket::detail::sha1, fields.data(), request.count,
+        auto decision = ws_api->service(websocket::sha1, fields.data(), request.count,
             http_text(view(plan.subprotocol)), &output);
         Upgrade result{.status = decision, .response_owner = {output.owner, ws_api->release_output}};
         if (decision == 101) {

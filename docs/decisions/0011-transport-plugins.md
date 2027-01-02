@@ -58,7 +58,7 @@ HTTP Upgrade 与 WebSocket 分别发布传输模块。宿主复用同一套 HTTP
 
 `transport "http-upgrade" library=…` 在装配时按描述符选择直通或带帧的升级入口。`websocket` 和 `httpupgrade` 只在配置层解析为模块 ID。升级表 v2 读取 `nx_options_v1`，模块负责路径、首部与早期数据选项的校验。宿主负责承载的 TLS 和 ALPN 要求。模块和选项随配置代次绑定，每条连接直接使用已编译的配置。
 
-WebSocket 帧表 v2 在一次检查中解析首部、校验分片状态，并返回载荷交付、输入结束或控制帧回复的操作。宿主负责读取和写入调度、缓冲信用及关闭期限。收包头部最多保留 14 字节，载荷分段消费，掩码在载荷写入调用方缓冲时处理。每条流固定一次表地址，普通 TLS 和 HTTP Upgrade 流无需分配 WebSocket 状态。需要 WebSocket 的服务与 Mesh 通道通过同一公开能力装配，保留协议既有的早期数据和半关闭行为。[升级角色](../../include/nexus/protocol_http_upgrade.h) · [帧操作](../../include/nexus/protocol_websocket.h)
+WebSocket 帧表 v3 在一次检查中解析首部、校验分片及容量，并返回操作和帧类型。宿主负责读写调度、缓冲信用及关闭期限。收包头部最多保留 14 字节，掩码原地处理或直接写入调用方缓冲。代理、DERP、Mesh 和控制面 `/v1/ws` 共用同一模块。控制面保留同源校验、鉴权和订阅，收到升级请求时才取表。缺模块时该请求返回 HTTP 503。普通控制请求继续走常规 HTTP 路径。[升级角色](../../include/nexus/protocol_http_upgrade.h) · [帧操作](../../include/nexus/protocol_websocket.h)
 
 ### Relay 适配验收
 

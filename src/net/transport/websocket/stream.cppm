@@ -144,7 +144,8 @@ export namespace websocket {
                 Frame result{};
                 auto flags = (client_ ? NX_WEBSOCKET_CLIENT : 0u) | (fragmented_ ? NX_WEBSOCKET_FRAGMENTED : 0u) |
                     (accept_text_ ? NX_WEBSOCKET_ACCEPT_TEXT : 0u) | (stream_fin_ ? NX_WEBSOCKET_STREAM_FIN : 0u);
-                auto inspected = codec_.inspect(input.data(), input.size(), flags, &result);
+                constexpr std::size_t max_payload = 1024 * 1024;
+                auto inspected = codec_.inspect(input.data(), input.size(), flags, max_payload, &result);
                 if (inspected == 0) {
                     if (!result.prefix || result.prefix > input.size() || result.prefix > scratch.size())
                         co_return fail(ByteStreamError::protocol);
@@ -160,7 +161,7 @@ export namespace websocket {
                     auto more = co_await exact(std::span(scratch).subspan(copied, result.prefix - copied), deadline, policy);
                     if (!more) co_return fail(more.error());
                     copied += *more;
-                    inspected = codec_.inspect(scratch.data(), copied, flags, &result);
+                    inspected = codec_.inspect(scratch.data(), copied, flags, max_payload, &result);
                     if (inspected == 1 && (result.prefix <= copied || result.prefix > scratch.size()))
                         co_return fail(ByteStreamError::protocol);
                 }

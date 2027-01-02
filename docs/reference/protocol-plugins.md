@@ -383,7 +383,7 @@ Shadowsocks 的第一份密钥是用户密钥，后续身份密钥按从外到�
 
 `transport "http-upgrade" library="module:websocket"` 可配置在流入站或出站上。允许使用外部库的平台也可指定绝对路径。`transport "websocket"` 与 `transport "httpupgrade"` 是内置模块 ID 的简写。
 
-`NX_TRANSPORT` 描述符提供一种升级角色。直通升级实现 `nx_http_upgrade_v2`。带帧升级实现 `nx_websocket_upgrade_v2` 和 `nx_websocket_v2`。两种工厂都从 `nx_http_upgrade_options.options` 同步读取 `nx_options_v1`，并按各自的 `release` 回收实例。直通升级成功后交付底层流及预读字节。带帧升级通过 TLS 运行，检查一次完整帧首部后给出交付、结束输入或控制响应的操作。[HTTP 升级表](../../include/nexus/protocol_http_upgrade.h) · [WebSocket 升级表](../../include/nexus/protocol_websocket_upgrade.h) · [帧表](../../include/nexus/protocol_websocket.h)
+`NX_TRANSPORT` 描述符提供一种升级角色。直通升级实现 `nx_http_upgrade_v2`。带帧升级实现 `nx_websocket_upgrade_v2` 和 `nx_websocket_v3`。两种工厂都从 `nx_http_upgrade_options.options` 同步读取 `nx_options_v1`，并按各自的 `release` 回收实例。直通升级成功后交付底层流及预读字节。带帧代理传输通过 TLS 运行。检查一次完整帧首部即可根据调用方的容量和分片状态给出帧类型与后续操作。控制面和服务监听也可使用同一组表。[HTTP 升级表](../../include/nexus/protocol_http_upgrade.h) · [WebSocket 升级表](../../include/nexus/protocol_websocket_upgrade.h) · [帧表](../../include/nexus/protocol_websocket.h)
 
 ### 已连接流的公共工厂
 

@@ -1,4 +1,6 @@
-// RFC 6455 multiplexed WebSocket transport (/v1/ws) for control_api HTTP server.
+// Subscriptions, authentication and socket scheduling for /v1/ws.
+module;
+#include "../../../include/nexus/protocol_websocket.h"
 export module control_api.http_ws;
 
 import std;
@@ -9,11 +11,11 @@ import control_api.http_socket;
 import control_api.http_stream;
 import control_api.types;
 import crypto;
-import encoding.base64;
+import http.header;
+import websocket.frame;
 import utility;
 
 export namespace control_api::http_detail {
-    inline constexpr std::string_view kWsMagicGuid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
     inline constexpr std::size_t kMaxWsPeers = 128;
     inline constexpr std::size_t kMaxWsFrameBytes = 256 * 1024;
     inline constexpr std::size_t kMaxWsOutBytes = 16 * 1024 * 1024;
@@ -27,15 +29,21 @@ export namespace control_api::http_detail {
     enum class WsDecodeStatus : std::uint8_t { need_more, frame, protocol_error, too_large };
 
     struct WsDecodedFrame {
-        std::uint8_t opcode = 0;
+        std::uint8_t action = 0, opcode = 0;
         bool fin = true;
         std::string_view payload;
         std::size_t wire_size = 0;
     };
-    struct WsUpgradeResult { bool upgraded = false, authenticated = false, auth_failed = false; std::string http_response; };
+    struct WsUpgradeResult {
+        bool upgraded = false, authenticated = false, auth_failed = false;
+        std::string http_response;
+        websocket::Frames const* frames = nullptr;
+    };
+    auto prepare_ws_upgrade(std::string_view headers, bool authenticated) -> WsUpgradeResult;
 
     struct WsPeer {
         Fd fd{Fd::kInvalidHandle};
+        websocket::Frames const* frames = nullptr;
         std::string in, out;
         std::size_t out_offset = 0, max_out_bytes = kMaxWsOutBytes, max_connections_per_page = kMaxConnectionsPerPage;
         WsAuthState auth = WsAuthState::pending_auth;
@@ -46,22 +54,10 @@ export namespace control_api::http_detail {
         StreamClock::time_point auth_deadline{}, idle_deadline{}, next_log_poll{}, next_snap_poll{}, last_ping_sent{};
     };
 
-    inline auto ws_iequals(std::string_view a, std::string_view b) noexcept -> bool {
-        return a.size() == b.size() && std::ranges::equal(a, b, [](char x, char y) {
-            return std::tolower(static_cast<unsigned char>(x)) == std::tolower(static_cast<unsigned char>(y));
-        });
-    }
-
-    inline auto ws_trim(std::string_view s) noexcept -> std::string_view {
-        while (!s.empty() && (s.front() == ' ' || s.front() == '\t')) s.remove_prefix(1);
-        while (!s.empty() && (s.back() == ' ' || s.back() == '\t')) s.remove_suffix(1);
-        return s;
-    }
-
     inline auto header_has_token_ci(std::string_view val, std::string_view token_lower) noexcept -> bool {
         while (!val.empty()) {
             auto comma = val.find(',');
-            if (ws_iequals(ws_trim(comma == std::string_view::npos ? val : val.substr(0, comma)), token_lower)) return true;
+            if (http::ascii_equal_ci(http::trim_header_ows(val.substr(0, comma)), token_lower)) return true;
             if (comma == std::string_view::npos) break;
             val.remove_prefix(comma + 1);
         }
@@ -74,7 +70,7 @@ export namespace control_api::http_detail {
             auto pair = amp == std::string_view::npos ? query : query.substr(0, amp);
             auto eq = pair.find('=');
             auto key = eq == std::string_view::npos ? pair : pair.substr(0, eq);
-            if (ws_iequals(key, "token") || ws_iequals(key, "secret")) return true;
+            if (http::ascii_equal_ci(key, "token") || http::ascii_equal_ci(key, "secret")) return true;
             if (amp == std::string_view::npos) break;
             query.remove_prefix(amp + 1);
         }
@@ -85,20 +81,6 @@ export namespace control_api::http_detail {
         std::string_view host_hdr = {}) noexcept -> bool {
         return origin.empty() || is_same_origin(origin, host_hdr) ||
                match_cors_origin(cors_allow_origins, origin).has_value();
-    }
-
-    inline auto compute_ws_accept(std::string_view sec_ws_key) -> std::optional<std::string> {
-        if (sec_ws_key.size() != 24) return std::nullopt;
-        std::vector<std::uint8_t> decoded;
-        if (!encoding::decode_base64_strict(sec_ws_key, decoded) || decoded.size() != 16) return std::nullopt;
-        std::array<char, 24 + kWsMagicGuid.size()> buf{};
-        std::ranges::copy(sec_ws_key, buf.begin());
-        std::ranges::copy(kWsMagicGuid, buf.begin() + 24);
-        std::array<std::uint8_t, 20> digest{};
-        unsigned digest_len = 0;
-        if (!boringssl::EVP_Digest(buf.data(), buf.size(), digest.data(), &digest_len,
-                boringssl::EVP_sha1(), nullptr) || digest_len != digest.size()) return std::nullopt;
-        return encoding::encode_base64(digest);
     }
 
     inline auto evaluate_ws_upgrade(ParsedHttpRequest const& req, std::span<std::uint8_t const> expected_token,
@@ -116,10 +98,6 @@ export namespace control_api::http_detail {
                 "HTTP/1.1 426 Upgrade Required\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
                 "Content-Type: application/json\r\nContent-Length: {}\r\nCache-Control: no-store\r\n\r\n{}", body.size(), body)};
         }
-        auto accept = extract_header_value(req.headers, "sec-websocket-version") == "13"
-            ? compute_ws_accept(extract_header_value(req.headers, "sec-websocket-key")) : std::nullopt;
-        if (!accept)
-            return {false, false, false, json_error(400, "Bad Request", "invalid-websocket-handshake", "invalid Sec-WebSocket headers")};
         bool authed = expected_token.empty();
         if (!authed && !extract_header_value(req.headers, "authorization").empty()) {
             auto provided = extract_bearer_token(req.headers);
@@ -128,9 +106,7 @@ export namespace control_api::http_detail {
                 return {false, false, true, json_error(401, "Unauthorized", "unauthorized", "invalid bearer token")};
             authed = true;
         }
-        return {true, authed, false, std::format(
-            "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n\r\n",
-            *accept)};
+        return prepare_ws_upgrade(req.headers, authed);
     }
 
     inline auto try_upgrade_ws_peer(Peer& peer, ParsedHttpRequest const& req, std::size_t hdr_end, std::size_t content_len,
@@ -158,6 +134,7 @@ export namespace control_api::http_detail {
         if (up.authenticated) ++authorized;
         WsPeer wp{}; wp.max_out_bytes = max_out_bytes; wp.max_connections_per_page = max_page;
         wp.fd = std::move(peer.fd);
+        wp.frames = up.frames;
         wp.out = std::move(up.http_response);
         wp.auth = up.authenticated ? WsAuthState::authenticated : WsAuthState::pending_auth;
         if (peer.in.size() > hdr_end + 4) wp.in.assign(peer.in.substr(hdr_end + 4));
@@ -168,10 +145,11 @@ export namespace control_api::http_detail {
         return true;
     }
 
-    auto ws_frame_header(std::uint8_t opcode, std::size_t size) -> std::string;
-    auto encode_ws_frame(std::uint8_t opcode, std::string_view payload) -> std::string;
-    auto encode_ws_close_frame(std::uint16_t code, std::string_view reason = {}) -> std::string;
-    auto decode_ws_client_frame(std::span<char> in, WsDecodedFrame& out) noexcept -> WsDecodeStatus;
+    auto decode_ws_client_frame(websocket::Frames const& frames, std::span<char> in, bool fragmented,
+                                WsDecodedFrame& out) noexcept -> WsDecodeStatus;
+    auto queue_ws_frame(WsPeer& peer, std::uint8_t opcode, std::string_view data,
+                        std::string_view prefix = {}, std::string_view suffix = {}) -> bool;
+    auto queue_ws_close(WsPeer& peer, std::uint16_t code, std::string_view reason = {}) -> void;
 
     inline auto extract_json_string_array(std::string_view body, std::string_view key)
         -> std::optional<std::vector<std::string>> {
@@ -195,23 +173,9 @@ export namespace control_api::http_detail {
         }
     }
 
-    inline auto append_ws_frame(WsPeer& peer, std::string const& frame) -> bool {
-        if (peer.max_out_bytes > 0 && peer.out.size() - peer.out_offset + frame.size() > peer.max_out_bytes) { peer.closing = true; return false; }
-        peer.out += frame; return true;
-    }
-    inline auto queue_ws_text(WsPeer& peer, std::string_view json, std::string_view data = {}, std::string_view suffix = {}) -> void {
-        auto size = json.size() + data.size() + suffix.size();
-        auto header = ws_frame_header(0x1, size);
-        size += header.size();
-        if (peer.max_out_bytes && peer.out.size() - peer.out_offset + size > peer.max_out_bytes) {
-            peer.closing = true;
-            return;
-        }
-        peer.out.reserve(peer.out.size() + size);
-        peer.out.append(header).append(json).append(data).append(suffix);
-    }
-    inline auto queue_ws_close(WsPeer& peer, std::uint16_t code, std::string_view reason = {}) -> void {
-        if (!peer.closing) { peer.closing = true; peer.out += encode_ws_close_frame(code, reason); }
+    inline auto queue_ws_text(WsPeer& peer, std::string_view json, std::string_view data = {},
+                              std::string_view suffix = {}) -> void {
+        (void)queue_ws_frame(peer, NX_WEBSOCKET_TEXT, data, json, suffix);
     }
 
     inline auto push_ws_logs(WsPeer& peer, StreamCommandFn command) -> void {
@@ -343,21 +307,26 @@ export namespace control_api::http_detail {
         });
         while (!peer.closing) {
             WsDecodedFrame frame{};
-            auto st = decode_ws_client_frame(input, frame);
+            auto st = decode_ws_client_frame(*peer.frames, input, peer.frag_active, frame);
             if (st == WsDecodeStatus::need_more) break;
             if (st == WsDecodeStatus::too_large) { queue_ws_close(peer, 1009, "message too big"); break; }
             if (st == WsDecodeStatus::protocol_error) { queue_ws_close(peer, 1002, "protocol error"); break; }
             input = input.subspan(frame.wire_size);
             peer.idle_deadline = now + kWsIdleTimeout;
-            if (frame.opcode == 0x8) { queue_ws_close(peer, 1000); break; }
-            if (frame.opcode == 0x9) {
-                if (peer.auth == WsAuthState::authenticated && !append_ws_frame(peer, encode_ws_frame(0xA, frame.payload))) break;
+            if (frame.action == NX_WEBSOCKET_REPLY_CLOSE) {
+                auto* bytes = reinterpret_cast<std::uint8_t const*>(frame.payload.data());
+                if (peer.frames->valid_close(bytes, frame.payload.size())) queue_ws_close(peer, 1000);
+                else queue_ws_close(peer, 1002, "invalid close");
+                break;
+            }
+            if (frame.action == NX_WEBSOCKET_REPLY_PONG) {
+                if (peer.auth == WsAuthState::authenticated &&
+                    !queue_ws_frame(peer, NX_WEBSOCKET_PONG, frame.payload)) break;
                 continue;
             }
-            if (frame.opcode == 0xA) continue;
-            if (frame.opcode == 0x2) { queue_ws_close(peer, 1003, "binary unsupported"); break; }
-            if (frame.opcode == 0x0) {
-                if (!peer.frag_active) { queue_ws_close(peer, 1002, "unexpected continuation"); break; }
+            if (frame.action == NX_WEBSOCKET_IGNORE) continue;
+            if (frame.opcode == NX_WEBSOCKET_BINARY) { queue_ws_close(peer, 1003, "binary unsupported"); break; }
+            if (frame.opcode == NX_WEBSOCKET_CONTINUATION) {
                 if (peer.frag_buf.size() + frame.payload.size() > kMaxWsFrameBytes) { queue_ws_close(peer, 1009, "message too big"); break; }
                 peer.frag_buf.append(frame.payload);
                 if (!frame.fin) continue;
@@ -366,7 +335,6 @@ export namespace control_api::http_detail {
                 handle_ws_text_message(peer, peer.frag_buf, expected_token, now, fetch_snap, command, authorized, unauthorized);
                 continue;
             }
-            if (peer.frag_active) { queue_ws_close(peer, 1002, "unfinished fragment"); break; }
             if (!frame.fin) {
                 peer.frag_buf.assign(frame.payload);
                 peer.frag_active = true;
@@ -387,7 +355,7 @@ export namespace control_api::http_detail {
             (peer.max_out_bytes == 0 || peer.out.size() - peer.out_offset < peer.max_out_bytes / 2)) {
             if ((peer.channels & kWsChanLogs) && now >= peer.next_log_poll) { push_ws_logs(peer, command); peer.next_log_poll = now + kWsLogPollInterval; }
             if ((peer.channels & kWsSnapshots) && now >= peer.next_snap_poll) { push_ws_snapshots(peer, peer.channels, fetch_snap); peer.next_snap_poll = now + peer.interval; }
-            if (now - peer.last_ping_sent >= kWsPingInterval && append_ws_frame(peer, encode_ws_frame(0x9, {}))) peer.last_ping_sent = now;
+            if (now - peer.last_ping_sent >= kWsPingInterval && queue_ws_frame(peer, NX_WEBSOCKET_PING, {})) peer.last_ping_sent = now;
         }
         return true;
     }

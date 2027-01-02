@@ -106,7 +106,8 @@ tls-resumption = { implies = ["tls-resumption-client"], sources = ["../tls/resum
 tls-certificate-compression = { implies = ["tls", "policy/zlib"], defines = ["NEXUS_ENABLE_TLS_CERT_COMPRESSION"] }
 ktls = { implies = ["tls"], defines = ["NEXUS_ENABLE_KTLS"], sources = ["../tls/ktls/ktls.cppm", "../tls/ktls/ktls.cpp", "../tls/ktls/ktls_stub.cpp", "!../tls/ktls/ktls_disabled.cppm"] }
 
-websocket = { implies = ["tls"], sources = ["../transport/websocket/frame.cppm", "../transport/websocket/handshake.cppm", "../transport/websocket/stream.cppm"] }
+websocket-frame = { sources = ["../transport/websocket/frame.cppm"] }
+websocket = { implies = ["tls", "websocket-frame"], sources = ["../transport/websocket/handshake.cppm", "../transport/websocket/stream.cppm"] }
 http-channel-client = { implies = ["memory-budget"], sources = ["../http/channel/client.cppm"] }
 http-channel = { implies = ["http-channel-client"], sources = ["../http/channel/server.cppm"] }
 
@@ -148,6 +149,9 @@ platform = { path = "../../base/platform", features = ["io-uring"] }
 
 [feature-deps.tls]
 crypto = { path = "../../base/crypto", features = ["ecdh", "hpke"] }
+
+[feature-deps.websocket-frame]
+crypto = { path = "../../base/crypto" }
 
 [feature-deps.tls-certificate-compression]
 zlib = "=1.4.0"

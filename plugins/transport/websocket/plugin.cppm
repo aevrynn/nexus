@@ -72,7 +72,8 @@ namespace {
         }
     }
 
-    auto inspect(std::uint8_t const* input, std::size_t count, std::uint32_t flags, nx_websocket_frame* result) noexcept -> int {
+    auto inspect(std::uint8_t const* input, std::size_t count, std::uint32_t flags,
+                 std::size_t max_payload, nx_websocket_frame* result) noexcept -> int {
         if (!result || (!input && count)) return -1;
         *result = {};
         result->prefix = 2;
@@ -91,9 +92,10 @@ namespace {
         if (extension) {
             length = 0;
             for (std::size_t i = 0; i < extension; ++i) length = (length << 8) | input[2 + i];
-            if ((extension == 2 && length < 126) || (extension == 8 && length < 65536) || length > 1024 * 1024)
+            if ((extension == 2 && length < 126) || (extension == 8 && length < 65536) || length > INT64_MAX)
                 return -1;
         }
+        if (length > max_payload) return -2;
         if (opcode <= NX_WEBSOCKET_BINARY) {
             if (bool(flags & NX_WEBSOCKET_FRAGMENTED) != (opcode == 0) ||
                 (opcode == NX_WEBSOCKET_TEXT && !(flags & NX_WEBSOCKET_ACCEPT_TEXT))) return -1;
@@ -104,6 +106,7 @@ namespace {
                 opcode == NX_WEBSOCKET_PING ? NX_WEBSOCKET_REPLY_PONG : NX_WEBSOCKET_IGNORE;
         }
         result->payload = length;
+        result->opcode = opcode;
         result->final = final;
         result->masked = masked;
         if (masked) std::copy_n(input + 2 + extension, 4, result->mask);
@@ -113,7 +116,7 @@ namespace {
     auto prefix(std::uint8_t opcode, std::size_t payload, std::uint8_t const* mask,
                 std::uint8_t* output) noexcept -> std::size_t {
         if (!output || !(opcode <= NX_WEBSOCKET_BINARY || (opcode >= NX_WEBSOCKET_CLOSE && opcode <= NX_WEBSOCKET_PONG)) ||
-            (opcode >= NX_WEBSOCKET_CLOSE && payload > 125) || payload > 1024 * 1024) return 0;
+            (opcode >= NX_WEBSOCKET_CLOSE && payload > 125) || payload > INT64_MAX) return 0;
         write_header(output, opcode, payload, mask != nullptr);
         auto count = header_size(payload);
         if (!mask) return count;
@@ -130,7 +133,7 @@ namespace {
         return (!size || data) && size <= 125 && close_payload_valid({data, size});
     }
 
-    constexpr nx_websocket_v2 frames{NX_WEBSOCKET_ABI, sizeof(nx_websocket_v2), inspect, prefix, mask, valid_close};
+    constexpr nx_websocket_v3 frames{NX_WEBSOCKET_ABI, sizeof(nx_websocket_v3), inspect, prefix, mask, valid_close};
     constexpr nx_extension extensions[]{
         {NX_WEBSOCKET_EXTENSION, &frames},
         {NX_WEBSOCKET_UPGRADE_EXTENSION, &nexus::websocket_wire::upgrade},

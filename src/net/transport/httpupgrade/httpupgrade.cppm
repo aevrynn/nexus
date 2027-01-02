@@ -15,14 +15,14 @@ export namespace httpupgrade {
         std::shared_ptr<void> plugin_;
         nx_http_upgrade_v2 const* table_ = nullptr;
         std::string_view prepared_header_;
-        nx_websocket_v2 const* frames_ = nullptr;
+        nx_websocket_v3 const* frames_ = nullptr;
         nx_websocket_upgrade_v2 const* handshake_ = nullptr;
     public:
         static auto bind(nx_http_upgrade_v2 const*, nx_http_upgrade_options const&) -> std::expected<Profile, Status>;
         auto inspect(std::string_view header) const noexcept -> Status;
-        static auto bind_websocket(nx_websocket_v2 const*, nx_websocket_upgrade_v2 const*,
+        static auto bind_websocket(nx_websocket_v3 const*, nx_websocket_upgrade_v2 const*,
             nx_http_upgrade_options const&) -> std::expected<Profile, Status>;
-        auto frames() const noexcept -> nx_websocket_v2 const* { return frames_; }
+        auto frames() const noexcept -> nx_websocket_v3 const* { return frames_; }
         auto websocket_handshake() const noexcept -> nx_websocket_upgrade_v2 const* { return handshake_; }
         auto context() const noexcept -> void const* { return plugin_.get(); }
         auto is_client() const noexcept -> bool { return client_; }
@@ -69,7 +69,7 @@ namespace httpupgrade {
         return profile;
     }
 
-    auto Profile::bind_websocket(nx_websocket_v2 const* frames, nx_websocket_upgrade_v2 const* handshake,
+    auto Profile::bind_websocket(nx_websocket_v3 const* frames, nx_websocket_upgrade_v2 const* handshake,
         nx_http_upgrade_options const& options) -> std::expected<Profile, Status> {
         if (!nx_websocket_valid(frames) || !nx_websocket_upgrade_valid(handshake)) return std::unexpected(Status::upgrade);
         Profile profile;

@@ -5,6 +5,7 @@ import std;
 import httpupgrade;
 import http.header;
 import http.connect;
+import websocket.frame;
 import net.socket_stream;
 import crypto;
 import capy;
@@ -20,12 +21,6 @@ export namespace websocket {
     };
 
     namespace detail {
-        inline auto sha1(std::uint8_t const* data, std::size_t size, std::uint8_t* output) noexcept -> int {
-            unsigned written = 0;
-            return boringssl::EVP_Digest(data, size, output, &written, boringssl::EVP_sha1(), nullptr) &&
-                written == 20 ? 0 : -1;
-        }
-
         inline auto text_data(nx_http_text header) noexcept -> std::span<std::uint8_t const> {
             return {reinterpret_cast<std::uint8_t const*>(header.data), header.size};
         }
@@ -43,7 +38,7 @@ export namespace websocket {
             std::array<std::uint8_t, 16> random;
             nx_websocket_upgrade_output request{};
             if (!crypto::random_bytes(random) ||
-                api->offer(profile.context(), detail::sha1, random.data(), client_early.data(), client_early.size(),
+                api->offer(profile.context(), sha1, random.data(), client_early.data(), client_early.size(),
                            &offer, &request))
                 co_return std::unexpected(UpgradeFailure::closed);
             std::unique_ptr<void, decltype(api->release_output)> owner(request.owner, api->release_output);
@@ -64,7 +59,7 @@ export namespace websocket {
             header.append(reinterpret_cast<char const*>(packet.data()), *count);
         }
         nx_websocket_upgrade_output response{};
-        if (api->accept(profile.context(), detail::sha1, client ? &offer : nullptr, {header.data(), end}, &response))
+        if (api->accept(profile.context(), sha1, client ? &offer : nullptr, {header.data(), end}, &response))
             co_return std::unexpected(UpgradeFailure::upgrade);
         std::unique_ptr<void, decltype(api->release_output)> owner(response.owner, api->release_output);
         if (!client && (!response.header.data || !response.header.size ||

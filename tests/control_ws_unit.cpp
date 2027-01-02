@@ -84,12 +84,23 @@ namespace {
 
 #include "control_snapshot_tests.hpp"
 
+    auto handshake(std::string_view key) -> WsUpgradeResult {
+        return prepare_ws_upgrade(std::format("Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {}", key), true);
+    }
+
+    auto make_peer() -> WsPeer {
+        static auto* frames = handshake("dGhlIHNhbXBsZSBub25jZQ==").frames;
+        require(frames != nullptr, "WebSocket transport available");
+        return {.frames = frames};
+    }
+
     void test_accept_hash_and_origin() {
         // Official RFC 6455 §1.3 test vector.
-        auto acc = compute_ws_accept("dGhlIHNhbXBsZSBub25jZQ==");
-        require(acc.has_value() && *acc == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=", "RFC 6455 accept hash");
-        require(!compute_ws_accept("too-short").has_value(), "reject short Sec-WebSocket-Key");
-        require(!compute_ws_accept("!!!invalid-base64-key!!!").has_value(), "reject non-base64 key");
+        auto acc = handshake("dGhlIHNhbXBsZSBub25jZQ==");
+        require(acc.upgraded && acc.http_response.contains("Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n"),
+                "RFC 6455 accept hash");
+        require(!handshake("too-short").upgraded, "reject short Sec-WebSocket-Key");
+        require(!handshake("!!!invalid-base64-key!!!").upgraded, "reject non-base64 key");
 
         // CSWSH Origin protection (strict same-origin or explicit CORS allowlist; no cross-port loopback bypass).
         std::vector<std::string> cors{"https://panel.trusted.example"};
@@ -191,7 +202,7 @@ namespace {
 
         // 1. Browser first-frame invalid auth -> Close 4401.
         {
-            WsPeer p{}; p.auth = WsAuthState::pending_auth; p.auth_deadline = now + kWsAuthTimeout; p.idle_deadline = now + kWsIdleTimeout;
+            auto p = make_peer(); p.auth = WsAuthState::pending_auth; p.auth_deadline = now + kWsAuthTimeout; p.idle_deadline = now + kWsIdleTimeout;
             p.in = make_masked_frame(0x1, R"({"type":"auth","token":"wrong"})");
             process_ws_peer_input(p, tok, now, snap_fn, cmd_fn, authed, unauthed);
             require(p.closing && unauthed == 1, "bad first-frame auth closes peer");
@@ -201,7 +212,7 @@ namespace {
 
         // 2. Pending auth timeout (5s) -> Close 4401.
         {
-            WsPeer p{}; p.auth = WsAuthState::pending_auth; p.auth_deadline = now + kWsAuthTimeout; p.idle_deadline = now + kWsIdleTimeout;
+            auto p = make_peer(); p.auth = WsAuthState::pending_auth; p.auth_deadline = now + kWsAuthTimeout; p.idle_deadline = now + kWsIdleTimeout;
             require(tick_ws_peer(p, now + kWsAuthTimeout + std::chrono::milliseconds(1), snap_fn, cmd_fn, unauthed, exp), "tick queues close");
             require(p.closing && exp == 1, "auth timeout sets closing");
             auto f = pop_server_frame(p.out);
@@ -210,14 +221,15 @@ namespace {
 
         // 3. Unmasked client frame -> Close 1002; oversize frame (>64 KiB) -> Close 1009.
         {
-            WsPeer p{}; p.auth = WsAuthState::authenticated; p.idle_deadline = now + kWsIdleTimeout;
-            p.in = encode_ws_frame(0x1, R"({"type":"ping"})"); // unmasked!
+            auto p = make_peer(); p.auth = WsAuthState::authenticated; p.idle_deadline = now + kWsIdleTimeout;
+            p.in = make_masked_frame(0x1, R"({"type":"ping"})");
+            p.in[1] = static_cast<char>(static_cast<unsigned char>(p.in[1]) & 0x7fu);
             process_ws_peer_input(p, tok, now, snap_fn, cmd_fn, authed, unauthed);
             auto f = pop_server_frame(p.out);
             require(p.closing && f && close_code_of(*f) == 1002, "unmasked frame -> 1002");
         }
         {
-            WsPeer p{}; p.auth = WsAuthState::authenticated; p.idle_deadline = now + kWsIdleTimeout;
+            auto p = make_peer(); p.auth = WsAuthState::authenticated; p.idle_deadline = now + kWsIdleTimeout;
             std::string huge_hdr;
             huge_hdr.push_back(static_cast<char>(0x81));
             huge_hdr.push_back(static_cast<char>(0x80 | 127));
@@ -231,7 +243,7 @@ namespace {
 
         // 4. Full browser auth + fragmented subscribe + logs/connections/metrics + RFC 6455 Ping/Pong + app ping/pong + unsubscribe + Close.
         {
-            WsPeer p{}; p.auth = WsAuthState::pending_auth; p.auth_deadline = now + kWsAuthTimeout;
+            auto p = make_peer(); p.auth = WsAuthState::pending_auth; p.auth_deadline = now + kWsAuthTimeout;
             p.idle_deadline = now + kWsIdleTimeout; p.last_ping_sent = now;
             p.in += make_masked_frame(0x1, R"({"type":"auth","token":"0123456789abcdef-secret"})");
             // Fragmented subscribe message with interleaved RFC 6455 Ping (RFC 6455 §5.4)!
@@ -381,7 +393,7 @@ namespace {
 
         // A backlog larger than a page must arrive in contiguous frames.
         {
-            WsPeer ws{};
+            auto ws = make_peer();
             std::uint64_t ws_seq = 0;
             auto collect = [](std::string_view wire, std::uint64_t& last) {
                 std::size_t pos = 0;
@@ -417,7 +429,7 @@ namespace {
             cursor = "500";
             consume_log_stream("150", cursor, reject_entry);
             require(cursor == "500", "future cursor never regresses on smaller latest_seq");
-            WsPeer slow{}; slow.max_out_bytes = 80;
+            auto slow = make_peer(); slow.max_out_bytes = 80;
             push_ws_logs(slow, backlog_cmd);
             require(slow.log_cursor == "1" && !slow.closing, "WS leaves undelivered logs for the next batch");
             slow.out.clear();
@@ -431,11 +443,11 @@ namespace {
         auto now = StreamClock::now();
         auto snap_fn = [](SnapshotFields, std::optional<std::uint64_t>) -> ControlSnapshot { return {}; };
         auto cmd_fn = [](std::span<std::string_view const>) -> std::expected<std::string, std::string> { return std::unexpected("unused"); };
-        WsPeer capped{};
-        std::string chunk = encode_ws_frame(0x1, std::string(60000, 'x'));
-        while (append_ws_frame(capped, chunk)) {}
+        auto capped = make_peer();
+        std::string chunk(60000, 'x');
+        while (queue_ws_frame(capped, 0x1, chunk)) {}
         require(capped.closing && capped.out.size() <= kMaxWsOutBytes, "kMaxWsOutBytes closes slow peer");
-        WsPeer pipe{}; pipe.auth = WsAuthState::authenticated; pipe.idle_deadline = now + kWsIdleTimeout;
+        auto pipe = make_peer(); pipe.auth = WsAuthState::authenticated; pipe.idle_deadline = now + kWsIdleTimeout;
         std::string huge_ping = R"({"type":"ping","pad":")" + std::string(kMaxWsFrameBytes - 26, 'p') + R"("})";
         require(huge_ping.size() <= kMaxWsFrameBytes, "huge_ping fits kMaxWsFrameBytes");
         pipe.in = make_masked_frame(0x1, huge_ping) + make_masked_frame(0x1, R"({"type":"ping"})");
@@ -448,8 +460,8 @@ namespace {
         if (::socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, sv) == 0) {
             int small_buf = 4096;
             (void)::setsockopt(sv[0], SOL_SOCKET, SO_SNDBUF, &small_buf, sizeof(small_buf));
-            WsPeer p{}; p.fd = decltype(p.fd){static_cast<std::uintptr_t>(sv[0])};
-            for (int i = 0; i < 12; ++i) require(append_ws_frame(p, chunk), "queue WS write batch");
+            auto p = make_peer(); p.fd = decltype(p.fd){static_cast<std::uintptr_t>(sv[0])};
+            for (int i = 0; i < 12; ++i) require(queue_ws_frame(p, 0x1, chunk), "queue WS write batch");
             std::size_t const initial_sz = p.out.size();
             (void)flush_ws_peer_writes(p);
             char drain[8192]; bool compacted = false;
