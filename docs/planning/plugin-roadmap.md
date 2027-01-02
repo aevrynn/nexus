@@ -507,7 +507,7 @@ QUIC 应用和 HTTP/3 数据报监听通过同一个 Proxy v5 接口装配工作
 | 现状 | 边界与验收 |
 | --- | --- |
 | Shadowsocks、AnyTLS 的 UDP-over-TCP v2 建链前言已迁出宿主 | 两插件共用 SDK 编解码，通过通用数据报流前言能力表接入。只有建立承载时跨表，宿主借出有界缓冲并保留前言之后的报文。协议测试覆盖分片和连帧，Linux TUN 通过 Shadowsocks UDP。AnyTLS 修复将端口 0 的 UoT 标记误判为普通 TCP 目标的兼容问题，与固定 sing-box testing 提交的 TCP 和 UDP 双向转发通过。 |
-| 通用拨号、HTTP、TUN 和 FakeIP 已脱离 SOCKS5 请求类型，隧道回包直接使用宿主 UDP 授权表。握手、用户名密码和 UDP ASSOCIATE 封帧仍在宿主 | 把协议线格式与会话状态交给随包 C++ 模块。复用通用 TCP/UDP 接受器、认证、报文队列和路由，`mixed` 只负责选择输入角色。验证本地监听、出站、UDP 源地址绑定、IPv6 与 GUI 入口。 |
+| SOCKS5 出站的协商、用户名密码、CONNECT 与 UDP ASSOCIATE 线格式已迁入 C++ 模块。宿主 UDP 出站复用控制流与套接字生命周期，分段发送首部和载荷。通用拨号、HTTP、TUN 和 FakeIP 已脱离 SOCKS5 请求类型 | 迁出入站握手及封装。复用通用 TCP/UDP 接受器、认证、报文队列和路由，`mixed` 只负责选择输入角色。将原生报文出站接入通用地址与载荷转发。验证本地监听、出站、UDP 源地址绑定、IPv6 与 GUI 入口。[数据报套接字角色](../../include/nexus/protocol_packet_stream.h) |
 | 反向隧道已迁入 `reversetunnel` C++ 服务插件 | 同一个执行器范围绑定控制和暴露两个 TCP 端口，复用宿主运行时监听、拨号、缓冲与定时。注册、鉴权、帧处理、心跳、重连、流 ID 和队列在插件内。启动期验证绑定冲突并回滚，切网保留端口与排空旧任务。Linux 服务回归覆盖并发、TCP 半关闭和切网重连。[服务配置](../configuration/services.md#15-反向隧道) · [主动服务契约](../../include/nexus/protocol_services.h) |
 | SNTP 请求、响应验证与周期任务已移出各端默认发行图，显式启用 `ntp` 构建时仍在宿主 | 移除顶层 `ntp` 和常驻线程，改用可选 `sntp` 服务。复用直连数据报、套接字保护、解析和定时。唯一授权的服务为所属运行实例提交有界、会过期的偏移。验收无服务冷启动、响应校验、超时、切网、停止及多个实例隔离。[上游对照与时钟边界](../decisions/0010-protocol-plugin-boundary.md#剩余适配的边界) |
 
@@ -549,3 +549,7 @@ Linux 用包内 ID 与外部库路径检查独立装载，观察到 27 个模块
 Bloaty 记录 Linux 反向隧道迁移使宿主 `.text` 减少约 59.5 KiB。Android 相对表中上一个发行阶段减少约 51.8 KiB。链接 map 中两端 `nexus/services` 的 `.text` 分别为 168,729 B 和 142,648 B。
 
 Android 调试 APK 核对了同一组模块的摘要、导出和 16 KiB 对齐。ARM64 QEMU 通过 XHTTP H1/H2/H3 的 TCP 与 UDP、gRPC 和 XHTTP 池回收、SMUX、H2Mux、DERP 和 Tailscale 的注册、MagicDNS 及双向 UDP。TUN 描述符回归覆盖双栈 UDP、套接字保护和退出。Android 实体设备的 VPN 切网和生命周期，以及 Windows 和 Apple 的原生发行构建待对应环境验证。[APK 校验](../../tests/android_protocol_modules.py) · [Mesh 回归](../../tests/sdk_mesh.py) · [移动 TUN 回归](../../tests/tun_mobile_e2e.py)
+
+SOCKS5 出站迁移后，同档发行的 Linux x86_64 和 Android ARM64 宿主分别为 17,566,440 B 和 15,135,600 B。Bloaty 对照上表记录 `.text` 分别减少 3,200 B 和 3,460 B。两端链接 map 的 `.text` 与发行文件逐字节一致，链接输入未包含新模块。新增随包模块分别为 187,792 B 和 24,136 B。含 29 个随包模块的服务合计为 25,900,800 B 和 19,120,904 B。
+
+Linux 在两种后端通过包内 ID 和绝对路径装载，Android ARM64 QEMU 通过包内装载。回环覆盖匿名与用户名密码认证、双栈 TCP 和 UDP、空 UDP 报文及 25,100 B UDP 载荷。固定提交的 sing-box 对端通过双栈 TCP 和 UDP，UDP 样本最大 10,040 B。25,100 B 样本在新旧宿主上都收到同样的截断回复。

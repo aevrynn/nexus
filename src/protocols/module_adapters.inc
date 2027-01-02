@@ -53,6 +53,9 @@ NX_MODULE(smux)
 #ifdef MCPP_FEATURE_SNELL
 NX_MODULE(snell)
 #endif
+#ifdef MCPP_FEATURE_SOCKS5
+NX_MODULE(socks5)
+#endif
 #ifdef MCPP_FEATURE_SSH
 NX_MODULE(ssh)
 #endif

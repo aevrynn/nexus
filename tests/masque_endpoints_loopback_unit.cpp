@@ -216,6 +216,7 @@ advertise-routes "10.99.0.0/24"
             config::NamedTcpProxyOutbound hop{};
             hop.name = "lower-hop";
             hop.config.host = "198.51.100.10"; hop.config.port = 1080; hop.config.udp = true;
+            hop.config.plugin = config::PluginSpec{.library = "module:socks5"};
             det_cfg.tcp_proxy_outbounds.push_back(hop);
             config::Http3ClientEndpoint mc_ok = mc_blk;
             mc_ok.detour = "lower-hop"; mc_ok.detour_index = 2;

@@ -46,7 +46,8 @@ nexus-pgo-plugin = { path = "mcpp/pgo-plugin", host-module = true }
 [features]
 protocol-modules = ["relay-runtime/protocol-modules"]
 # Keep the development CLI combined. Platform consumers opt into each entry.
-default = ["io-uring", "management", "dns-fakeip"]
+default = ["io-uring", "management", "dns-fakeip", "socks5"]
+socks5 = ["protocols/socks5"]
 # A dependency with default-features = false can use just the library. Keep
 # management sources behind one gate.
 # The HTTP features below select the live fetch clients or their stubs.
@@ -64,7 +65,7 @@ management = { implies = ["app-policy/rule-explain", "policy/zlib"], sources = [
 # Shipped cores use the common forwarding profile. The smaller presets are
 # available to consumers that explicitly assemble a reduced embedded build.
 profile-embedded = [
-    "http-connect-tls", "quic-sniff", "relay-runtime/plugin-quic",
+    "http-connect-tls", "quic-sniff", "relay-runtime/plugin-quic", "socks5",
     "vless", "trojan", "ss2022", "anytls",
     "hy2-cli", "tuic", "wireguard-outbound",
     "tls-resumption", "quic-resumption",

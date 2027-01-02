@@ -62,6 +62,34 @@ NX_SDK_INLINE int nx_packet_preface_valid(const nx_packet_preface_v1 *p) {
     return p && p->version == NX_PACKET_PREFACE_ABI && p->size >= sizeof(*p) && p->write && p->read;
 }
 
+/* An outbound setup whose control stream owns a separate datagram socket.
+   The setup receives NX_UDP with an empty target for the association.
+   The host protects, binds and drives the socket and monitors the stream.
+   The peer from bound() is numeric. An unspecified address means the
+   address of the control stream peer, with the returned port. */
+#define NX_DATAGRAM_SOCKET_EXTENSION "nexus.datagram_socket"
+#define NX_DATAGRAM_SOCKET_ABI 1u
+typedef struct nx_datagram_socket_v1 {
+    uint32_t version, size;
+    size_t headroom; /* maximum header size, 1..65535 */
+    /* Called once after NX_READY and before wiping the setup scratch.
+       Return NX_READY with the peer or a negative status to reject it. */
+    int (*bound)(const uint64_t *scratch, nx_socket_address *peer);
+    /* Emit one header for the target. Zero indicates a rejected target. */
+    size_t (*header)(const nx_destination *, uint8_t *, size_t);
+    /* NX_READY returns the source and the offset of a borrowed payload.
+       The datagram ends at the end of input. Other statuses drop it. */
+    int (*receive)(const uint8_t *, size_t, nx_destination *, size_t *payload_offset);
+} nx_datagram_socket_v1;
+
+NX_SDK_INLINE const nx_datagram_socket_v1 *nx_protocol_datagram_socket(const nx_protocol_v4 *api) {
+    return (const nx_datagram_socket_v1 *)nx_protocol_extension(api, NX_DATAGRAM_SOCKET_EXTENSION, NX_DATAGRAM_SOCKET_ABI);
+}
+NX_SDK_INLINE int nx_datagram_socket_valid(const nx_datagram_socket_v1 *api) {
+    return api && api->version == NX_DATAGRAM_SOCKET_ABI && api->size >= sizeof(*api) &&
+           api->headroom && api->headroom <= 65535 && api->bound && api->header && api->receive;
+}
+
 /* Packet associations on a duplex byte stream. The stream owns handshakes,
    record protection and I/O. An association owns packet framing, channel
    assignment, source authorization and sequence numbers. */

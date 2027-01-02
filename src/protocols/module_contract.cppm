@@ -128,7 +128,7 @@ namespace relay::contract {
             {NX_CONTROL_HTTP_EXTENSION, NX_CONTROL_HTTP_ABI},
             {NX_STREAM_CONSTRAINTS_EXTENSION, NX_STREAM_CONSTRAINTS_ABI},
             {NX_PACKET_STREAM_EXTENSION, NX_PACKET_STREAM_ABI},
-            {NX_PACKET_PREFACE_EXTENSION, NX_PACKET_PREFACE_ABI},
+            {NX_PACKET_PREFACE_EXTENSION, NX_PACKET_PREFACE_ABI}, {NX_DATAGRAM_SOCKET_EXTENSION, NX_DATAGRAM_SOCKET_ABI},
             {NX_HTTP_STREAM_EXTENSION, NX_HTTP_STREAM_ABI}, {NX_HTTP_DATAGRAM_EXTENSION, NX_HTTP_DATAGRAM_ABI}, {NX_HTTP_CHANNEL_EXTENSION, NX_HTTP_CHANNEL_ABI},
             {NX_HTTP_RECORD_EXTENSION, NX_HTTP_RECORD_ABI}, {NX_HTTP_TUNNEL_EXTENSION, NX_HTTP_TUNNEL_ABI},
             {NX_HTTP_UPGRADE_EXTENSION, NX_HTTP_UPGRADE_ABI},
@@ -158,6 +158,12 @@ namespace relay::contract {
         if (auto name = incompatible_table(api); !name.empty()) return name;
         if (auto* datagrams = nx_protocol_http_datagram(api); datagrams && !nx_http_datagram_valid(datagrams))
             return "invalid HTTP datagram plugin ABI";
+        if (auto* socket = nx_protocol_datagram_socket(api)) {
+            auto* setup = nx_protocol_setup(api);
+            if (!(api->capabilities & NX_DATAGRAMS) || !nx_setup_role_valid(api, setup) ||
+                !setup->words || !nx_datagram_socket_valid(socket))
+                return "invalid datagram socket plugin ABI";
+        }
         if (auto* preface = nx_protocol_packet_preface(api); preface &&
             (!(api->capabilities & NX_DATAGRAMS) || !nx_packet_preface_valid(preface)))
             return "invalid packet stream preface ABI";

@@ -1,4 +1,4 @@
-// Client handshake helpers for SOCKS5 and HTTP CONNECT outbounds.
+// Host HTTP CONNECT handshake and shared stream profile.
 module relay:tcp_proxy_handshake;
 import std;
 import capy;
@@ -7,7 +7,6 @@ import config;
 import relay.plugin;
 import http.connect;
 import http.header;
-import socks5;
 import utility;
 import proxy.v5;
 import :types;
@@ -29,7 +28,6 @@ namespace relay::tcp_proxy_detail {
     template<class TlsProfile = std::monostate>
     struct BasicTcpProxyProfile : DialTarget {
         std::string username, password;
-        config::TcpProxyProtocol protocol;
         bool udp;
         std::uint32_t timeout_ms;
         TcpSocketOptions options;
@@ -81,80 +79,6 @@ namespace relay::tcp_proxy_detail {
         if (plugin && !plugin->setup)
             return pro::make_proxy<TunnelFacade, Filtered<Tunnel>>(std::forward<Args>(args)...);
         return pro::make_proxy<TunnelFacade, Tunnel>(std::forward<Args>(args)...);
-    }
-
-    template<class Stream>
-    auto read_proxy_exact(Stream& stream, std::span<std::uint8_t> bytes, Clock::time_point deadline)
-        -> capy::task<bool> {
-        while (!bytes.empty()) {
-            auto count = co_await stream.read(bytes, deadline);
-            if (!count || !*count || *count > bytes.size()) co_return false;
-            bytes = bytes.subspan(*count);
-        }
-        co_return true;
-    }
-
-    template<class Stream, class TlsProfile>
-    auto socks5_command(Stream& stream, BasicTcpProxyProfile<TlsProfile> const& profile, corosio::endpoint target, bool udp,
-        Clock::time_point deadline, std::string_view domain = {}) -> capy::task<std::optional<socks5::UdpPeer>> {
-        auto method = static_cast<std::uint8_t>(profile.username.empty() ? 0 : 2);
-        std::array<std::uint8_t, 3> greeting{5, 1, method};
-        std::array<std::uint8_t, 257> response{};
-        auto reply = std::span(response);
-        if (!co_await stream.send(greeting, deadline)) co_return std::nullopt;
-        if (!co_await read_proxy_exact(stream, reply.first(2), deadline) || response[0] != 5 || response[1] != method)
-            co_return std::nullopt;
-
-        if (method == 2) {
-            std::array<std::uint8_t, 513> authentication;
-            struct Wipe {
-                std::span<std::uint8_t> bytes;
-                ~Wipe() { utility::secure_zero(bytes.data(), bytes.size()); }
-            } wipe{authentication};
-            authentication[0] = 1;
-            authentication[1] = static_cast<std::uint8_t>(profile.username.size());
-            auto end = std::ranges::copy(profile.username, authentication.begin() + 2).out;
-            *end++ = static_cast<std::uint8_t>(profile.password.size());
-            end = std::ranges::copy(profile.password, end).out;
-            if (!co_await stream.send(std::span(authentication.begin(), end), deadline)) co_return std::nullopt;
-            if (!co_await read_proxy_exact(stream, reply.first(2), deadline) || response[0] != 1 || response[1] != 0)
-                co_return std::nullopt;
-        }
-
-        auto address = target.address();
-        std::array<std::uint8_t, 262> request{5, static_cast<std::uint8_t>(udp ? 3 : 1), 0,
-            static_cast<std::uint8_t>(!domain.empty() ? 3 : address.is_v6() ? 4 : 1)};
-        auto end = request.begin() + 4;
-        if (!domain.empty()) {
-            *end++ = static_cast<std::uint8_t>(domain.size());
-            end = std::ranges::copy(domain, end).out;
-        } else if (address.is_v6()) end = std::ranges::copy(address.to_v6().to_bytes(), end).out;
-        else end = std::ranges::copy(address.to_v4().to_bytes(), end).out;
-        *end++ = static_cast<std::uint8_t>(target.port() >> 8);
-        *end++ = static_cast<std::uint8_t>(target.port());
-        if (!co_await stream.send(std::span(request.begin(), end), deadline)) co_return std::nullopt;
-        if (!co_await read_proxy_exact(stream, reply.first(4), deadline) ||
-            response[0] != 5 || response[1] != 0 || response[2] != 0)
-            co_return std::nullopt;
-        socks5::UdpPeer peer;
-        peer.address_type = response[3];
-        std::size_t address_bytes;
-        switch (peer.address_type) {
-            case 1: address_bytes = 4; break;
-            case 4: address_bytes = 16; break;
-            case 3:
-                if (udp) co_return std::nullopt;
-                if (!co_await read_proxy_exact(stream, reply.first(1), deadline) || !response[0]) co_return std::nullopt;
-                address_bytes = response[0]; break;
-            default: co_return std::nullopt;
-        }
-        if (!co_await read_proxy_exact(stream, reply.first(address_bytes + 2), deadline)) co_return std::nullopt;
-        if (udp) {
-            std::copy_n(response.begin(), address_bytes, peer.address.begin());
-            peer.port = static_cast<std::uint16_t>((unsigned(response[address_bytes]) << 8) | response[address_bytes + 1]);
-            if (!peer.port) co_return std::nullopt;
-        }
-        co_return peer;
     }
 
     inline auto append_basic_auth(std::string& wire, std::string_view username, std::string_view password) -> void {

@@ -377,7 +377,17 @@ namespace config {
 
     auto parse_tcp_proxy_outbound(kdl::Node& node, TcpProxyProtocol protocol, TcpProxyOutbound& result)
         -> std::expected<void, std::string> {
-        return parse_tcp_carrier(node, protocol, result, {});
+        auto parsed = parse_tcp_carrier(node, protocol, result, {});
+        if (!parsed || protocol != TcpProxyProtocol::socks5) return parsed;
+        auto& plugin = result.plugin.emplace();
+        plugin.library = "module:socks5";
+        if (!result.username.empty()) {
+            glaze::KdlDocument options;
+            options.push_back({.name = "username", .arguments = {{std::exchange(result.username, {}), {}}}});
+            options.push_back({.name = "password-file", .arguments = {{std::exchange(result.password_file, {}), {}}}});
+            plugin.structured_options = std::move(options);
+        }
+        return {};
     }
     auto parse_stream_outbound(kdl::Node& node, std::string_view module, TcpProxyOutbound& result)
         -> std::expected<void, std::string> {

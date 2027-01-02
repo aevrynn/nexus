@@ -314,6 +314,8 @@ outbounds {
 
 `NX_SETUP_EXTENSION` 返回 `nx_setup_v2`。出站用 `prepare(host, options)` 创建不可变配置，结束时调用描述符的 `release`。同一个出站不再提供 `open`、`handshake`、`transport` 或持续编解码回调。可同时提供下述入站准入接口。
 
+协商后使用独立 UDP 套接字的出站可以提供 `nx_datagram_socket_v1`。宿主以无目标地址的 `NX_UDP` 开启关联，从握手暂存区取得远端数据报地址。宿主拥有控制流、受保护套接字和来源过滤。模块只写入可借用的首部缓冲，接收时报告来源与载荷偏移。TCP 握手结束后，应用数据沿宿主的流转发路径传输。[数据报套接字角色](../../include/nexus/protocol_packet_stream.h)
+
 - `requirements` 中的 `NX_SETUP_TLS` 要求通过验证的 TLS 承载。设置 `NX_SETUP_PASSWORD` 时需要 `host-password-file`。宿主通过 `options->passwords` 提供一个仅可取摘要的密码来源，此时 `options` 不能再声明其他文件。只能在准备期间调用，不能保存上下文或路径。宿主去掉最后一个 LF 或 CRLF，再校验 1 到 4096 字节的长度。模块必须清除临时摘要和配置中持有的派生值。
 - `step` 使用 `NX_READ`、`NX_READ_PREFIX`、`NX_WRITE` 和 `NX_WAIT`，共享一个连接截止时间。`NX_SETUP_REMOTE_DOMAIN` 表示路由允许时可把尚未解析的域名交给对端。`words` 以 64 位字计，最多 8192。每次尝试从清零的交换区开始，仅允许存放值。每个 gRPC 子流有独立的状态和取消范围。流内 UDP 的 `destination` 在首个对端已知时包含其地址和端口，未知时地址长度和端口均为零。
 - 返回 `NX_READY` 时 `count` 必须为零。宿主清除请求和临时区，直接转发底层流。Tor 出站与 Trojan 出站共用这个接口。

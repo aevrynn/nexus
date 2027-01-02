@@ -41,7 +41,7 @@
 
 | 插件目录 | 协议 |
 | --- | --- |
-| [proxy](../../plugins/proxy/) | AnyTLS、Hysteria 2、Naive、Shadowsocks 2022、ShadowTLS、Snell、SSH、Trojan、TUIC、VLESS |
+| [proxy](../../plugins/proxy/) | AnyTLS、Hysteria 2、Naive、Shadowsocks 2022、ShadowTLS、Snell、SOCKS5 出站、SSH、Trojan、TUIC、VLESS |
 | [vpn](../../plugins/vpn/) | MASQUE、NetBird、OpenConnect、OpenVPN、Tailscale、WireGuard |
 | [service](../../plugins/service/) | DERP、反向隧道、SSMAPI、Tor |
 | [transport](../../plugins/transport/) | FinalMask、gRPC、H2Mux、HTTP Upgrade、REALITY、SMUX、WebSocket、XHTTP |

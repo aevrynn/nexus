@@ -126,12 +126,12 @@ def generate():
     builtin = set().union(*groups.values())
     if reserved & builtin or any(name.startswith(prefixes) for name in builtin):
         raise ValueError("host type conflicts with a reserved library name")
-    reserved.update(builtin)
     if not isinstance(modules, dict) or not modules:
         raise ValueError("expected at least one module")
     static_features = read(HOST / "mcpp.toml")["features"]
     app_features = read(ROOT / "mcpp.toml")["features"]
     sources, platforms, adapters, types = {}, {}, {}, []
+    published_types = set()
     for module, entry in modules.items():
         required = ("family", "feature", "platforms", "type")
         if module == "tailscale":
@@ -166,10 +166,13 @@ def generate():
             raise ValueError(f"{module}: missing protocol types")
         for name, spec in entry["type"].items():
             names([name])
-            if name in reserved or name.startswith(prefixes):
-                raise ValueError(f"{module}: duplicate or reserved protocol type {name}")
-            reserved.add(name)
             fields(spec, (), (*ROLES, "selector", "implicit"))
+            # The same KDL type can have a host listener and a module
+            # outbound until both directions move to a single descriptor.
+            if (name in reserved or name in published_types or name.startswith(prefixes) or
+                    any(name in groups[role] for role in ROLES if role in spec)):
+                raise ValueError(f"{module}: duplicate or reserved protocol type {name}")
+            published_types.add(name)
             selector = spec.get("selector")
             if "selector" in spec:
                 if (not isinstance(selector, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,255}", selector)

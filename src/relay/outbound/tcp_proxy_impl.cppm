@@ -16,7 +16,6 @@ import platform.socket_options;
 import relay.dns_routing;
 import proxy.v5;
 import rulefile;
-import socks5;
 import utility;
 import :types;
 import :tunnel_facade;
@@ -51,7 +50,7 @@ namespace relay::tcp_proxy_detail {
     using TcpProxyProfile = BasicTcpProxyProfile<>;
 #endif
     class TcpProxyTunnel : protected StreamLayer {
-        using UdpRelay = SocksUdpRelay<TcpProxyStream>;
+        using UdpRelay = DatagramSocketRelay<TcpProxyStream>;
 
         Session& session_;
         corosio::io_context& context_;
@@ -95,9 +94,6 @@ namespace relay::tcp_proxy_detail {
                 Exchange handshake(*this, *profile_.plugin_profile, stream_);
                 accepted = co_await codec_->connect(target, domain, packets, deadline, session_.stop.get_token(), first,
                                                     profile_.timeout_ms);
-            } else if (profile_.protocol == config::TcpProxyProtocol::socks5) {
-                auto result = co_await socks5_command(stream_, profile_, target, false, deadline, domain);
-                accepted = result.has_value();
             } else {
                 accepted = co_await http_connect(stream_, profile_, target, buffered_, deadline, domain);
             }
@@ -195,11 +191,9 @@ namespace relay::tcp_proxy_detail {
         }
 
         auto packet_transport() const noexcept -> net::PacketTransport {
-            if (!profile_.udp) return {};
-            if (profile_.plugin_profile)
-                return profile_.plugin_profile->packet_transport(codec_ ? codec_->state() : nullptr);
-            if (detour_) return {};
-            return {net::PacketTransportKind::framed, {}};
+            if (!profile_.udp || !profile_.plugin_profile || (detour_ && profile_.plugin_profile->datagram_socket))
+                return {};
+            return profile_.plugin_profile->packet_transport(codec_ ? codec_->state() : nullptr);
         }
 
         auto connect_packets(net::ProxyAddress const& first, Clock::time_point deadline) -> capy::task<TunnelConnectResult> {
@@ -209,17 +203,19 @@ namespace relay::tcp_proxy_detail {
             return connect_packets_impl(deadline, nullptr);
         }
         auto connect_packets_impl(Clock::time_point deadline, net::ProxyAddress const* first) -> capy::task<TunnelConnectResult> {
-            if (profile_.plugin_profile && profile_.udp && !profile_.plugin_profile->filter)
+            if (profile_.plugin_profile && profile_.udp && !profile_.plugin_profile->filter &&
+                !profile_.plugin_profile->datagram_socket)
                 return connect_until({}, deadline, {}, true, first);
             return associate_udp(deadline);
         }
         auto associate_udp(Clock::time_point deadline) -> capy::task<TunnelConnectResult> {
-            if (!profile_.udp || starting_ || ready_ || canceled_ || session_.closed)
+            if (!profile_.plugin_profile || !profile_.udp || starting_ || ready_ || canceled_ || session_.closed)
                 co_return TunnelConnectResult::failed;
             if (Clock::now() >= deadline) co_return TunnelConnectResult::timeout;
             starting_ = true;
             utility::scope_exit guard{[this]() noexcept { starting_ = false; if (!ready_) cancel(); }};
-            if (profile_.plugin_profile) {
+            auto const& plugin = *profile_.plugin_profile;
+            if (plugin.filter) {
 #ifdef MCPP_FEATURE_PACKET_FILTER
                 packets_ = std::make_unique<packet_filter::Connection>(session_, context_, profile_.host,
                     profile_.port, profile_.address(), profile_.bootstrap, *profile_.plugin_profile, options_.binding, detour_);
@@ -231,16 +227,20 @@ namespace relay::tcp_proxy_detail {
                 co_return TunnelConnectResult::failed;
 #endif
             }
-            if (detour_) co_return TunnelConnectResult::failed;
-            udp_ = std::make_shared<UdpRelay>(context_);
+            if (!plugin.datagram_socket || detour_) co_return TunnelConnectResult::failed;
+            udp_ = std::make_shared<UdpRelay>(context_, *plugin.datagram_socket);
             PhysicalPeer peer;
             auto prepared = co_await udp_->control.connect(session_, context_, profile_, options_, nullptr, deadline, &peer);
             if (prepared != TunnelConnectResult::connected) co_return prepared;
-            auto bound = co_await socks5_command(udp_->control, profile_,
-                corosio::endpoint(corosio::ipv4_address{}, 0), true, deadline);
+            nx_socket_address bound{};
+            bool accepted;
+            {
+                Exchange handshake(*this, plugin, udp_->control);
+                accepted = co_await codec_->associate(bound, deadline, session_.stop.get_token());
+            }
             if (canceled_ || session_.closed) co_return TunnelConnectResult::failed;
             if (Clock::now() >= deadline) co_return TunnelConnectResult::timeout;
-            if (!bound) co_return TunnelConnectResult::failed;
+            if (!accepted) co_return TunnelConnectResult::failed;
             if (auto* fast = udp_->control.fast()) {
                 peer.endpoint = fast->remote_endpoint();
                 peer.interface_index = fast->interface_index();
@@ -251,7 +251,7 @@ namespace relay::tcp_proxy_detail {
                 binding.interface_index = peer.interface_index;
                 binding.network.reset();
             }
-            if (!udp_->set_peer(*bound, peer.endpoint)) co_return TunnelConnectResult::failed;
+            if (!udp_->set_peer(bound, peer.endpoint)) co_return TunnelConnectResult::failed;
             auto error = binding.protect_path.empty() ? udp_->bind(binding, deadline)
                                                       : co_await udp_->bind_protected(std::move(binding), deadline);
             if (canceled_ || session_.closed) co_return TunnelConnectResult::failed;
@@ -325,13 +325,10 @@ namespace relay::tcp_proxy_detail {
         if (config.host.empty() || config.host.size() > 253 || !config.port ||
             !config.connect_timeout_ms || config.connect_timeout_ms > 3600000 || !config.tcp_options.valid())
             return std::unexpected("invalid TCP proxy outbound options");
-        if ((config.protocol == Protocol::plugin) != config.plugin.has_value() ||
+        if ((!config.plugin && config.protocol != Protocol::http_connect) ||
             (config.plugin && (!config.username.empty() || !config.password_file.empty())))
             return std::unexpected("invalid plugin specification");
-        if (!config.plugin && config.protocol != config::TcpProxyProtocol::socks5 && (config.udp || config.protocol != config::TcpProxyProtocol::http_connect))
-            return std::unexpected("invalid TCP proxy outbound protocol");
-        if (config.tls && !config.plugin && config.protocol != config::TcpProxyProtocol::http_connect)
-            return std::unexpected("TLS requires HTTP CONNECT or plugin outbound");
+        if (!config.plugin && config.udp) return std::unexpected("HTTP/1 proxy outbound requires TCP");
         if (config.username.size() > 255 || config.username.empty() != config.password_file.empty() ||
             std::ranges::any_of(config.username, [](unsigned char c) { return c < 32 || c == 127; }) ||
             (config.protocol == config::TcpProxyProtocol::http_connect && config.username.contains(':')))
@@ -352,6 +349,10 @@ namespace relay::tcp_proxy_detail {
                                        tls ? &*tls : nullptr, nullptr, batch, &config);
             if (!loaded) return std::unexpected(std::move(loaded.error()));
             handle = std::move(*loaded);
+            if (handle->datagram_socket && (tls || config.detour_index.value_or(0) || config.transport ||
+                config.http_tunnel || config.http_channel || config.finalmask ||
+                (config.multiplex && config.multiplex->enabled)))
+                return std::unexpected("datagram socket associations require a direct TCP carrier");
             auto check = check_stream_constraints(handle->requirements, {
                 .tls = tls.has_value(), .tls13 = tls && tls->fingerprint != config::TlsFingerprint::tls12,
                 .upgrade = bool(config.transport),
@@ -393,7 +394,7 @@ namespace relay::tcp_proxy_detail {
                 return std::unexpected("HTTP tunnel cannot reuse sequential stream leases");
         }
         auto profile = std::unique_ptr<TcpProxyProfile>(new TcpProxyProfile{
-            {config.host, config.port, config.bootstrap_index}, config.username, {}, config.protocol,
+            {config.host, config.port, config.bootstrap_index}, config.username, {},
             config.udp, config.connect_timeout_ms, config.tcp_options, {}, std::move(handle)});
         if (!config.password_file.empty()) {
             auto password = rulefile::read_password_file(config.password_file);

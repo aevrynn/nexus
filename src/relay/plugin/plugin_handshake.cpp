@@ -40,7 +40,7 @@ namespace relay::plugin {
 
     auto Stream::handshake(nx_destination* accepted, Deadline until, std::stop_token parent,
                            corosio::endpoint endpoint, std::string_view domain, bool packets,
-                           net::ProxyAddress const* first) -> capy::task<bool> {
+                           net::ProxyAddress const* first, nx_socket_address* bound) -> capy::task<bool> {
         bool const inbound = accepted != nullptr;
         nx_destination request{};
         if (!inbound && !destination(request, endpoint, domain, packets, first)) co_return false;
@@ -49,6 +49,7 @@ namespace relay::plugin {
             (until && std::chrono::steady_clock::now() >= *until)) co_return false;
         rejected_ = false;
         auto setup = profile_.setup;
+        if (bound && (!setup || !profile_.datagram_socket)) co_return false;
         std::array<std::uint64_t, 4> local;
         std::unique_ptr<std::uint64_t[]> large;
         std::uint64_t* scratch = nullptr;
@@ -124,6 +125,7 @@ namespace relay::plugin {
             received = 0;
             if (op == NX_READY) {
                 if (setup && count) co_return false;
+                if (bound && profile_.datagram_socket->bound(scratch, bound) != NX_READY) co_return false;
                 if (profile_.direct) {
                     auto flags = profile_.direct(state_);
                     if (flags & ~(NX_STREAM_DIRECT_INPUT | NX_STREAM_DIRECT_OUTPUT)) co_return false;

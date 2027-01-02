@@ -17,6 +17,7 @@ platform = { path = "../base/platform" }
 capy-corosio = { path = "../../3rdparty/mcpp-corosio" }
 
 [features]
+default = ["socks5"]
 # build.mcpp adds only the selected static plugins. Dynamic hosts compile the
 # registry and the shared services without opening any plugin source directory.
 protocol-modules = ["plugin-signing", "plugin-chacha20-packets"]
@@ -32,6 +33,7 @@ ntp = { sources = ["service/ntp/sntp.cppm", "service/ntp/sntp.cpp", "service/ntp
 # These features select the installed descriptor (or its static entry).
 # The transport owner in relay-runtime declares its own network dependencies.
 trojan = []
+socks5 = []
 vless-client = []
 vless = ["vless-client"]
 xhttp = []

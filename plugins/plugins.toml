@@ -15,10 +15,16 @@ reserved = [
 ]
 prefixes = ["default-"]
 inbound = ["socks5", "mixed", "http", "fixed-tcp", "fixed-udp", "redirect", "tproxy", "tun"]
-outbound = ["direct", "block", "socks5", "http-connect", "selector", "fallback", "url-test", "load-balance"]
+outbound = ["direct", "block", "http-connect", "selector", "fallback", "url-test", "load-balance"]
 endpoint = []
 transport = []
 service = ["memory-watchdog", "listener-users", "sni-demux", "bridge"]
+
+[module.socks5]
+family = "proxy"
+feature = "socks5"
+platforms = ["linux", "android", "windows"]
+type.socks5 = { outbound = "socks5" }
 
 [module.snell]
 family = "proxy"

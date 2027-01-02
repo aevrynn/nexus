@@ -296,6 +296,7 @@ namespace relay::plugin {
         profile->lifecycle = lifecycle;
         profile->transport = transport;
         profile->setup = setup;
+        if (setup && udp) profile->datagram_socket = nx_protocol_datagram_socket(api);
         profile->local_accept = local_accept;
         if (connection) {
             profile->stream = api->stream;

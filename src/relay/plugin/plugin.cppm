@@ -129,6 +129,7 @@ export namespace relay::plugin {
         nx_stream_pool_v1 const* pool{};
         nx_stream_cache_policy cache{};
         nx_setup_v2 const* setup{};
+        nx_datagram_socket_v1 const* datagram_socket{};
         nx_listener_v1 const* listener{};
         nx_record_v1 const* first_record{};
         nx_packet_filter_v1 const* filter{};
@@ -258,7 +259,7 @@ export namespace relay::plugin {
         std::optional<std::stop_source> wait_stop_;
         auto handshake(nx_destination* accepted, Deadline until, std::stop_token parent,
                        corosio::endpoint endpoint = {}, std::string_view domain = {}, bool packets = false,
-                       net::ProxyAddress const* first = nullptr) -> capy::task<bool>;
+                       net::ProxyAddress const* first = nullptr, nx_socket_address* bound = nullptr) -> capy::task<bool>;
         static auto valid(int status, nx_io const& io, Input in, std::size_t cap) noexcept -> bool {
             if (io.produced > cap || io.consumed > in.size()) return false;
             if (status == NX_READY) return io.consumed == in.size();
@@ -355,6 +356,9 @@ export namespace relay::plugin {
                      std::uint32_t timeout_ms = 0) -> capy::task<bool> {
             reply_timeout_ms_ = profile_.pool && profile_.pool->awaiting_ack && !packets ? timeout_ms : 0;
             return handshake(nullptr, until, std::move(stop), target, domain, packets, first);
+        }
+        auto associate(nx_socket_address& bound, Deadline until, std::stop_token stop) -> capy::task<bool> {
+            return handshake(nullptr, until, std::move(stop), {}, {}, true, nullptr, &bound);
         }
         auto served_locally() const noexcept -> bool { return finished_; }
         auto cancel_wait() noexcept -> void {

@@ -4,7 +4,7 @@
             "shadowtls", "masque", "vless", "trojan", "anytls", "naive", "tuic", "hysteria2", "shadowsocks"
         };
         static constexpr std::array<std::string_view, 19> outbound_types{
-            "direct", "block", "socks5", "http-connect", "selector", "fallback", "url-test", "load-balance",
+            "direct", "block", "http-connect", "selector", "fallback", "url-test", "load-balance", "socks5",
             "snell", "shadowtls", "ssh", "masque", "vless", "trojan", "anytls", "naive", "tuic",
             "hysteria2", "shadowsocks"
         };
