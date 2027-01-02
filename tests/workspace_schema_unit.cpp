@@ -105,14 +105,13 @@ namespace {
         auto const cfg_vless = proxied(cfg, "module:vless");
         require(cfg_vless.size() == 2, "expected 2 vless outbounds");
         require(cfg_vless[0]->multiplex.has_value(), "n-h2 multiplex parsed");
-        require(cfg_vless[0]->multiplex->protocol == config::MultiplexProtocol::h2mux,
-                "n-h2 parsed protocol must be h2mux");
-        require(cfg_vless[1]->multiplex->protocol == config::MultiplexProtocol::smux_v2,
-                "n-s2 parsed protocol must be smux_v2");
+        require(cfg_vless[0]->multiplex->library == "module:h2mux", "n-h2 must select the H2Mux module");
+        require(cfg_vless[1]->multiplex && cfg_vless[1]->multiplex->library == "module:smux" &&
+                cfg_vless[1]->multiplex->options.nodes().empty(), "n-s2 must use the SMUX module's default wire version");
         auto const cfg_trojan = proxied(cfg, "module:trojan");
         require(cfg_trojan.size() == 1 && cfg_trojan[0]->multiplex.has_value(),
                 "trojan multiplex parsed");
-        require(cfg_trojan[0]->multiplex->protocol == config::MultiplexProtocol::h2mux,
+        require(cfg_trojan[0]->multiplex->library == "module:h2mux",
                 "uppercase H2MUX must normalize to h2mux");
 
         // Also verify provider::emit_outbound_kdl (kdl_emit.cpp) preserves h2mux and smux-v2.
