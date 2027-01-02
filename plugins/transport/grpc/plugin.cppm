@@ -27,10 +27,12 @@ namespace {
         return NX_HTTP_RECORD_READY;
     }
 
-    auto inspect(std::uint8_t const* wire, std::size_t size, std::size_t record_limit,
-        std::size_t payload_limit, nx_http_record* out) noexcept -> int {
-        if (!out || (!wire && size)) return NX_HTTP_RECORD_MALFORMED;
-        auto record = nexus::grpc_wire::inspect_record({wire, size}, record_limit, payload_limit);
+    auto inspect(std::uint8_t const* first, std::size_t first_bytes, std::uint8_t const* second,
+        std::size_t second_bytes, std::size_t record_limit, std::size_t payload_limit, nx_http_record* out) noexcept -> int {
+        if (!out || (!first && first_bytes) || (!second && second_bytes) ||
+            second_bytes > std::numeric_limits<std::size_t>::max() - first_bytes) return NX_HTTP_RECORD_MALFORMED;
+        auto record = nexus::grpc_wire::inspect_record({first, first_bytes}, {second, second_bytes},
+            record_limit, payload_limit);
         switch (record.status) {
         case nexus::grpc_wire::MessageStatus::accepted:
             *out = {record.wire_bytes, record.payload_offset, record.payload_bytes};

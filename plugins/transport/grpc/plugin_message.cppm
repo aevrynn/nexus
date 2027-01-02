@@ -21,8 +21,8 @@ export namespace nexus::grpc_wire {
     };
     // Report offsets so the caller may move its receive buffer between reads.
     // Incomplete or invalid records consume nothing.
-    auto inspect_record(std::span<std::uint8_t const> input, std::size_t wire_limit,
-                         std::size_t data_limit) noexcept -> Record;
+    auto inspect_record(std::span<std::uint8_t const> first, std::span<std::uint8_t const> second,
+                         std::size_t wire_limit, std::size_t data_limit) noexcept -> Record;
     auto encode_message(std::span<std::uint8_t const> data,std::size_t data_limit=max_hunk_bytes)
         -> std::expected<std::vector<std::uint8_t>,MessageStatus>;
     struct MessageFeed { MessageStatus status=MessageStatus::incomplete; std::size_t consumed=0; };
@@ -52,7 +52,24 @@ export namespace nexus::grpc_wire {
 module :private;
 
 namespace nexus::grpc_wire {
-    auto read_varint(std::span<std::uint8_t const> input) noexcept -> Varint {
+    struct Segments {
+        std::span<std::uint8_t const> first, second;
+
+        auto size() const noexcept -> std::size_t { return first.size() + second.size(); }
+        auto operator[](std::size_t offset) const noexcept -> std::uint8_t {
+            if (offset < first.size()) return first[offset];
+            return second[offset - first.size()];
+        }
+        auto subspan(std::size_t offset, std::size_t length = std::dynamic_extent) const noexcept -> Segments {
+            if (length == std::dynamic_extent) length = size() - offset;
+            if (offset >= first.size()) return {second.subspan(offset - first.size(), length), {}};
+            auto available = std::min(length, first.size() - offset);
+            return {first.subspan(offset, available), second.first(length - available)};
+        }
+    };
+
+    template<class Input>
+    auto varint(Input input) noexcept -> Varint {
         std::uint64_t value=0;
         for (std::size_t index=0;index<std::min(input.size(),std::size_t{10});++index) {
             auto byte=input[index];
@@ -62,16 +79,19 @@ namespace nexus::grpc_wire {
         }
         return {input.size()>=10 ? MessageStatus::malformed : MessageStatus::incomplete};
     }
+    auto read_varint(std::span<std::uint8_t const> input) noexcept -> Varint { return varint(input); }
+
     auto append_varint(std::vector<std::uint8_t>& output,std::uint64_t value) -> void {
         while (value>=128) { output.push_back(static_cast<std::uint8_t>(value)|128); value>>=7; }
         output.push_back(static_cast<std::uint8_t>(value));
     }
     namespace message_detail {
-        auto skip(std::span<std::uint8_t const> input,std::uint32_t field,unsigned wire,unsigned depth,std::size_t& fields) noexcept -> std::optional<std::size_t> {
-            if (wire==0) { auto value=read_varint(input); return value.status==MessageStatus::accepted ? std::optional{value.consumed} : std::nullopt; }
+        template<class Input>
+        auto skip_field(Input input,std::uint32_t field,unsigned wire,unsigned depth,std::size_t& fields) noexcept -> std::optional<std::size_t> {
+            if (wire==0) { auto value=varint(input); return value.status==MessageStatus::accepted ? std::optional{value.consumed} : std::nullopt; }
             if (wire==1 || wire==5) { auto size=wire==1 ? 8u : 4u; return input.size()>=size ? std::optional<std::size_t>{size} : std::nullopt; }
             if (wire==2) {
-                auto length=read_varint(input);
+                auto length=varint(input);
                 if (length.status!=MessageStatus::accepted || length.value>input.size()-length.consumed) return {};
                 return length.consumed+static_cast<std::size_t>(length.value);
             }
@@ -79,43 +99,58 @@ namespace nexus::grpc_wire {
             std::size_t offset=0;
             while (offset<input.size()) {
                 if (++fields>256) return {};
-                auto tag=read_varint(input.subspan(offset));
+                auto tag=varint(input.subspan(offset));
                 if (tag.status!=MessageStatus::accepted || !(tag.value>>3) || (tag.value>>3)>0x1fffffff) return {};
                 offset+=tag.consumed;
                 auto number=static_cast<std::uint32_t>(tag.value>>3); auto type=unsigned(tag.value&7);
                 if (type==4) return number==field ? std::optional{offset} : std::nullopt;
-                auto consumed=skip(input.subspan(offset),number,type,depth+1,fields);
+                auto consumed=skip_field(input.subspan(offset),number,type,depth+1,fields);
                 if (!consumed) return {};
                 offset+=*consumed;
             }
             return {};
         }
+        auto skip(std::span<std::uint8_t const> input, std::uint32_t field, unsigned wire,
+            unsigned depth, std::size_t& fields) noexcept -> std::optional<std::size_t> {
+            return skip_field(input, field, wire, depth, fields);
+        }
     }
-    auto parse_hunk(std::span<std::uint8_t const> input,std::size_t data_limit) noexcept -> HunkResult {
-        std::span<std::uint8_t const> data;
+
+    template<class Input>
+    auto hunk_fields(Input input, std::size_t data_limit) noexcept -> Record {
+        std::size_t data_offset = 0, data_size = 0;
         std::size_t offset=0,fields=0;
         while (offset<input.size()) {
-            if (++fields>256) return {MessageStatus::too_large,{}};
-            auto tag=read_varint(input.subspan(offset));
-            if (tag.status!=MessageStatus::accepted || !(tag.value>>3) || (tag.value>>3)>0x1fffffff) return {MessageStatus::malformed,{}};
+            if (++fields>256) return {MessageStatus::too_large};
+            auto tag=varint(input.subspan(offset));
+            if (tag.status!=MessageStatus::accepted || !(tag.value>>3) || (tag.value>>3)>0x1fffffff) return {MessageStatus::malformed};
             offset+=tag.consumed;
             auto number=static_cast<std::uint32_t>(tag.value>>3); auto wire=unsigned(tag.value&7);
             if (number==1) {
-                if (wire!=2) return {MessageStatus::malformed,{}};
-                auto length=read_varint(input.subspan(offset));
-                if (length.status!=MessageStatus::accepted || length.value>input.size()-offset-length.consumed) return {MessageStatus::malformed,{}};
-                if (length.value>data_limit) return {MessageStatus::too_large,{}};
-                offset+=length.consumed; data=input.subspan(offset,static_cast<std::size_t>(length.value)); offset+=data.size();
+                if (wire!=2) return {MessageStatus::malformed};
+                auto length=varint(input.subspan(offset));
+                if (length.status!=MessageStatus::accepted || length.value>input.size()-offset-length.consumed) return {MessageStatus::malformed};
+                if (length.value>data_limit) return {MessageStatus::too_large};
+                offset += length.consumed;
+                data_offset = offset;
+                data_size = static_cast<std::size_t>(length.value);
+                offset += data_size;
             } else {
-                auto consumed=message_detail::skip(input.subspan(offset),number,wire,0,fields);
-                if (!consumed) return {MessageStatus::malformed,{}};
+                auto consumed=message_detail::skip_field(input.subspan(offset),number,wire,0,fields);
+                if (!consumed) return {MessageStatus::malformed};
                 offset+=*consumed;
             }
         }
-        return {MessageStatus::accepted,data};
+        return {MessageStatus::accepted, input.size(), data_offset, data_size};
     }
-    auto inspect_record(std::span<std::uint8_t const> input, std::size_t wire_limit,
-                         std::size_t data_limit) noexcept -> Record {
+
+    auto parse_hunk(std::span<std::uint8_t const> input, std::size_t data_limit) noexcept -> HunkResult {
+        auto fields = hunk_fields(input, data_limit);
+        return {fields.status, input.subspan(fields.payload_offset, fields.payload_bytes)};
+    }
+
+    template<class Input>
+    auto inspect(Input input, std::size_t wire_limit, std::size_t data_limit) noexcept -> Record {
         constexpr std::size_t header = 5;
         if (input.size() < header) return {MessageStatus::incomplete};
         if (input[0]) return {input[0] == 1 ? MessageStatus::compressed : MessageStatus::malformed};
@@ -123,10 +158,16 @@ namespace nexus::grpc_wire {
             (std::uint32_t(input[3]) << 8) | input[4];
         if (body > std::min(wire_limit, max_message_bytes)) return {MessageStatus::too_large};
         if (input.size() - header < body) return {MessageStatus::incomplete};
-        auto hunk = parse_hunk(input.subspan(header, body), std::min(data_limit, max_hunk_bytes));
-        if (hunk.status != MessageStatus::accepted) return {hunk.status};
-        auto offset = hunk.data.empty() ? header : static_cast<std::size_t>(hunk.data.data() - input.data());
-        return {MessageStatus::accepted, header + body, offset, hunk.data.size()};
+        auto fields = hunk_fields(input.subspan(header, body), std::min(data_limit, max_hunk_bytes));
+        if (fields.status != MessageStatus::accepted) return fields;
+        return {MessageStatus::accepted, header + fields.wire_bytes, header + fields.payload_offset, fields.payload_bytes};
+    }
+
+    auto inspect_record(std::span<std::uint8_t const> first, std::span<std::uint8_t const> second,
+        std::size_t wire_limit, std::size_t data_limit) noexcept -> Record {
+        auto record = inspect(first, wire_limit, data_limit);
+        if (record.status != MessageStatus::incomplete || second.empty()) return record;
+        return inspect(Segments{first, second}, wire_limit, data_limit);
     }
 
     auto encode_message(std::span<std::uint8_t const> data,std::size_t data_limit)

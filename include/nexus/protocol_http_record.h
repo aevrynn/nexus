@@ -28,7 +28,9 @@ typedef struct nx_http_record_v1 {
     /* Place the prefix in caller storage. The unmodified payload follows. */
     int (*prefix)(size_t payload_bytes, size_t payload_limit,
                   uint8_t out[NX_HTTP_RECORD_PREFIX_CAPACITY], size_t *written);
-    int (*inspect)(const uint8_t *wire, size_t wire_bytes, size_t record_limit, size_t payload_limit, nx_http_record *record);
+    /* The two segments form one logical, ordered byte range. */
+    int (*inspect)(const uint8_t *first, size_t first_bytes, const uint8_t *second,
+                   size_t second_bytes, size_t record_limit, size_t payload_limit, nx_http_record *record);
 } nx_http_record_v1;
 
 NX_SDK_INLINE const nx_http_record_v1 *nx_protocol_http_record(const nx_protocol_v4 *api) {

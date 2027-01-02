@@ -7,7 +7,16 @@ export namespace http2 {
     enum class ClientError { state,limit,allocation,http2,headers,reset,unprocessed,truncated,goaway,canceled,transport,timeout };
     struct ClientFailure { ClientError error; int code=0; std::int32_t stream=0; auto operator==(ClientFailure const&) const -> bool = default; };
     struct StreamTicket { std::uint32_t slot=0,generation=0; std::int32_t id=0; auto operator==(StreamTicket const&) const -> bool = default; };
-    struct BodyView { std::span<std::uint8_t const> bytes; bool end_stream=true; };
+    struct BodyView {
+        std::span<std::uint8_t const> bytes;
+        bool end_stream = true;
+        std::span<std::uint8_t const> tail{};
+    };
+    struct InputView {
+        std::span<std::uint8_t const> first, second;
+        auto empty() const noexcept -> bool { return first.empty(); }
+        auto size() const noexcept -> std::size_t { return first.size() + second.size(); }
+    };
     struct Goaway { std::int32_t last_id=std::numeric_limits<std::int32_t>::max(); std::uint32_t code=0; };
     struct ClientLimits {
         std::size_t stream_window=65535,connection_window=0,header_fields=100,header_bytes=8192;
@@ -16,6 +25,8 @@ export namespace http2 {
         std::size_t max_body_chunk=2*1024*1024;
         std::uint32_t decoder_table=4096;
         std::size_t outbound_queue_limit=5000;
+        std::uint32_t idle_timeout_ms = 0, ping_timeout_ms = 0;
+        bool permit_without_stream = false;
         std::optional<std::uint32_t> max_concurrent_streams{}; // unset => client: 0 (unbounded), server: 250; explicit 0 = unbounded
     };
     struct ResponseView {
@@ -52,6 +63,11 @@ export namespace http2 {
                 if (!size_) return {};
                 return {bytes_.get()+head_,std::min(size_,capacity_-head_)};
             }
+            auto segments() const noexcept -> InputView {
+                auto first = peek();
+                if (first.size() == size_) return {first, {}};
+                return {first, {bytes_.get(), size_ - first.size()}};
+            }
             auto consume(std::size_t count) noexcept -> bool {
                 if (!count) return true;
                 if (count>size_) return false;
@@ -76,7 +92,7 @@ export namespace http2 {
             InputRing input;
             std::vector<Header> headers,trailers;
             std::vector<std::uint8_t> owned_body;
-            std::span<std::uint8_t const> body;
+            std::span<std::uint8_t const> body, body_tail;
             std::size_t body_offset=0,body_reserved=0,headers_charge=0,trailers_charge=0,received=0,provided=0;
             std::optional<std::size_t> request_length,response_length;
             std::optional<ClientFailure> failure;
@@ -94,7 +110,7 @@ export namespace http2 {
                 if (remote_end) input.release_if_empty();
             }
             auto release_body() noexcept -> void {
-                body={}; body_offset=body_reserved=0;
+                body={}; body_tail={}; body_offset=body_reserved=0;
                 owned_body.clear();
                 if (owned_body.capacity()>input.capacity()) std::vector<std::uint8_t>{}.swap(owned_body);
             }

@@ -2,6 +2,7 @@ export module http2.client_state;
 import std;
 import containers.flat_id_map;
 import http2.client_types;
+import http2.keepalive;
 import http2.headers;
 import http2.session_core;
 import nghttp2;
@@ -19,6 +20,7 @@ export namespace http2::detail {
         std::deque<std::uint32_t> free_slots;
         containers::FlatIdMap<std::int32_t,std::uint32_t> id_to_slot;
         ClientLimits limits;
+        Keepalive keepalive;
         std::optional<ClientFailure> connection_failure;
         std::optional<Goaway> goaway;
         std::optional<Goaway> local_goaway;
@@ -26,7 +28,7 @@ export namespace http2::detail {
         std::uint32_t base_generation=0;
         std::int32_t last_id=0;
         bool local_draining=false;
-        explicit ClientPolicy(ClientLimits value) : limits(value) {}
+        explicit ClientPolicy(ClientLimits value) : limits(value), keepalive({value.idle_timeout_ms, value.ping_timeout_ms, value.permit_without_stream}) {}
         static auto core_error(CoreError error,int code=0) noexcept -> Failure {
             auto kind=error==CoreError::state ? ClientError::state : error==CoreError::limit ? ClientError::limit :
                 error==CoreError::allocation ? ClientError::allocation : error==CoreError::headers ? ClientError::headers : ClientError::http2;
@@ -182,6 +184,7 @@ export namespace http2::detail {
         }
         template<class Core>
         auto frame(Core& core,h2::nghttp2_frame const& frame) noexcept -> int {
+            if (keepalive.enabled()) keepalive.on_rx(frame);
             if (frame.hd.type==h2::NGHTTP2_GOAWAY) {
                 auto last=frame.goaway.last_stream_id;
                 if (goaway && last>goaway->last_id) return core_fail(CoreError::http2,h2::NGHTTP2_PROTOCOL_ERROR);
@@ -249,6 +252,12 @@ export namespace http2::detail {
             if (stream.cancel_requested || stream.closed) return h2::NGHTTP2_ERR_TEMPORAL_CALLBACK_FAILURE;
             auto count=std::min(size,stream.body.size()-stream.body_offset);
             if (count) { std::memcpy(output,stream.body.data()+stream.body_offset,count); stream.body_offset+=count; }
+            if (stream.body_offset == stream.body.size() && !stream.body_tail.empty()) {
+                stream.body = std::exchange(stream.body_tail, {});
+                stream.body_offset = std::min(size - count, stream.body.size());
+                if (stream.body_offset) std::memcpy(output + count, stream.body.data(), stream.body_offset);
+                count += stream.body_offset;
+            }
             if (stream.body_offset==stream.body.size()) {
                 release_stream_body(stream);
                 if (stream.end_requested) *flags|=h2::NGHTTP2_DATA_FLAG_EOF;

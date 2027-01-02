@@ -64,5 +64,7 @@ export namespace http2 {
         auto tx_consumed(StreamTicket ticket){return driver_.protocol().tx_consumed(ticket);}
         auto response(StreamTicket ticket){return driver_.protocol().response(ticket);}
         auto peek(StreamTicket ticket){return driver_.protocol().peek(ticket);}
+        auto peek_segments(StreamTicket ticket) { return driver_.protocol().peek_segments(ticket); }
+        auto output_drained() const noexcept -> bool { return driver_.output_drained(); }
     };
 }

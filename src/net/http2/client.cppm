@@ -194,9 +194,21 @@ export namespace http2 {
             }
             if (reused) state.free_slots.pop_front();
             stream.id=id; state.last_id=id; state.id_to_slot.emplace(id,selected);
+            if (state.keepalive.enabled()) state.keepalive.on_stream_opened(state.active_streams == 0);
             ++state.active_streams; ++state.live_slots; ++state.slots[selected].generation;
             return StreamTicket{selected,state.slots[selected].generation,id};
         }
+        auto keepalive_enabled() const noexcept -> bool { return core_.policy().keepalive.enabled(); }
+        auto check_keepalive(std::chrono::steady_clock::time_point now) noexcept {
+            auto& policy = core_.policy();
+            return policy.keepalive.check(core_.native(), policy.active_streams != 0, now);
+        }
+        auto next_keepalive_deadline() const noexcept {
+            auto const& policy = core_.policy();
+            return policy.keepalive.next_deadline(policy.active_streams != 0);
+        }
+        auto ping_in_flight_deadline() const noexcept { return core_.policy().keepalive.in_flight_deadline(); }
+
         auto provide(StreamTicket ticket,BodyView body) noexcept -> std::expected<bool,ClientFailure> {
             if (!core_.usable() || failure()) return std::unexpected(failure_or_state());
             auto& state=core_.policy(); auto stream=state.ticket(ticket);
@@ -231,6 +243,13 @@ export namespace http2 {
             auto stream=core_.policy().ticket(ticket); if (!stream) return std::unexpected(ClientFailure{ClientError::state});
             if (stream->failure || failure()) return std::unexpected(stream->failure ? *stream->failure : *failure());
             return stream->input.peek();
+        }
+        auto peek_segments(StreamTicket ticket) noexcept -> std::expected<InputView, ClientFailure> {
+            if (core_.active()) return std::unexpected(ClientFailure{ClientError::state});
+            auto* stream = core_.policy().ticket(ticket);
+            if (!stream) return std::unexpected(ClientFailure{ClientError::state});
+            if (stream->failure || failure()) return std::unexpected(stream->failure ? *stream->failure : *failure());
+            return stream->input.segments();
         }
         auto consume(StreamTicket ticket,std::size_t count) noexcept -> std::expected<void,ClientFailure> {
             if (!core_.usable()) return std::unexpected(failure_or_state());

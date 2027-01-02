@@ -43,7 +43,7 @@ export namespace http2 {
             auto begin(Core& core,h2::nghttp2_frame const& frame) noexcept -> int {
                 if (frame.headers.cat!=h2::NGHTTP2_HCAT_REQUEST) return 0;
                 auto const max_s=this->limits.max_concurrent_streams.value_or(250u);
-                auto capacity=this->limits.stream_window;
+                auto capacity=std::max<std::size_t>(65535, this->limits.stream_window);
                 if (this->local_draining || (max_s>0 && this->live_slots>=max_s) || capacity>core.available()) {
                     auto rc=h2::nghttp2_submit_rst_stream(core.native(),0,frame.hd.stream_id,h2::NGHTTP2_REFUSED_STREAM);
                     return rc ? this->core_fail(CoreError::http2,rc) : h2::NGHTTP2_ERR_TEMPORAL_CALLBACK_FAILURE;
@@ -77,6 +77,7 @@ export namespace http2 {
                 slot.stream->id=frame.hd.stream_id;
                 slot.accepted=slot.responded=slot.released=false;
                 this->id_to_slot.emplace(frame.hd.stream_id,selected);
+                if (this->keepalive.enabled()) this->keepalive.on_stream_opened(this->active_streams == 0);
                 ++this->active_streams;
                 ++this->live_slots;
                 ++slot.generation;
@@ -84,6 +85,7 @@ export namespace http2 {
             }
             template<class Core>
             auto frame(Core& core,h2::nghttp2_frame const& frame) noexcept -> int {
+                if (this->keepalive.enabled()) this->keepalive.on_rx(frame);
                 if (frame.hd.type==h2::NGHTTP2_GOAWAY) {
                     this->local_draining=true;
                     if (frame.goaway.error_code) return this->core_fail(CoreError::http2,static_cast<int>(frame.goaway.error_code));
@@ -222,7 +224,7 @@ export namespace http2 {
         }
     public:
         static auto create(ClientLimits limits={}) -> std::expected<std::unique_ptr<ServerStreams>,ClientFailure> {
-            if (limits.stream_window<65535 || limits.stream_window>std::size_t(std::numeric_limits<std::int32_t>::max()) ||
+            if (!limits.stream_window || limits.stream_window>std::size_t(std::numeric_limits<std::int32_t>::max()) ||
                 (limits.connection_window && (limits.connection_window<limits.stream_window ||
                  limits.connection_window>std::size_t(std::numeric_limits<std::int32_t>::max()))) ||
                 limits.header_fields==0 || limits.header_fields>100 || limits.header_bytes<32 || !limits.library_bytes ||
@@ -260,6 +262,17 @@ export namespace http2 {
             if (core_.active() || failure()) return;
             stop_native(reason);
         }
+        auto keepalive_enabled() const noexcept -> bool { return core_.policy().keepalive.enabled(); }
+        auto check_keepalive(std::chrono::steady_clock::time_point now) noexcept {
+            auto& policy = core_.policy();
+            return policy.keepalive.check(core_.native(), policy.active_streams != 0, now);
+        }
+        auto next_keepalive_deadline() const noexcept {
+            auto const& policy = core_.policy();
+            return policy.keepalive.next_deadline(policy.active_streams != 0);
+        }
+        auto ping_in_flight_deadline() const noexcept { return core_.policy().keepalive.in_flight_deadline(); }
+
         auto finish_input() noexcept -> std::expected<void,ClientFailure> {
             state().local_draining=true;
             if (!all_closed()) return error(ClientError::truncated);
@@ -341,17 +354,21 @@ export namespace http2 {
             if (!stream || !core_.usable() || stream->closed || stream->failure || !state().slots[ticket.slot].responded ||
                 stream->end_requested) return error();
             if (!stream->body.empty()) return false;
-            if (data.bytes.size()>core_.available() || data.bytes.size()>state().limits.max_body_chunk) return error(ClientError::limit);
-            if (!data.bytes.empty()) {
-                if (borrow) {
-                    stream->body = data.bytes;
-                } else {
-                    try { stream->owned_body.assign(data.bytes.begin(), data.bytes.end()); }
-                    catch (...) { return error(ClientError::allocation); }
-                    stream->body = stream->owned_body;
-                }
-                state().set_stream_body_reserved(*stream, data.bytes.size());
+            auto allowance = std::min(core_.available(), state().limits.max_body_chunk);
+            if (data.bytes.size() > allowance || data.tail.size() > allowance - data.bytes.size())
+                return error(ClientError::limit);
+            if (data.bytes.empty()) data.bytes = std::exchange(data.tail, {});
+            if (borrow) {
+                stream->body = data.bytes;
+                stream->body_tail = data.tail;
+            } else if (!data.bytes.empty()) {
+                try {
+                    stream->owned_body.assign(data.bytes.begin(), data.bytes.end());
+                    stream->owned_body.insert(stream->owned_body.end(), data.tail.begin(), data.tail.end());
+                } catch (...) { return error(ClientError::allocation); }
+                stream->body = stream->owned_body;
             }
+            state().set_stream_body_reserved(*stream, data.bytes.size() + data.tail.size());
             stream->end_requested=data.end_stream;
             if (stream->deferred) {
                 auto rc=detail::h2::nghttp2_session_resume_data(core_.native(),ticket.id);
@@ -428,26 +445,43 @@ export namespace http2 {
             if (stream->failure) return std::unexpected(*stream->failure);
             return stream->body.empty();
         }
-        auto pull(StreamTicket ticket,std::span<std::uint8_t> out) noexcept -> std::expected<std::optional<std::size_t>,ClientFailure> {
-            auto stream=active_stream(ticket);
+        auto peek_segments(StreamTicket ticket) noexcept -> std::expected<InputView, ClientFailure> {
+            auto* stream = active_stream(ticket);
             if (!stream || !core_.usable()) return error();
             if (stream->failure) return std::unexpected(*stream->failure);
-            auto data=stream->input.peek();
-            auto count=std::min(out.size(),data.size());
+            return stream->input.segments();
+        }
+
+        auto consume(StreamTicket ticket, std::size_t count) noexcept -> std::expected<void, ClientFailure> {
+            auto* stream = active_stream(ticket);
+            if (!stream || !core_.usable() || count > stream->input.size()) return error();
+            if (stream->failure) return std::unexpected(*stream->failure);
+            auto code = stream->closed ? detail::h2::nghttp2_session_consume_connection(core_.native(), count) :
+                detail::h2::nghttp2_session_consume(core_.native(), ticket.id, count);
+            if (code) {
+                state().core_fail(detail::CoreError::http2, code);
+                stop_native(*core_.failure());
+                return std::unexpected(ClientFailure{ClientError::http2, code, ticket.id});
+            }
+            stream->consume_input(count);
+            return {};
+        }
+
+        auto pull(StreamTicket ticket, std::span<std::uint8_t> out) noexcept
+            -> std::expected<std::optional<std::size_t>, ClientFailure> {
+            auto* stream = active_stream(ticket);
+            if (!stream || !core_.usable()) return error();
+            if (stream->failure) return std::unexpected(*stream->failure);
+            auto data = stream->input.peek();
+            auto count = std::min(out.size(), data.size());
             if (!count) {
                 if (stream->remote_end || out.empty()) return 0;
-                if (stream->closed) return std::unexpected(ClientFailure{ClientError::reset,0,ticket.id});
+                if (stream->closed) return std::unexpected(ClientFailure{ClientError::reset, 0, ticket.id});
                 return std::nullopt;
             }
-            auto rc=stream->closed ? detail::h2::nghttp2_session_consume_connection(core_.native(),count) :
-                detail::h2::nghttp2_session_consume(core_.native(),ticket.id,count);
-            if (rc) {
-                state().core_fail(detail::CoreError::http2,rc);
-                stop_native(*core_.failure());
-                return std::unexpected(ClientFailure{ClientError::http2,rc,ticket.id});
-            }
-            std::ranges::copy(data.first(count),out.begin());
-            stream->consume_input(count);
+            std::ranges::copy(data.first(count), out.begin());
+            auto consumed = consume(ticket, count);
+            if (!consumed) return std::unexpected(consumed.error());
             return count;
         }
         // Release the application lease. If necessary, reset the stream while

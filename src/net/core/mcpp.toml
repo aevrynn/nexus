@@ -119,7 +119,7 @@ xhttp = { implies = ["xhttp-client"], sources = ["../transport/xhttp/server.cppm
 http2-client = { implies = ["memory-budget"], sources = [
     "../../../3rdparty/modules/nghttp2.cppm", "../http2/headers.cppm",
     "../http2/session_core.cppm", "../http2/client_types.cppm", "../http2/client_state.cppm",
-    "../http2/client.cppm", "../http2/driver.cppm", "../http2/client_channel.cppm",
+    "../http2/client.cppm", "../http2/keepalive.cppm", "../http2/driver.cppm", "../http2/client_channel.cppm",
 ] }
 http2-server = { implies = ["http2-client"], sources = ["../http2/server_streams.cppm"] }
 http2 = ["http2-server"]

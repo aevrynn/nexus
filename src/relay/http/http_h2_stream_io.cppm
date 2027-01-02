@@ -69,10 +69,14 @@ namespace relay::http_stream {
             return true;
         }
 
-        auto send_raw_chunk(std::span<std::uint8_t const> bytes, bool end_stream, H2Deadline until = {}) -> capy::task<bool> {
+        auto send_raw_chunk(std::span<std::uint8_t const> bytes, bool end_stream, H2Deadline until = {}) {
+            return send_borrowed({bytes, end_stream}, until);
+        }
+
+        auto send_borrowed(http2::BodyView data, H2Deadline until) -> capy::task<bool> {
             if (!responded_) co_return false;
             for (;;) {
-                auto res = driver_.protocol().provide_borrowed(ticket_, {bytes, end_stream});
+                auto res = driver_.protocol().provide_borrowed(ticket_, data);
                 if (!res) co_return false;
                 if (*res) break;
                 if (!co_await driver_.wait_change(until)) co_return false;
@@ -89,7 +93,7 @@ namespace relay::http_stream {
                 if (*sent) { guard.consumed = true; break; }
                 if (!co_await driver_.wait_change(until)) co_return false;
             }
-            if (end_stream) co_return co_await wait_sent(until);
+            if (data.end_stream) co_return co_await wait_sent(until);
             co_return true;
         }
 
@@ -100,6 +104,20 @@ namespace relay::http_stream {
                 if (state->local_end && driver_.output_drained()) co_return true;
                 if (!co_await driver_.wait_change(until)) co_return false;
             }
+        }
+
+        auto peek() noexcept { return driver_.protocol().peek_segments(ticket_); }
+
+        auto consume(std::size_t bytes) noexcept -> bool {
+            if (!driver_.protocol().consume(ticket_, bytes)) return false;
+            if (bytes) driver_.wake();
+            return true;
+        }
+
+        auto finish(std::span<http2::FieldView const> fields) noexcept -> bool {
+            if (!driver_.protocol().finish_with_trailers(ticket_, fields)) return false;
+            driver_.wake();
+            return true;
         }
 
         auto pull(std::span<std::uint8_t> out) noexcept {
