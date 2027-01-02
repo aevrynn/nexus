@@ -465,7 +465,9 @@ Shadowsocks 的第一份密钥是用户密钥，后续身份密钥按从外到�
 
 `nx_service_listener_v2` 在 `plan` 中声明需要查询的 Mesh 端点。宿主在监听器存续期间保活这些端点，只允许查询已声明的标签。旧监听子表须迁移并重新编译。
 
-`nx_service_active_v1` 为一个服务实例提供一个管理执行器上的任务范围。`bind` 只绑定 TCP 监听句柄。全部服务准备完成后，描述符的生命周期 `start` 才允许接收、直连拨号、解析和启动计时。切网保留监听句柄，等旧代次任务完成后调用 `network_changed`。停机关闭准入并取消任务，等 `drained` 返回后销毁范围，再调用服务根表的 `stop`。同时只选用主动、被动和管理命令三种服务表中的一种。
+`nx_service_active_v1` 为一个服务实例提供一个管理执行器上的任务范围。`bind` 可绑定 TCP 监听句柄或检查时钟发布权限。全部服务准备完成后，描述符的生命周期 `start` 才允许接收、直连拨号和启动计时。需要本地解析的主动服务声明 `NX_SERVICE_NEEDS_LOCAL_DNS`，宿主按需初始化同一套本地 DNS 基础设施。切网保留监听句柄，等旧代次任务完成后调用 `network_changed`。停机关闭准入并取消任务，等 `drained` 返回后销毁范围，再调用服务根表的 `stop`。同时只选用主动、被动和管理命令三种服务表中的一种。
+
+需要发布时钟偏移的主动服务声明 `NX_SERVICE_NEEDS_CLOCK_SOURCE`。配置通过 `clock-source` 显式授权。发布前检查 `nx_runtime_v1` 的表尾大小，使用当前任务范围和代次调用 `publish_wall_offset`。读取协议时间时用 `nx_key_wall_seconds`，宿主仅为自己的转发实例应用当前有效的偏移。[主动服务契约](../../include/nexus/protocol_services.h) · [运行时能力表](../../include/nexus/protocol_runtime.h) · [校时配置](../configuration/services.md#2-certificate-与时钟服务)
 
 | 类型 | 运行约定 |
 | --- | --- |

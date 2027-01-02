@@ -555,3 +555,5 @@ SOCKS5 出站迁移后，同档发行的 Linux x86_64 和 Android ARM64 宿主�
 Linux 在两种后端通过包内 ID 和绝对路径装载，Android ARM64 QEMU 通过包内装载。回环覆盖匿名与用户名密码认证、双栈 TCP 和 UDP、空 UDP 报文及 25,100 B UDP 载荷。固定提交的 sing-box 对端通过双栈 TCP 和 UDP，UDP 样本最大 10,040 B。25,100 B 样本在新旧宿主上都收到同样的截断回复。
 
 继续迁出入站后，旧 SOCKS5 解析器与封帧路径已删除，通用 UDP 关联移入 `net-core`。Linux 和 Android 同档宿主分别为 17,562,664 B 和 15,132,272 B，`.text` 相对仅迁出出站的版本分别再减少 3,280 B 和 3,176 B。Linux 两种后端与 Android ARM64 QEMU 验证了 SOCKS5 入站、`mixed`、用户名密码与双栈数据报。Linux 库绝对路径入站、29 个模块的实际装载、SDK 安装以及 sing-box 的双向互通也通过。
+
+迁移 SNTP 后，Linux x86_64 的 `nxd` 为 17,577,768 B，Android ARM64 为 15,140,080 B。与上一轮 SOCKS5 入站版本相比，宿主 `.text` 分别增加 12,848 B 和 7,268 B。新增体积包含服务作用域的时钟权限、到期撤销和转发时钟接线，采样实现随包独立发布，分别为 202,016 B 和 62,144 B。两端链接 map 与发行文件的 `.text` 逐字节一致，采样实现未进入动态宿主的链接输入。Linux 观察到 30 个模块的实际进程映射。Linux 的 epoll、io_uring 及 Android ARM64 QEMU 均验证了域名解析、连接 UDP、无权限拒绝、无效应答丢弃和切网重采样。Linux 回环通过实测确认 TLS 读取所属实例时钟，时钟测试覆盖到期和实例间隔离。
