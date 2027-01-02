@@ -56,7 +56,7 @@ namespace {
         std::vector<std::uint8_t> authenticate;
 
         static auto prepare(qa::Binding& binding,relay::plugin::Options const& options,Bytes uuid) -> void {
-            auto* api = binding.api;
+            auto* api = binding.descriptor;
             auto view = *options.get();
             // Substitute only the fixed fixture's file indices. Corpus bytes
             // are never used as paths or passed to a filesystem operation.
@@ -70,15 +70,16 @@ namespace {
                                   : nx_option_text{"fixture",7};
                 return 0;
             };
-            binding.configuration = binding.factory->prepare(relay::plugin::host_services(),
-                binding.server ? NX_INBOUND : NX_OUTBOUND,&view,&binding.settings);
-            if (!binding.configuration && binding.server) throw std::runtime_error(api->name);
+            auto* context = binding.factory->prepare(relay::plugin::host_services(), binding.role, &view, &binding.settings);
+            binding.configuration_ = decltype(binding.configuration_)(context, qa::RoleBinding::Release{api->release});
+            if (!binding.configuration() && binding.server) throw std::runtime_error(api->name);
         }
 
         Tuic() {
             auto descriptor = relay::module_descriptor("tuic",NX_INBOUND | NX_OUTBOUND);
             if (!descriptor) throw std::runtime_error(descriptor.error());
-            auto* api = server.api = *descriptor;
+            auto* api = server.descriptor = *descriptor;
+            server.role = NX_INBOUND;
             server.server = true;
             server.application = static_cast<nx_quic_application_v1 const*>(
                 nx_protocol_extension(api,NX_QUIC_APPLICATION_EXTENSION,NX_QUIC_APPLICATION_ABI));
@@ -103,14 +104,15 @@ namespace {
             prepare(server,listener,uuid);
             qa::Binding client;
             prepare_client(client,uuid);
-            if (!client.configuration) throw std::runtime_error("TUIC client fixture rejected");
+            if (!client.configuration()) throw std::runtime_error("TUIC client fixture rejected");
             tuic_test::Port port(client);
             if (port.signal() || port.writes.size() != 1) throw std::runtime_error("TUIC fixture handshake failed");
             authenticate = std::move(port.writes.front());
         }
 
         auto prepare_client(qa::Binding& client,Bytes uuid) const -> void {
-            client.api = server.api;
+            client.descriptor = server.descriptor;
+            client.role = NX_OUTBOUND;
             client.application = server.application;
             client.tunnel = server.tunnel;
             client.factory = server.factory;
@@ -125,7 +127,7 @@ namespace {
             if (payload.size() >= 36 && payload.size() <= 38) {
                 qa::Binding client;
                 prepare_client(client,payload);
-                observe(client.configuration != nullptr);
+                observe(client.configuration() != nullptr);
             }
 
             tuic_test::Port pending(server);

@@ -3,6 +3,7 @@ name = "fuzz-tests"
 version = "0.1.0"
 
 [dependencies]
+app-provider = { path = "../../src/app/provider" }
 nexus = { path = "../..", features = ["profile-linux", "tailscale"] }
 
 [build]
