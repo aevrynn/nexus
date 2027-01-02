@@ -300,8 +300,7 @@ async def mux_traffic_labels(root, binary, protocol, origin):
             with udp_responders(echo=echo_and_observe) as udp:
                 response = await asyncio.to_thread(socks5_udp_echo, proxy, udp["echo"], b"mux", bind_client=True)
                 assert response == b"mux"
-            assert {"trojan", "trojan-udp"} <= set(observed), (protocol, observed)
-            assert not {"vless", "xudp"}.intersection(observed), (protocol, observed)
+            assert set(observed) == {"plugin", "plugin-udp"}, (protocol, observed)
         finally:
             writer.close()
             await writer.wait_closed()
