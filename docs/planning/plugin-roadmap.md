@@ -1,6 +1,6 @@
 # 协议插件迁移与验收
 
-[决策 0010](../decisions/0010-protocol-plugin-boundary.md) 已落实到 18 个随包协议插件。宿主和插件均用 C++26 命名模块实现，只有跨库边界使用公共 C ABI。随包与外部插件使用相同的角色接口和 [SDK](../../tools/plugin-sdk/README.md)。旧插件需按 [ABI v4](../reference/protocol-plugins.md) 重新编译。平台覆盖范围见[验证记录](#验证范围)。
+[决策 0010](../decisions/0010-protocol-plugin-boundary.md) 和 [0011](../decisions/0011-transport-plugins.md) 已移交代理、端点、服务和可选传输的协议实现。Linux 和 Android 同时发行 27 个模块。宿主和插件均用 C++26 命名模块实现，跨库边界使用公共 C ABI。随包与外部插件使用相同的角色接口和 SDK。旧插件需按 ABI v4 和对应扩展表的当前版本重新编译。[公共 SDK](../reference/protocol-plugins.md) · [本轮发行验证](#发行和体积归因)
 
 ## 体积对照
 
@@ -487,3 +487,28 @@ REALITY 的选项、会话 ID 认证、重放策略、证书证明和回落请�
 SMUX 与 H2Mux 各自独立装载。宿主按载体目标和有限前缀选择已注册角色，通用子流驱动负责租约、选路、额度、计量与并发。H2Mux 将 HTTP/2 的帧解析、流票据和信用更新交给宿主已有的 nghttp2 会话。插件负责 sing-mux 头部和填充、子流目标和结果，单流发送完成由其票据确认。GOAWAY 停止新流准入，旧流保留到结束并允许新会话接替。[复用角色](../../include/nexus/protocol_multiplex_transport.h) · [HTTP/2 会话](../../include/nexus/protocol_http2_stream.h)
 
 Linux Release 下 SMUX 阶段的 `nxd` 为 17,827,240 B，迁移 H2Mux 后为 17,681,192 B，较 TLS 认证阶段合计减少 275,328 B。两个模块分别为 221,864 B 和 213,224 B。Linux 的回环和固定 sing-box testing 提交 `6ce13cc0689d78a035b90d350103a7a5ac3f592c` 已通过两种事件后端，覆盖双向、填充、并发、UDP、GOAWAY 替换及旧流半关闭。[回归](../../tests/mux_e2e.py)
+
+#### HTTP 通道、升级与 IP 接线收口
+
+XHTTP 共用 H1/H2/H3 载体，物理连接使用通用 `ConnectionPool` 和 `PoolReaper`。旧 XHTTP 租约表和回收循环已删除。插件保有请求配对、上传次序、填充及 XMUX 配额，宿主执行已绑定的请求计划、归还流信用和跨代次排空。并发请求通过同一个池租约路径等待物理连接，H2 和 H3 仍各自复用原有会话驱动。[HTTP 通道表](../../include/nexus/protocol_http_channel.h) · [宿主通道](../../src/relay/http_channel/)
+
+`relay/` 按配置传来的模块引用与描述符装配。WebSocket、HTTP Upgrade、SMUX 和 H2Mux 的默认模块引用由配置层生成。HTTP 升级模块从结构化选项解析路径、首部与早期数据，成功后交付底层流或帧能力。WebSocket 在解析帧首部的同一次回调中校验续帧并决定控制响应。宿主在连接创建时绑定函数表，热路径沿用已有缓冲与回调次数。仅握手的 HTTP Upgrade 上层继续使用直通流。[通用装配](../../src/relay/transport/transport_helpers.cppm) · [升级角色](../../include/nexus/protocol_http_upgrade.h) · [帧操作](../../include/nexus/protocol_websocket.h)
+
+入站流量统计按通用流、数据报与 HTTP/3 角色记录。WireGuard、OpenVPN 和 OpenConnect 按相同的端点角色绑定，DNS 租约按端点标识、配置代次和执行器隔离。MASQUE 服务端共用 QUIC 应用监听和 IP 端口。新设备附着失败时先恢复旧设备，恢复失败后终止对应链路。CONNECT-UDP 用包内引用和绝对路径分别验证入站与出站。Linux 网络命名空间中的系统 TUN 验证了 CONNECT-IP、旧地址撤回、租约再用和停机，故障注入覆盖附着回滚。[IP 端点](../../src/relay/endpoints/plugin_ip.cpp) · [MASQUE 回归](../../tests/masque_endpoints_loopback_unit.cpp)
+
+#### 发行和体积归因
+
+Release 使用全量 `-O3` 与 Full LTO，无 PGO。`nxd` 与随包库均按去符号文件计字节，服务合计不含 GUI、客户端配置库和系统库。对照[主程序扩张阶段](#收敛-nxd-与协议适配)本地复现的审计修复提交 `99521a59`。
+
+| 产物 | Linux x86_64 | Android ARM64 |
+| --- | ---: | ---: |
+| `nxd` 文件 | 17,672,744 B（−2,683,072 B，−13.18%） | 15,231,600 B（−2,317,760 B，−13.21%） |
+| `nxd` 的 `.text` | 14,925,781 B（−2,312,552 B） | 12,580,224 B（−1,972,288 B） |
+| 随包 27 个模块 | 7,924,824 B | 3,886,784 B |
+| 服务合计 | 25,597,568 B（−949,144 B） | 19,118,384 B（−1,713,600 B） |
+
+Bloaty 记录 Linux `.text` 减少 2.21 MiB，`.rodata` 减少 150 KiB，`.eh_frame` 减少 118 KiB。Android 对应减少 1.88 MiB、143 KiB 和 98.4 KiB。用发行对象重新链接生成 map，两端 `.text` 与发行文件逐字节一致。Linux `relay-runtime` 归因 3,845,324 B，较 TLS 认证阶段减少 203,304 B，其中可识别的协程恢复、销毁和清理函数占 2,074,406 B。Android 对应为 3,379,756 B 和 1,830,332 B。Full LTO 内联后的代码按输出函数归因，共享定义及未匹配符号单列。两端动态宿主的链接输入均未包含协议插件实现或 `app-provider`。
+
+Linux 用包内 ID 与外部库路径检查独立装载，观察到 27 个模块各自的真实进程映射。按这些映射计磁盘体积，直连为 17,672,744 B，VLESS 加 XHTTP 为 18,168,280 B，Tailscale 加 WireGuard 为 18,776,856 B。升级回归覆盖结构化选项、预读、半关闭、WebSocket 分片及交错 Ping、Pong。固定 sing-box `testing` 提交 `6ce13cc0689d78a035b90d350103a7a5ac3f592c` 和 Xray 提交 `b1ed35bdafa1625a8764fe8df95009fc66df0841` 用于本轮互通。两种 Linux 事件后端均通过复用与池回归。安装布局、配置重载、ABI 拒绝和 SDK 归档也已核对。[装载回归](../../tests/protocol_plugin_e2e.py) · [Xray 互通](../../tests/interop_xray.py) · [sing-box 互通](../../tests/interop_singbox_xray.py)
+
+Android 调试 APK 核对了同一组模块的摘要、导出和 16 KiB 对齐。ARM64 QEMU 通过 XHTTP H1/H2/H3 的 TCP 与 UDP、gRPC 和 XHTTP 池回收、SMUX、H2Mux、DERP 和 Tailscale 的注册、MagicDNS 及双向 UDP。TUN 描述符回归覆盖双栈 UDP、套接字保护和退出。Android 实体设备的 VPN 切网和生命周期，以及 Windows 和 Apple 的原生发行构建待对应环境验证。[APK 校验](../../tests/android_protocol_modules.py) · [Mesh 回归](../../tests/sdk_mesh.py) · [移动 TUN 回归](../../tests/tun_mobile_e2e.py)

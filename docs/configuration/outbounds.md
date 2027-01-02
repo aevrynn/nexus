@@ -129,6 +129,9 @@ REALITY 由随包传输模块提供。`tls { reality { … } }` 选择 `module:r
 ## 3. 传输层、多路复用与正交 FinalMask
 
 ### 3.1 `websocket` 与 `httpupgrade`（`vless` / `trojan` / `anytls` 入出站）
+
+也可使用 `transport "http-upgrade" library="module:websocket"` 显式选择模块。块内字段由模块在配置检查时校验。支持外部插件的平台可指定绝对库路径。
+
 ```kdl
 transport "websocket" {
     host "cdn.example.com"

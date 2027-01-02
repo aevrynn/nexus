@@ -379,6 +379,12 @@ Shadowsocks 的第一份密钥是用户密钥，后续身份密钥按从外到�
 
 `nx_http_message` 单独表示伪头字段，普通头按到达顺序保留重复项。客户端从目标 authority 开始，服务端从完整头部开始。模块可以请求认证与配额检查、拨号、回复、转发或直接用有限正文结束。一个逻辑流的失败不应终止其他流。提供正文过滤时同时实现 `encode` 和 `decode`，读取支持原地操作和 EOF 最终调用。单个方向返回 `NX_HTTP_PASSTHROUGH` 后，宿主可绕过该方向的后续过滤。
 
+### HTTP/1.1 升级传输
+
+`transport "http-upgrade" library="module:websocket"` 可配置在流入站或出站上。允许使用外部库的平台也可指定绝对路径。`transport "websocket"` 与 `transport "httpupgrade"` 是内置模块 ID 的简写。
+
+`NX_TRANSPORT` 描述符提供一种升级角色。直通升级实现 `nx_http_upgrade_v2`。带帧升级实现 `nx_websocket_upgrade_v2` 和 `nx_websocket_v2`。两种工厂都从 `nx_http_upgrade_options.options` 同步读取 `nx_options_v1`，并按各自的 `release` 回收实例。直通升级成功后交付底层流及预读字节。带帧升级通过 TLS 运行，检查一次完整帧首部后给出交付、结束输入或控制响应的操作。[HTTP 升级表](../../include/nexus/protocol_http_upgrade.h) · [WebSocket 升级表](../../include/nexus/protocol_websocket_upgrade.h) · [帧表](../../include/nexus/protocol_websocket.h)
+
 ### 已连接流的公共工厂
 
 `nx_protocol_v4.transport` 是可选的已连接流工厂指针。存在时按角色调用 `nx_transport_valid`。不支持的版本、表截断或缺少必需操作会使配置失败。没有连接工厂时，普通流角色使用根表的 `open` 和 `close`。
