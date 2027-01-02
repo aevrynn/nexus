@@ -151,10 +151,8 @@ namespace nexus::finalmask {
                 nx_option_text contents{};
                 if (nx_options_file(&options, &property.value, &contents) || !contents.data) return false;
                 text = view(contents);
-                if (text->ends_with('\n')) text->remove_suffix(1);
-#ifdef _WIN32
-                if (text->ends_with('\r')) text->remove_suffix(1);
-#endif
+                if (text->ends_with("\r\n")) text->remove_suffix(2);
+                else if (text->ends_with('\n')) text->remove_suffix(1);
             } else if (key != "password") return false;
             if (text->size() < 4 || text->size() > 1024) return false;
             stage.kind = UdpMaskKind::salamander;
