@@ -11,6 +11,7 @@ vpn/netbird netbird plugin.sdk.box plugin.sdk.stun plugin.sdk.bytes
 vpn/openconnect openconnect plugin.sdk.bytes
 vpn/openvpn openvpn plugin.sdk.bytes
 transport/reality reality plugin.sdk.bytes plugin.sdk.flat_hash_map plugin.sdk.swiss_group
+service/reversetunnel reverse-tunnel
 proxy/shadowsocks ss2022-client plugin.sdk.uot_preface
 proxy/shadowtls shadowtls
 transport/smux smux plugin.sdk.sing_mux plugin.sdk.flat_hash_map plugin.sdk.swiss_group

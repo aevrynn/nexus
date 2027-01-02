@@ -18,7 +18,7 @@ inbound = ["socks5", "mixed", "http", "fixed-tcp", "fixed-udp", "redirect", "tpr
 outbound = ["direct", "block", "socks5", "http-connect", "selector", "fallback", "url-test", "load-balance"]
 endpoint = []
 transport = []
-service = ["memory-watchdog", "listener-users", "sni-demux", "reverse-tunnel", "bridge"]
+service = ["memory-watchdog", "listener-users", "sni-demux", "bridge"]
 
 [module.snell]
 family = "proxy"
@@ -53,6 +53,12 @@ feature = "derp-server"
 platforms = ["linux", "android", "windows"]
 dependencies = ["plugin.sdk.box", "plugin.sdk.stun", "plugin.sdk.bytes"]
 type.derp-server = { service = "derp-server", implicit = ["service"] }
+
+[module.reversetunnel]
+family = "service"
+feature = "reverse-tunnel"
+platforms = ["linux", "android", "windows"]
+type.reverse-tunnel = { service = "reverse-tunnel", implicit = ["service"] }
 
 [module.ssmapi]
 family = "service"

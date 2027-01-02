@@ -10,9 +10,9 @@ const reservedNames = new Set([
     "hysteria2", "inbound", "interface", "libraries", "library", "listener-users", "load-balance", "mark",
     "masque", "masque-client", "masque-server", "memory-watchdog", "mixed", "naive", "netbird",
     "network-strategy", "network-type", "openconnect", "openvpn-client", "openvpn-server", "outbound",
-    "plugin", "reality", "redirect", "reference", "reverse-tunnel", "selector", "shadowsocks", "shadowtls",
-    "smux", "snell", "sni-demux", "socks5", "ssh", "tailscale", "tproxy", "trojan", "tuic", "tun",
-    "url-test", "vless", "websocket", "wireguard", "xhttp"
+    "plugin", "reality", "redirect", "reference", "selector", "shadowsocks", "shadowtls", "smux", "snell",
+    "sni-demux", "socks5", "ssh", "tailscale", "tproxy", "trojan", "tuic", "tun", "url-test", "vless",
+    "websocket", "wireguard", "xhttp"
 ]);
 const reservedPrefixes = ["default-"];
 // END generated library names

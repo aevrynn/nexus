@@ -33,6 +33,13 @@ import :relay_pool;
 import :session_interface;
 
 namespace relay {
+    export struct ServiceTasks;
+    export auto bind_service_tasks(io::io_context&, plugin::Handle, TcpSocketOptions const&)
+        -> std::expected<std::shared_ptr<ServiceTasks>, std::string>;
+    export auto publish_service_tasks(ServiceTasks&) noexcept -> void;
+    export auto change_service_network(ServiceTasks&) noexcept -> void;
+    export auto stop_service_tasks(ServiceTasks&) noexcept -> void;
+
     auto network_affects_outbound(TunnelFactory const* leaf, std::span<TunnelFactory const> factories,
         platform::SocketBinding const& direct, platform::network::Snapshot const* previous,
         platform::network::Snapshot const* current) noexcept -> bool;

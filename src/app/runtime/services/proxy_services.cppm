@@ -10,6 +10,7 @@ import functional;
 import logging;
 import logging.cli;
 import platform.ip_address;
+import relay;
 import relay.plugin;
 import utility;
 
@@ -85,6 +86,7 @@ export namespace cli {
         WatchdogHooks watchdog;
         corosio::io_context* executor{};
         bool defer_admission{};
+        relay::TcpSocketOptions direct;
     };
 
     // On hosts without a retained generation, keep the parsed service
@@ -150,6 +152,7 @@ export namespace cli {
     class OptionalServicesRuntime {
         std::vector<ServiceHandle> services_;
         std::unique_ptr<corosio::io_context> listener_io_;
+        corosio::io_context* executor_{};
     public:
         OptionalServicesRuntime() = default;
         ~OptionalServicesRuntime() { stop(); }
@@ -167,7 +170,7 @@ export namespace cli {
         [[nodiscard]] auto control_service(corosio::io_context& io, std::string_view name, ServiceCommand command) const
             -> capy::task<std::expected<ServiceStatus, std::string>>;
         [[nodiscard]] auto listener_executor(this OptionalServicesRuntime const& self) noexcept
-            -> corosio::io_context* { return self.listener_io_.get(); }
+            -> corosio::io_context* { return self.executor_; }
         [[nodiscard]] auto listener_info(this OptionalServicesRuntime const& self, std::string_view name)
             noexcept -> ListenerInfo const*;
         [[nodiscard]] auto listener_metrics(this OptionalServicesRuntime const& self, std::string_view name)
@@ -186,8 +189,6 @@ export namespace cli {
         -> std::expected<ServiceHandle, std::string>;
     auto init_mesh_certificate_provider(config::CertificateProviderConfig const&, logging::Runtime&,
         std::shared_ptr<void> shared_credential = {}) -> std::expected<ServiceHandle, std::string>;
-    auto init_reverse_tunnel_service(config::ReverseTunnelServiceConfig const&, logging::Runtime&)
-        -> std::expected<ServiceHandle, std::string>;
     auto init_bridge_service(config::BridgeServiceConfig const&, logging::Runtime&)
         -> std::expected<ServiceHandle, std::string>;
     auto init_bridge_service_with_fds(config::BridgeServiceConfig const&, int tun_fd, int phys_fd, logging::Runtime&)
@@ -204,8 +205,6 @@ export namespace cli {
         ServiceHandle&, std::string_view domain, std::string_view txt_value,
         std::chrono::steady_clock::time_point deadline,
         functional::move_only_function<void(std::expected<void, std::string>)> done) -> void;
-    [[nodiscard]] auto reverse_tunnel_control_port(ServiceHandle const&) noexcept -> std::uint16_t;
-    [[nodiscard]] auto reverse_tunnel_expose_port(ServiceHandle const&) noexcept -> std::uint16_t;
     [[nodiscard]] auto bridge_stats(ServiceHandle const&) noexcept -> BridgeStatsSnapshot;
 }
 
@@ -216,6 +215,7 @@ namespace cli::svc_detail {
         std::string name;
         bool active = false;
         ServiceHandle listener;
+        std::shared_ptr<relay::ServiceTasks> tasks;
         ListenerInfo info;
         void (*activate)(void*){};
         void (*cancel)(void*, bool restart) noexcept{};
@@ -230,6 +230,6 @@ namespace cli::svc_detail {
     };
 
     [[nodiscard]] auto start_plugin_service(relay::plugin::Handle, logging::Runtime&, std::string name,
-                                           corosio::io_context* io = nullptr)
+                                           corosio::io_context*, relay::TcpSocketOptions const&)
         -> std::expected<ServiceHandle, std::string>;
 }

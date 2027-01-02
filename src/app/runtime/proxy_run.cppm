@@ -82,6 +82,7 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
     std::string_view reload_unavailable="no traffic rule files configured"; cli::DnsMessageRuntime dns_messages(logs);
     cli::LocalControl control; control_api::HttpControlServer http_control; std::optional<config::ControlHttpConfig> control_http_config;
     std::optional<config::NtpConfig> ntp_config; std::optional<cli::StartupServices> startup_services;
+    relay::TcpSocketOptions service_direct;
     std::vector<config::CertificateProviderConfig> cert_provider_configs; cli::CertificateProviderScope cert_providers;
     cli::NtpRuntime ntp_runtime; cli::CertReloaderHub cert_reloaders;
     std::shared_ptr<relay::ListenerUserDirectory> listener_users; cli::SelectorState selector_state;
@@ -131,6 +132,7 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
             if (listener_users) udp->set_dynamic_users(listener_users);
         }
         ntp_config=config->ntp;
+        if (!config->services.plugins.empty()) service_direct = config->direct_tcp_options;
         cert_provider_configs=config->certificate_providers;
         if (auto ok=cert_providers.prepare(cert_provider_configs); !ok) return log_failure(logs,logging::Domain::core,"certificate-provider",ok.error());
         network = configure_network_monitor(*config);
@@ -282,7 +284,7 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
     {
         auto const& services_config = reload_config ? reload_config->services : startup_services->settings;
         if (auto started=ntp_runtime.start(ntp_config,logs); !started) return log_failure(logs,logging::Domain::core,"ntp startup failed",started.error());
-        if (auto started=services_runtime.start(services_config,logs,host.make_watchdog_hooks()); !started) return log_failure(logs,logging::Domain::core,"optional services startup failed",started.error());
+        if (auto started=services_runtime.start(services_config,logs,host.make_watchdog_hooks(std::move(service_direct))); !started) return log_failure(logs,logging::Domain::core,"optional services startup failed",started.error());
     }
     startup_services.reset();
     host.service_io = services_runtime.listener_executor();

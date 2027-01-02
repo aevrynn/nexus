@@ -155,11 +155,18 @@ typedef struct nx_service_v1 {
     void (*stop)(void *configuration);
     /* Optional passive service, defined in protocol_services.h. */
     const struct nx_service_listener_v2 *listener;
+    /* Optional service with its own runtime task scope. */
+    const struct nx_service_active_v1 *active;
 } nx_service_v1;
 
 NX_SDK_INLINE const struct nx_service_listener_v2 *nx_service_listener(const nx_service_v1 *s) {
     return s && s->version == NX_SERVICE_ABI &&
            s->size >= offsetof(nx_service_v1, listener) + sizeof(s->listener) ? s->listener : NULL;
+}
+
+NX_SDK_INLINE const struct nx_service_active_v1 *nx_service_active(const nx_service_v1 *s) {
+    return s && s->version == NX_SERVICE_ABI &&
+           s->size >= offsetof(nx_service_v1, active) + sizeof(s->active) ? s->active : NULL;
 }
 
 /* Module-owned configuration resources. A batch is confined to its

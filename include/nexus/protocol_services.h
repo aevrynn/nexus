@@ -7,6 +7,7 @@ extern "C" {
 #endif
 
 #define NX_SERVICE_LISTENER_ABI 2u
+#define NX_SERVICE_ACTIVE_ABI 1u
 #define NX_SERVICE_CHANNEL_ABI 1u
 #define NX_SERVICE_WEBSOCKET 1u
 #define NX_SERVICE_TEXT_FRAMES 2u
@@ -128,6 +129,26 @@ NX_SDK_INLINE int nx_service_listener_valid(const nx_service_listener_v2 *api) {
         api->size >= offsetof(nx_service_listener_v2, datagram) + sizeof(api->datagram) &&
         api->prepare && api->plan && api->attach && api->attached &&
         api->open && api->step && api->close;
+}
+
+/* A single scope on the service executor. Requires the descriptor lifecycle.
+   bind runs after service start and can only acquire TCP listeners. It returns
+   NX_READY to stage those listeners or a negative status to roll them all back.
+   Lifecycle start runs when the host publishes admission. All task operations
+   use the existing runtime tables. The scope provides direct dialing,
+   bootstrap resolution, timers and buffers. It has no forwarding route.
+   Network change keeps listener IDs, discards other handles and completes old
+   tasks before network_changed allows new work. Lifecycle stop and drained
+   also run after a bind failure or an unpublished configuration, before
+   service stop. Callbacks always run on the scope's owner. */
+typedef struct nx_service_active_v1 {
+    uint32_t version, size;
+    int (*bind)(void *configuration, nx_task_scope *scope, uint64_t generation);
+} nx_service_active_v1;
+
+NX_SDK_INLINE int nx_service_active_valid(const nx_service_active_v1 *api) {
+    return api && api->version == NX_SERVICE_ACTIVE_ABI &&
+           api->size >= sizeof(nx_service_active_v1) && api->bind;
 }
 
 #ifdef __cplusplus

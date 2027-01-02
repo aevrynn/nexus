@@ -215,16 +215,17 @@ services {
     sni-demux listen-host="127.0.0.1" listen-port=8443 fallback-upstream="127.0.0.1:9443" {
         rule "*.example.com" upstream="127.0.0.1:443" alpn="h2"
     }
-    reverse-tunnel token="secret-token" max-streams=64 heartbeat-timeout-ms=15000
     bridge tun-interface="nexus-tun9" physical-interface="eth0" mtu=1500 allow-ipv4=#true allow-ipv6=#false drop-link-local=#true
     mesh-relay "edge" { options { derp-server max-peers=128; }; }
     onion "local-control" { options { control-host "127.0.0.1"; control-port 9051; }; }
     panel "accounts" { control-http "/ssmapi/" "/server/v1" users=#true; }
+    reverse "remote" { options { token "secret-token"; max-streams 64; heartbeat-timeout-ms 15000; }; }
 }
 libraries {
     - "onion" module="tor"
     - "mesh-relay" module="derp"
     - "panel" module="ssmapi"
+    - "reverse" module="reversetunnel"
 }
 control http-listen="127.0.0.1:9090"
 routing {
@@ -257,7 +258,7 @@ routing {
         auto obsolete_rule = kdl;
         obsolete_rule.insert(obsolete_rule.find("alpn=\"h2\""), "role=\"https\" ");
         require(!config::parse_kdl(obsolete_rule), "sni-demux rejects unused role");
-        require(cfg->services.reverse_tunnel && cfg->services.reverse_tunnel->max_streams == 64, "reverse-tunnel");
+        require(cfg->services.plugins.back().spec.library == "module:reversetunnel", "reverse-tunnel");
         require(cfg->services.bridge && cfg->services.bridge->mtu == 1500, "bridge");
         require(cfg->tcp_proxy_outbounds.size() == 1 && cfg->tcp_proxy_outbounds.front().name == "privacy" &&
                 cfg->tcp_proxy_outbounds.front().config.port == 9050 && cfg->tcp_proxy_outbounds.front().config.plugin &&

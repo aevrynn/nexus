@@ -239,7 +239,7 @@ export namespace cli::run_detail {
             for (auto& listener : listeners) listener.server->set_memory_shed(memory_shed);
             if (endpoint_server) endpoint_server->set_memory_shed(memory_shed);
         }
-        auto make_watchdog_hooks() -> ServiceHooks {
+        auto make_watchdog_hooks(relay::TcpSocketOptions direct) -> ServiceHooks {
             auto shed = std::make_shared<std::atomic_bool>(false);
             attach_memory_shed(shed);
             return {
@@ -248,7 +248,7 @@ export namespace cli::run_detail {
                     tun.request_memory_reclaim(lvl);
                     dns.reclaim_memory(lvl >= 2);
                 }},
-                .executor = shared_io, .defer_admission = true,
+                .executor = shared_io, .defer_admission = true, .direct = std::move(direct),
             };
         }
 
@@ -407,7 +407,7 @@ export namespace cli::run_detail {
 
         auto poll_listeners(std::chrono::milliseconds wait) -> void {
             if (shared_io) {
-                bool has_shared = false;
+                bool has_shared = service_io == shared_io;
                 for (auto& l : listeners) if (ordinary(l)) { has_shared = true; wait = std::min(wait, l.server->prepare_poll()); }
                 for (auto& g : retired) if (g) for (auto& l : g->listeners) if (l.server->uses_shared_context() && !l.server->drained()) {
                     has_shared = true; wait = std::min(wait, l.server->prepare_poll());

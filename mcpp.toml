@@ -312,7 +312,7 @@ ip-listener = { implies = ["ip-tls-memory", "endpoint-system-tun", "relay-runtim
     "src/app/runtime/endpoints/ip_listener_cli.cpp", "!src/app/runtime/endpoints/ip_listener_cli_disabled.cpp",
 ] }
 openconnect = { implies = ["tls", "endpoint-system-tun", "protocols/openconnect", "relay-runtime/openconnect"], defines = ["NEXUS_ENABLE_OPENCONNECT"] }
-reverse-tunnel = { implies = ["relay-runtime/reverse-tunnel"], sources = ["src/app/runtime/services/svc_reverse_tunnel.cpp"] }
+reverse-tunnel = ["protocols/reverse-tunnel"]
 bridge = { sources = [
     "src/app/runtime/services/svc_bridge_posix_core.cppm", "src/app/runtime/services/svc_bridge_linux.cpp",
     "src/app/runtime/services/svc_bridge_posix.cpp", "src/app/runtime/services/svc_bridge_windows.cpp",

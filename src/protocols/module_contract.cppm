@@ -67,7 +67,10 @@ namespace relay::contract {
         if (!api->release || !s || s->version != NX_SERVICE_ABI ||
             s->size < offsetof(nx_service_v1, stop) + sizeof(s->stop) || !s->start || !s->stop) return false;
         auto* listener = nx_service_listener(s);
-        if (auto* control = nx_protocol_control(api)) return !listener && nx_control_valid(control);
+        auto* active = nx_service_active(s);
+        if (auto* control = nx_protocol_control(api)) return !listener && !active && nx_control_valid(control);
+        if (active) return !listener && nx_service_active_valid(active) && api->lifecycle &&
+                           nx_configure_valid(nx_protocol_configure(api));
         return listener ? nx_service_listener_valid(listener) : nx_protocol_configure(api) != nullptr;
     }
 

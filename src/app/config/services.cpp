@@ -201,31 +201,6 @@ namespace config {
                     cfg.rules.push_back({*pat, alpn ? *alpn : "", *up});
                 }
                 out.sni_demux = std::move(cfg);
-            } else if (child.name == "reverse-tunnel") {
-                if (out.reverse_tunnel || child.tag || !child.arguments.empty() || !child.children.empty())
-                    return error("invalid or duplicate reverse-tunnel service");
-                ReverseTunnelServiceConfig cfg{};
-                static constexpr std::string_view names[] = {
-                    "token", "mode", "control-host", "expose-host", "target-host",
-                    "max-streams", "heartbeat-timeout-ms", "control-port", "expose-port", "target-port"};
-                static constexpr PropertyIndex index{names};
-                Value const* fields[std::size(names)];
-                auto valid = index.collect(child, fields);
-                std::uint64_t ms = cfg.max_streams, hb = cfg.heartbeat_timeout_ms;
-                std::uint64_t cp = cfg.control_port, ep = cfg.expose_port, tp = cfg.target_port;
-                auto parsed = read_service_fields(fields,
-                    {&cfg.token, &cfg.mode, &cfg.control_host, &cfg.expose_host, &cfg.target_host},
-                    {&ms, &hb, &cp, &ep, &tp});
-                if (cfg.token.empty()) return error("reverse-tunnel requires token");
-                if (!parsed || !valid || !hb || hb > 86400000ULL ||
-                    (cfg.mode != "server" && cfg.mode != "client") || cp > 65535 || ep > 65535 || tp > 65535)
-                    return error("invalid reverse-tunnel properties");
-                cfg.max_streams = static_cast<std::size_t>(ms);
-                cfg.heartbeat_timeout_ms = static_cast<std::uint32_t>(hb);
-                cfg.control_port = static_cast<std::uint16_t>(cp);
-                cfg.expose_port = static_cast<std::uint16_t>(ep);
-                cfg.target_port = static_cast<std::uint16_t>(tp);
-                out.reverse_tunnel = std::move(cfg);
             } else if (child.name == "bridge") {
                 if (out.bridge || child.tag || !child.arguments.empty() || !child.children.empty())
                     return error("invalid or duplicate bridge service");

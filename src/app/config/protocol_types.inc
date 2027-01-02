@@ -12,8 +12,8 @@
             "openconnect", "wireguard", "tailscale", "netbird", "openvpn-client", "openvpn-server",
             "masque-client", "masque-server"
         };
-        static constexpr std::array<std::string_view, 5> service_types{
-            "memory-watchdog", "listener-users", "sni-demux", "reverse-tunnel", "bridge"
+        static constexpr std::array<std::string_view, 4> service_types{
+            "memory-watchdog", "listener-users", "sni-demux", "bridge"
         };
         static constexpr std::array<std::string_view, 8> transport_types{
             "grpc", "httpupgrade", "websocket", "finalmask", "reality", "smux", "h2mux", "xhttp"

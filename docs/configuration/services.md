@@ -8,7 +8,7 @@
 
 ## 1. `services` 服务与插件
 
-顶层 `services {}` 无参数、无属性。宿主节点 `memory-watchdog`、`listener-users`、`sni-demux`、`reverse-tunnel`、`bridge` 各最多声明一次。还可通过 `libraries` 中的别名添加多个[插件服务](#原生插件服务)，每个实例名须唯一。
+顶层 `services {}` 无参数、无属性。宿主节点 `memory-watchdog`、`listener-users`、`sni-demux`、`bridge` 各最多声明一次。还可通过 `libraries` 中的别名添加多个[插件服务](#原生插件服务)，每个实例名须唯一。
 
 ### 1.1 `memory-watchdog`（内存压力看门狗，仅属性）
 | 属性 | 类型 / 范围 | 默认值 | 说明 |
@@ -56,9 +56,27 @@ control http-listen="127.0.0.1:9090" bearer-token-file="/etc/nexus/control.token
 - **属性**：`listen-host`（默认 `"127.0.0.1"`）、`listen-port`（`1..65535`，默认 `443`）、`fallback-upstream`（默认 `"127.0.0.1:8443"`）。
 - **子节点**（可重复）：`rule "<host-pattern>" upstream="<host:port>" [alpn="<alpn>"]`。按声明顺序匹配主机名和可选的 ALPN，未命中时转发至 `fallback-upstream`。
 
-### 1.5 `reverse-tunnel`（内网穿透反向隧道，仅属性）
-- **必填**：`token="<secret>"`。
-- **可选**：`mode="server"|"client"`（默认 `"server"`）、`max-streams=<uint64>`（默认 `0` = 不限）、`heartbeat-timeout-ms=<1..86400000>`（默认 `30000`）、`control-host`（`"127.0.0.1"`）、`control-port`（`0..65535`，默认 `0`）、`expose-host`（`"127.0.0.1"`）、`expose-port`（`0`）、`target-host`（`"127.0.0.1"`）、`target-port`（`0`）。
+### 1.5 反向隧道
+
+使用 [`reversetunnel` 服务插件](../../plugins/service/reversetunnel/)声明服务端或客户端。服务端用 `control-port` 接收客户端注册，用 `expose-port` 接收转发连接。客户端用同一令牌注册，然后连接 `target-host` 和 `target-port`。
+
+```kdl
+libraries { - "reverse" module="reversetunnel"; }
+services {
+    reverse "remote-access" {
+        options {
+            mode "server"
+            token "replace-with-shared-secret"
+            control-host "127.0.0.1"
+            control-port 9001
+            expose-host "127.0.0.1"
+            expose-port 9002
+        }
+    }
+}
+```
+
+`token` 必填。地址接受 IPv4 或 IPv6，默认 `127.0.0.1`。服务端端口为 `0` 时由系统分配，分别通过服务日志的事件 `1` 和 `2` 报告。客户端的控制端口和目标端口必填。可选 `max-streams` 为每个已注册连接的并发子流上限，`0` 表示不限。`heartbeat-timeout-ms` 默认 `30000`，范围为 `1..86400000`。
 
 ### 1.6 `bridge`（二/三层接口桥接，仅属性）
 - `tun-interface`（默认 `"nexus-tun0"`）、`physical-interface`（默认 `"eth0"`）、`mtu`（`576..65535`，默认 `1500`）、`allow-ipv4`（默认 `#true`）、`allow-ipv6`（默认 `#true`）、`drop-link-local`（默认 `#true`）。

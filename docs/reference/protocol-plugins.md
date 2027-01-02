@@ -60,7 +60,7 @@ NX_PLUGIN_ENTRY(ssh) {
 | 一个或多个 HTTP 请求承载逻辑字节流 | `NX_TRANSPORT` | [`nx_http_channel_v3`](../../include/nexus/protocol_http_channel.h) |
 | QUIC 应用、逻辑流和带地址数据报 | 按角色和承载选择 | [`nx_quic_profile_v1`](../../include/nexus/protocol_quic_profile.h)、[`nx_quic_application_v1`](../../include/nexus/protocol_quic_application.h)、[`nx_quic_tunnel_v1`](../../include/nexus/protocol_quic_forward.h) |
 | IP 包端口或用户态端点 | `NX_ENDPOINT` | [`nx_ip_port_v1`](../../include/nexus/protocol_ip.h)，共享身份另加 [`nx_endpoint_control_v1`](../../include/nexus/protocol_endpoint.h) |
-| 长期服务、管理命令或被动监听 | `NX_SERVICE` | 根表 `nx_service_v1`，按需组合 [`nx_control_v1`](../../include/nexus/protocol_control.h) 或 [`nx_service_listener_v2`](../../include/nexus/protocol_services.h) |
+| 长期服务、管理命令或监听 | `NX_SERVICE` | 根表 `nx_service_v1`，按需组合 [`nx_control_v1`](../../include/nexus/protocol_control.h)、[`nx_service_listener_v2` 或 `nx_service_active_v1`](../../include/nexus/protocol_services.h) |
 | 控制面 HTTP 子路径 | `NX_SERVICE` | [`nx_control_http_v1`](../../include/nexus/protocol_control_http.h) 扩展表，按挂载显式授予 `nx_listener_users_v1` |
 
 宿主在绑定时按角色选择工厂。普通流入口中，出站握手、密钥过滤、复用和 TLS 交换这几种配置工厂不能同时命中。控制服务和被动监听服务也有各自的准备入口。同一库需要两个不同的实现时，可用具名选择器返回不同的描述符。[Trojan](../../plugins/proxy/trojan/plugin.cppm) 展示了同一个描述符分别提供出站握手和入站准入，[Tor](../../plugins/service/tor/plugin.cppm) 展示了出站与服务组合。
@@ -460,6 +460,8 @@ Shadowsocks 的第一份密钥是用户密钥，后续身份密钥按从外到�
 同一个库可同时声明 `NX_SERVICE` 和其他角色。带独立生命周期的服务用通用扩展 `nx_configure_v1.configure`、控制表 `prepare` 或监听表 `prepare` 创建配置。配置检查只准备和释放配置。运行时在管理执行器上调用 `start`，返回 `NX_READY` 后可选调用 `poll`，销毁前调用一次 `stop`。启动失败时插件自行撤销本次启动中取得的资源，宿主仍会释放已经成功创建的配置。诊断回调只接受数值，禁止输出凭据。
 
 `nx_service_listener_v2` 在 `plan` 中声明需要查询的 Mesh 端点。宿主在监听器存续期间保活这些端点，只允许查询已声明的标签。旧监听子表须迁移并重新编译。
+
+`nx_service_active_v1` 为一个服务实例提供一个管理执行器上的任务范围。`bind` 只绑定 TCP 监听句柄。全部服务准备完成后，描述符的生命周期 `start` 才允许接收、直连拨号、解析和启动计时。切网保留监听句柄，等旧代次任务完成后调用 `network_changed`。停机关闭准入并取消任务，等 `drained` 返回后销毁范围，再调用服务根表的 `stop`。同时只选用主动、被动和管理命令三种服务表中的一种。
 
 | 类型 | 运行约定 |
 | --- | --- |

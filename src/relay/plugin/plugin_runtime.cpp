@@ -1,6 +1,7 @@
 // Runtime callbacks and operation ownership are confined to a relay executor.
 module;
 #include "../../../include/nexus/protocol_plugin.h"
+#include "../../../include/nexus/protocol_services.h"
 module relay;
 import std;
 import relay.session_quota;
@@ -135,7 +136,7 @@ namespace relay {
         static constexpr nx_pool_v1 pool_services{
             NX_POOL_ABI, sizeof(nx_pool_v1),
             [](nx_task_scope* s, std::size_t const* sizes, nx_block_lease* out, std::size_t n) noexcept -> int {
-                return owns(s) && !active_scope->stopping && sizes && out && n && n <= NX_POOL_BATCH_MAX &&
+                return owns(s) && !active_scope->stopping && !active_scope->draining && sizes && out && n && n <= NX_POOL_BATCH_MAX &&
                        active_scope->buffers.borrow_batch({sizes, n}, out);
             },
             [](nx_task_scope* s, std::uint64_t const* ids, std::size_t n) noexcept -> int {
@@ -296,4 +297,49 @@ namespace relay {
     auto plugin_tasks_drained(PluginTasks const& tasks) noexcept -> bool {
         return std::ranges::all_of(tasks.scopes, [](auto const& s) { return s->drained; });
     }
+
+    struct ServiceTasks {
+        Server owner;
+        Scope scope;
+        bool bound = false;
+
+        ServiceTasks(io::io_context& io, plugin::Handle profile) : owner(RoutingOnly{}, io),
+            scope(owner, std::move(profile), true) {}
+
+        ~ServiceTasks() {
+            if (!bound) return;
+            scope.stop();
+            auto& io = owner.executor_context();
+            while (!scope.drained) {
+                if (io.stopped()) io.restart();
+                (void)io.run_one();
+            }
+        }
+    };
+
+    auto bind_service_tasks(io::io_context& io, plugin::Handle profile, TcpSocketOptions const& options)
+        -> std::expected<std::shared_ptr<ServiceTasks>, std::string> {
+        auto* active = nx_service_active(profile->api->service);
+        auto tasks = std::make_shared<ServiceTasks>(io, std::move(profile));
+        if (auto result = tasks->owner.set_direct_tcp_options(options); !result)
+            return std::unexpected(std::move(result.error()));
+        if (auto result = tasks->owner.activate_context(); !result)
+            return std::unexpected("cannot activate service executor: " + result.error().message());
+        tasks->bound = true;
+        auto& scope = tasks->scope;
+        if (scope.invoke(active->bind, scope.profile->configuration, scope.opaque(), scope.generation) != NX_READY)
+            return std::unexpected("cannot bind plugin service resources");
+        return tasks;
+    }
+
+    auto publish_service_tasks(ServiceTasks& tasks) noexcept -> void {
+        auto& scope = tasks.scope;
+        if (scope.stopping || !std::exchange(scope.staged, false)) return;
+        scope.draining = false;
+        scope.invoke(scope.profile->lifecycle->start, scope.profile->configuration, scope.opaque(), scope.generation);
+    }
+
+    auto change_service_network(ServiceTasks& tasks) noexcept -> void { tasks.scope.changed(); }
+
+    auto stop_service_tasks(ServiceTasks& tasks) noexcept -> void { tasks.scope.stop(); }
 }

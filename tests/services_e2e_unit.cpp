@@ -430,36 +430,58 @@ namespace {
         });
 
         logging::Runtime logs;
-        config::ReverseTunnelServiceConfig scfg{
-            .token = "rt-secret-173", .max_streams = 64, .heartbeat_timeout_ms = 5000,
-            .mode = "server", .control_host = "127.0.0.1", .control_port = 0,
-            .expose_host = "127.0.0.1", .expose_port = 0,
+        auto [control, cport] = bind_loopback();
+        auto [exposed, eport] = listen_loopback();
+        auto plugin = [](std::string name, std::string options) {
+            auto parsed = config::PluginSpec::parse_options(options);
+            require(parsed.has_value(), "reverse-tunnel plugin options");
+            return config::PluginService{std::move(name),
+                {.library = "module:reversetunnel", .structured_options = std::move(*parsed)}};
         };
-        auto srv_h = cli::init_reverse_tunnel_service(scfg, logs);
-        require(srv_h.has_value(), srv_h ? "" : srv_h.error());
-        auto cport = cli::reverse_tunnel_control_port(*srv_h);
-        auto eport = cli::reverse_tunnel_expose_port(*srv_h);
-        require(cport != 0 && eport != 0, "reverse-tunnel ports bound");
+        auto server = plugin("server", std::format(
+            R"(token "rt-secret-173"; max-streams 64; heartbeat-timeout-ms 5000; control-port {}; expose-port {};)",
+            cport, eport));
+        auto client = plugin("client", std::format(
+            R"(mode "client"; token "rt-secret-173"; max-streams 64; heartbeat-timeout-ms 5000; control-port {}; target-port {};)",
+            cport, echo_port));
 
-        config::ReverseTunnelServiceConfig ccfg{
-            .token = "rt-secret-173", .max_streams = 64, .heartbeat_timeout_ms = 5000,
-            .mode = "client", .control_host = "127.0.0.1", .control_port = cport,
-            .target_host = "127.0.0.1", .target_port = echo_port,
+        cli::OptionalServicesRuntime runtime;
+        config::ServicesConfig options;
+        options.plugins.push_back(std::move(server));
+        options.plugins.push_back(std::move(client));
+        control = {};
+        require(!runtime.start(options, logs), "binding failure rolls back both ports");
+        exposed = {};
+        auto started = runtime.start(options, logs);
+        require(started.has_value(), started ? "" : started.error());
+        auto& io = *runtime.listener_executor();
+        auto round = [&] {
+            if (io.stopped()) io.restart();
+            (void)io.run_for(120ms);
+            std::atomic_bool finished = false;
+            std::jthread clients([&] {
+                std::array<Fd, 3> sockets{connect_loopback(eport), connect_loopback(eport), connect_loopback(eport)};
+                std::array<std::string, 3> msgs{"stream-alpha-173", "stream-beta-173-payload", "stream-gamma-173!"};
+                for (std::size_t i = 0; i < 3; ++i) {
+                    require(send_str(sockets[i].fd, msgs[i]), "send mux stream");
+                    require(::shutdown(sockets[i].fd, SHUT_WR) == 0, "half-close mux stream");
+                }
+                for (std::size_t i = 0; i < 3; ++i) {
+                    std::vector<std::uint8_t> got(msgs[i].size());
+                    require(recv_exact(sockets[i].fd, got) &&
+                        std::string_view(reinterpret_cast<char const*>(got.data()), got.size()) == msgs[i], "mux echo");
+                }
+                finished.store(true, std::memory_order_release);
+            });
+            while (!finished.load(std::memory_order_acquire)) {
+                if (io.stopped()) io.restart();
+                (void)io.run_for(10ms);
+            }
         };
-        auto cli_h = cli::init_reverse_tunnel_service(ccfg, logs);
-        require(cli_h.has_value(), cli_h ? "" : cli_h.error());
-        std::this_thread::sleep_for(60ms);
-
-        std::array<Fd, 3> clients{connect_loopback(eport), connect_loopback(eport), connect_loopback(eport)};
-        std::array<std::string, 3> msgs{"stream-alpha-173", "stream-beta-173-payload", "stream-gamma-173!"};
-        for (std::size_t i = 0; i < 3; ++i) require(send_str(clients[i].fd, msgs[i]), "send mux stream");
-        for (std::size_t i = 0; i < 3; ++i) {
-            std::vector<std::uint8_t> got(msgs[i].size());
-            require(recv_exact(clients[i].fd, got) &&
-                std::string_view(reinterpret_cast<char const*>(got.data()), got.size()) == msgs[i], "mux echo");
-        }
-        cli_h->state.reset();
-        srv_h->state.reset();
+        round();
+        runtime.network_changed();
+        round();
+        runtime.stop();
         stop = true;
     }
 }

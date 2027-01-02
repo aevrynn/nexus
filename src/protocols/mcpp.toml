@@ -49,6 +49,7 @@ wireguard = []
 tailscale = ["wireguard"]
 netbird = ["wireguard", "plugin-signing"]
 tor = []
+reverse-tunnel = []
 derp-server = []
 ssmapi = []
 

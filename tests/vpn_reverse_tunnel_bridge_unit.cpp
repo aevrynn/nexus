@@ -10,7 +10,7 @@ import plugin.openconnect.cstp;
 import plugin.openconnect.port;
 import plugin.openconnect.stream;
 import relay.plugin_keys;
-import relay.reverse_tunnel;
+import plugin.reversetunnel.wire;
 import packet.bridge;
 
 #include "openconnect_test_io.hpp"
@@ -116,24 +116,18 @@ int main() {
         require(f.closed_tls);
     }
 
-    // 3. Reverse tunnel multiplexing + half-close + heartbeat + reconnect
+    // 3. Reverse tunnel frame boundaries.
     {
-        relay::reverse_tunnel::TunnelSession hub("edge-secret-token", 8);
-        auto bad_ack = hub.handle_register("wrong", 1000);
-        require(bad_ack.payload.size() == 1 && bad_ack.payload[0] == 0 && !hub.registered());
-        auto ok_ack = hub.handle_register("edge-secret-token", 1000);
-        auto ack_wire = *relay::reverse_tunnel::encode_frame(ok_ack);
-        auto [ack_dec, nbytes] = *relay::reverse_tunnel::decode_frame(ack_wire);
-        require(nbytes == ack_wire.size() && ack_dec.payload[0] == 1 && hub.registered());
-
-        require(hub.open_stream(1).has_value() && hub.active_streams() == 1);
-        require(hub.on_data(1, 512).has_value());
-        require(hub.close_local(1).has_value() && hub.active_streams() == 1);
-        require(*hub.on_remote_half_close(1) == true && hub.active_streams() == 0);
-        require(!hub.heartbeat_expired(5000, std::chrono::milliseconds{10000}));
-        require(hub.heartbeat_expired(15000, std::chrono::milliseconds{10000}));
-        hub.reset_all_for_reconnect();
-        require(!hub.registered() && hub.active_streams() == 0);
+        using namespace reverse_tunnel;
+        std::array<std::uint8_t, header_size> wire{};
+        encode(wire.data(), Kind::register_ack, 0, 1);
+        auto ack = decode(wire);
+        require(ack && ack->kind == Kind::register_ack && ack->stream == 0 && ack->size == 1);
+        encode(wire.data(), Kind::data, 42, payload_limit);
+        auto data = decode(wire);
+        require(data && data->kind == Kind::data && data->stream == 42 && data->size == payload_limit);
+        encode(wire.data(), Kind::data, 42, payload_limit + 1);
+        require(!decode(wire));
     }
 
     // 4. L3 physical bridge: IPv4 TTL/checksum, IPv6 hop-limit, loop/MTU/link-local drops

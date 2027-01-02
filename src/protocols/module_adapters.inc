@@ -38,6 +38,9 @@ NX_MODULE(openvpn)
 #ifdef MCPP_FEATURE_REALITY
 NX_MODULE(reality)
 #endif
+#ifdef MCPP_FEATURE_REVERSE_TUNNEL
+NX_MODULE(reversetunnel)
+#endif
 #ifdef MCPP_FEATURE_SS2022_CLIENT
 NX_MODULE(shadowsocks)
 #endif

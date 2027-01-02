@@ -230,7 +230,7 @@ routing {
     {
         auto base = [](std::string_view extra, std::string_view outbound = {}) {
             return std::format(R"kdl(
-libraries {{ - "onion" module="tor"; - "mesh-relay" module="derp"; }}
+libraries {{ - "onion" module="tor"; - "mesh-relay" module="derp"; - "reverse" module="reversetunnel"; }}
 inbounds {{ socks5 "s" {{ listen "127.0.0.1:1080"; authentication "none"; }}; }}
 outbounds {{ direct; {} }}
 {}
@@ -257,11 +257,11 @@ routing {
     final "privacy"
 }
 services {
-    reverse-tunnel target-port=1234 expose-port=4321 control-port=4000 token="test" heartbeat-timeout-ms=2000
     mesh-relay "edge" {
         options { derp-server stun-enabled=#true keepalive-timeout-ms=4000 listen-port=8443 stun-port=3479; }
     }
     onion "local-control" { options { control-port 9101; }; }
+    reverse "remote" { options { control-port 4000; expose-port 4321; token "test"; }; }
 }
 )kdl", privacy));
         require(indexed.has_value(), indexed ? "" : indexed.error());
@@ -279,12 +279,11 @@ services {
                 resolve.resolve_server==0 && rules[1].override_port==443 && rules[1].udp_timeout_ms==2000,
                 "routing values survive property reordering and last-value replacement");
         auto const& services=indexed->services;
-        require(services.reverse_tunnel && services.reverse_tunnel->control_port==4000 &&
-                services.reverse_tunnel->target_port==1234 && services.reverse_tunnel->expose_port==4321 &&
-                services.plugins.size() == 2 && services.plugins.front().spec.library == "module:derp" &&
-                services.plugins.back().spec.library == "module:tor",
+        require(services.plugins.size() == 3 && services.plugins.front().spec.library == "module:derp" &&
+                services.plugins[1].spec.library == "module:tor" &&
+                services.plugins.back().spec.library == "module:reversetunnel",
                 "service property types and ranges");
-        auto control = services.plugins.back().spec.structured_options.nodes();
+        auto control = services.plugins[1].spec.structured_options.nodes();
         require(control.size() == 1 && control.front().name == "control-port" &&
                 config::kdl::integer(control.front()) == 9101, "Tor control port preserved");
         require(indexed->tcp_proxy_outbounds.size() == 1, "Tor outbound declared separately");
@@ -318,8 +317,8 @@ services {
         for (auto service : {R"(onion "control" { options { extra #false; }; })",
                              R"(mesh-relay "edge" { options { derp-server stun-enabled=1; }; })",
                              R"(mesh-relay "edge" { options { derp-server unknown=1; }; })",
-                             R"(reverse-tunnel token="test" mode="client" target-port=65536)",
-                             R"(reverse-tunnel token="" mode="client")",
+                             R"(reverse "remote" { options { token "test"; mode "client"; target-port 65536; }; })",
+                             R"(reverse "remote" { options { token ""; mode "client"; }; })",
                              R"(acme state-dir="/tmp/acme" directory-url="https://acme.test" dns01-poll-interval-ms=99 { domain "edge.test"; })"}) {
             auto invalid = config::parse_kdl(base(std::format("services {{ {}; }}\nrouting {{ final \"direct\"; }}\n",service)));
             require(!invalid || (invalid->services.plugins.size() == 1 &&

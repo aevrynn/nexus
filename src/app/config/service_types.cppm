@@ -126,20 +126,6 @@ export namespace config {
         auto operator==(SniDemuxConfig const&) const -> bool = default;
     };
 
-    struct ReverseTunnelServiceConfig {
-        std::string token;
-        std::size_t max_streams = 0; // 0 = unbounded
-        std::uint32_t heartbeat_timeout_ms = 30000;
-        std::string mode = "server";
-        std::string control_host = "127.0.0.1";
-        std::uint16_t control_port = 0;
-        std::string expose_host = "127.0.0.1";
-        std::uint16_t expose_port = 0;
-        std::string target_host = "127.0.0.1";
-        std::uint16_t target_port = 0;
-        auto operator==(ReverseTunnelServiceConfig const&) const -> bool = default;
-    };
-
     struct BridgeServiceConfig {
         std::string tun_interface = "nexus-tun0";
         std::string physical_interface = "eth0";
@@ -155,13 +141,11 @@ export namespace config {
         std::optional<MemoryWatchdogConfig> memory_watchdog;
         std::optional<ListenerUsersConfig> listener_users;
         std::optional<SniDemuxConfig> sni_demux;
-        std::optional<ReverseTunnelServiceConfig> reverse_tunnel;
         std::optional<BridgeServiceConfig> bridge;
         auto operator==(ServicesConfig const&) const -> bool = default;
 
         [[nodiscard]] auto any_configured() const noexcept -> bool {
-            return !plugins.empty() || memory_watchdog || listener_users || sni_demux ||
-                   reverse_tunnel || bridge;
+            return !plugins.empty() || memory_watchdog || listener_users || sni_demux || bridge;
         }
     };
 }

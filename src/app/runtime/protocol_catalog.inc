@@ -27,6 +27,9 @@
 #if defined(MCPP_FEATURE_DERP_SERVER)
         {"derp-server", "derp", NX_SERVICE},
 #endif
+#if defined(MCPP_FEATURE_REVERSE_TUNNEL)
+        {"reverse-tunnel", "reversetunnel", NX_SERVICE},
+#endif
 #if defined(MCPP_FEATURE_SSMAPI)
         {"ssmapi", "ssmapi", NX_SERVICE},
 #endif

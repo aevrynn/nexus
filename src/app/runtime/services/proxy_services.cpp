@@ -14,6 +14,7 @@ import logging.cli;
 namespace cli {
     namespace svc_detail {
         PluginServiceState::~PluginServiceState() {
+            tasks.reset();
             listener = {};
             if (active) profile->api->service->stop(profile->configuration);
             stopping.request_stop();
@@ -44,7 +45,7 @@ namespace cli {
         }
 
         auto start_plugin_service(relay::plugin::Handle profile, logging::Runtime& logs, std::string name,
-                                  corosio::io_context* io)
+                                  corosio::io_context* io, relay::TcpSocketOptions const& direct)
             -> std::expected<ServiceHandle, std::string> {
             auto state = std::make_unique<PluginServiceState>(std::move(profile), logs, std::move(name));
             state->control = nx_protocol_control(state->profile->api);
@@ -64,6 +65,12 @@ namespace cli {
             if (nx_service_listener(&api)) {
                 if (!io) return std::unexpected("missing service listener executor: " + state->name);
                 if (auto ok = state->attach_listener(*io); !ok) return std::unexpected(state->name + ": " + ok.error());
+            }
+            if (nx_service_active(&api)) {
+                if (!io) return std::unexpected("missing service task executor: " + state->name);
+                auto tasks = relay::bind_service_tasks(*io, state->profile, direct);
+                if (!tasks) return std::unexpected(state->name + ": " + tasks.error());
+                state->tasks = std::move(*tasks);
             }
             return ServiceHandle::create(std::move(state), api.poll ? PluginServiceState::poll : nullptr);
         }
@@ -297,7 +304,6 @@ namespace cli {
             services_.push_back(std::move(*h));
         }
         if (auto ok = add(cfg.sni_demux, init_sni_demux_service); !ok) return ok;
-        if (auto ok = add(cfg.reverse_tunnel, init_reverse_tunnel_service); !ok) return ok;
         if (auto ok = add(cfg.bridge, init_bridge_service); !ok) return ok;
         for (auto const& service : cfg.plugins) {
             // Mounted handlers belong to the HTTP control executor. Their
@@ -305,11 +311,15 @@ namespace cli {
             if (!service.control_http.empty()) continue;
             auto profile = relay::plugin::load_service(service.spec);
             if (!profile) { stop(); return std::unexpected(service.name + ": " + profile.error()); }
-            if (!hooks.executor && nx_service_listener((*profile)->api->service)) {
-                listener_io_ = std::make_unique<corosio::io_context>(corosio::unsafe_io_options());
-                hooks.executor = listener_io_.get();
+            auto const* api = (*profile)->api->service;
+            if (nx_service_listener(api) || nx_service_active(api)) {
+                if (!hooks.executor) {
+                    listener_io_ = std::make_unique<corosio::io_context>(corosio::unsafe_io_options());
+                    hooks.executor = listener_io_.get();
+                }
+                executor_ = hooks.executor;
             }
-            auto handle = svc_detail::start_plugin_service(std::move(*profile), logs, service.name, hooks.executor);
+            auto handle = svc_detail::start_plugin_service(std::move(*profile), logs, service.name, hooks.executor, hooks.direct);
             if (!handle) { stop(); return std::unexpected(std::move(handle.error())); }
             services_.push_back(std::move(*handle));
         }
@@ -320,9 +330,12 @@ namespace cli {
     auto OptionalServicesRuntime::publish_listeners(this OptionalServicesRuntime& self) -> void {
         // No service may receive traffic until the complete generation has
         // acquired its bindings, identities and certificate providers.
-        for (auto const& svc : self.services_)
-            if (auto state = svc.get_if<svc_detail::PluginServiceState>(); state && state->activate)
-                state->activate(state->listener.state.get());
+        for (auto const& svc : self.services_) {
+            auto state = svc.get_if<svc_detail::PluginServiceState>();
+            if (!state) continue;
+            if (state->tasks) relay::publish_service_tasks(*state->tasks);
+            if (state->activate) state->activate(state->listener.state.get());
+        }
     }
 
     auto OptionalServicesRuntime::listener_info(this OptionalServicesRuntime const& self, std::string_view name)
@@ -367,18 +380,25 @@ namespace cli {
     }
 
     auto OptionalServicesRuntime::network_changed(this OptionalServicesRuntime& self) noexcept -> void {
-        for (auto const& svc : self.services_)
-            if (auto state = svc.get_if<svc_detail::PluginServiceState>(); state && state->cancel)
-                state->cancel(state->listener.state.get(), true);
+        for (auto const& svc : self.services_) {
+            auto state = svc.get_if<svc_detail::PluginServiceState>();
+            if (!state) continue;
+            if (state->tasks) relay::change_service_network(*state->tasks);
+            if (state->cancel) state->cancel(state->listener.state.get(), true);
+        }
     }
 
     auto OptionalServicesRuntime::stop() noexcept -> void {
         // All listeners using this executor must close admission before any
         // destructor drives pending completions for its own operations.
-        for (auto const& svc : services_ | std::views::reverse)
-            if (auto state = svc.get_if<svc_detail::PluginServiceState>(); state && state->cancel)
-                state->cancel(state->listener.state.get(), false);
+        for (auto const& svc : services_ | std::views::reverse) {
+            auto state = svc.get_if<svc_detail::PluginServiceState>();
+            if (!state) continue;
+            if (state->tasks) relay::stop_service_tasks(*state->tasks);
+            if (state->cancel) state->cancel(state->listener.state.get(), false);
+        }
         while (!services_.empty()) services_.pop_back();
+        executor_ = nullptr;
         listener_io_.reset();
     }
 }

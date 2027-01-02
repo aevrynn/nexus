@@ -929,7 +929,7 @@ required_features = ["tun-inbound", "dns-fakeip", "vless", "network-bins"]
 [targets.kdl-ergonomics-unit]
 kind = "bin"
 main = "../kdl_ergonomics_unit.cpp"
-required_features = ["test-bins", "derp-server", "tor"]
+required_features = ["test-bins", "derp-server", "tor", "reverse-tunnel"]
 
 [targets.services-e2e-unit]
 kind = "bin"

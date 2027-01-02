@@ -154,7 +154,6 @@ anytls = ["anytls-outbound", "stream-admission"]
 ss2022-outbound = ["protocols/ss2022-client", "packet-filter", "multiplex-client"]
 ss2022 = ["ss2022-outbound", "protocols/ss2022", "keyed-listener"]
 sni-demux = { sources = ["listener/sni_demux.cppm", "listener/sni_demux.cpp"] }
-reverse-tunnel = { sources = ["listener/reverse_tunnel.cppm", "listener/reverse_tunnel.cpp"] }
 
 [feature-deps.l3-mux]
 tun = { path = "../net/tun", default-features = false }
