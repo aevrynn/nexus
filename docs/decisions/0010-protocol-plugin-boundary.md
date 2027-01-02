@@ -19,7 +19,7 @@
 | 变化 | 由谁实现 | 稳定的边界 |
 | --- | --- | --- |
 | 新协议、版本、握手、认证、复用、重放、消息和重传规则 | 协议模块 | 角色工厂、会话事件、缓冲视图和收发结果 |
-| TCP、UDP、TLS、QUIC、HTTP、WebSocket、gRPC | 可复用的宿主传输 | 有序字节流、带地址数据报、HTTP 请求和响应、独立逻辑流 |
+| TCP、UDP、TLS、QUIC、HTTP | 可复用的宿主传输 | 有序字节流、带地址数据报、HTTP 请求和响应、独立逻辑流 |
 | 接入、目标解析、分流、出站链、配额、统计和回收 | 转发宿主 | 目标、身份、路由结果、会话与代次 |
 | TUN、套接字保护、接口和系统路由 | 平台与设备所有者 | IP 包端口、链路状态与撤销通知 |
 | 订阅、分享、表单、部署和密钥存储 | 客户端或独立运维组件 | 静态元数据、原生配置、校验与控制接口 |
@@ -47,6 +47,8 @@ MASQUE 插件接收 HTTP/3 请求头和数据报，维护 Capsule、CONNECT-UDP 
 | CONNECT-IP | 同一逻辑流绑定可撤销的 IP 端口。按设备与部署授权接用户态或系统 TUN，校验地址范围并管理路由及清理 | 请求准入、地址租约和协议通告，按流代次提交包与撤销 |
 
 先将 `nx_quic_profile_v1`、`nx_quic_application_v1`、QUIC 转发表以及 `nx_quic_link_v1` / `nx_quic_ip_v1` 接到共同角色入口。已有 `bind` / `unbind` 和包完成前缀保留。若通用宿主缺少真实用例必需的准备或观测字段，在受影响的能力表追加字段或独立版本扩展。配置准备阶段只绑定一次表，事件在拥有者执行器上串行交付，停机顺序依次为停止准入、撤销租约、结算已接受的前缀和释放连接/设备。先移除专用服务端 `Runtime`、配置分支和 C++ 类型依赖，再复用同一边界评估客户端专用装配。[QUIC 配置表](../../include/nexus/protocol_quic_profile.h) · [应用事件](../../include/nexus/protocol_quic_application.h) · [路由与数据报](../../include/nexus/protocol_quic_forward.h) · [IP 流附着](../../include/nexus/protocol_quic_tunnel.h)
+
+HTTP 监听同时接收普通 CONNECT 和扩展数据报请求时，通过 `nx_http_datagram_v1` 使用相同的 MASQUE 模块生成并解释扩展头字段、路由目标和报文上下文。宿主沿用现有连接池和 HTTP/3 流、认证、路由与缓冲。模块只在该监听或出站启用数据报时绑定，普通 CONNECT 字节流继续使用原有路径。[HTTP 数据报角色](../../include/nexus/protocol_http_datagram.h)
 
 ### 剩余适配的边界
 

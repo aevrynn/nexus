@@ -213,7 +213,6 @@ namespace relay::http_outbound {
         std::optional<Lease> lease_;
         ByteStream stream_;
         net::ProxyAddress remote_addr_{};
-        std::string remote_host_;
         net::DatagramOutputFrame datagram_;
         bool ready_ = false, udp_mode_ = false, udp_opened_ = false, canceled_ = false, lease_reused_ = false;
         bool up_done_ = false, down_done_ = false;
@@ -261,22 +260,10 @@ namespace relay::http_outbound {
                 if (!udp_opened_) {
                     if (!lease_) co_return false;
                     if (!frame->destination.store(remote_addr_)) co_return false;
-                    if (remote_addr_.family == net::ProxyAddressFamily::ipv4) {
-                        corosio::ipv4_address::bytes_type b{};
-                        std::copy_n(remote_addr_.bytes.begin(), 4, b.begin());
-                        remote_host_ = corosio::ipv4_address(b).to_string();
-                    } else if (remote_addr_.family == net::ProxyAddressFamily::ipv6) {
-                        corosio::ipv6_address::bytes_type b{};
-                        std::copy_n(remote_addr_.bytes.begin(), 16, b.begin());
-                        remote_host_ = corosio::ipv6_address(b).to_string();
-                    } else {
-                        remote_host_.assign(reinterpret_cast<char const*>(remote_addr_.bytes.data()), remote_addr_.length);
-                    }
                     auto open_deadline = Clock::now() + std::chrono::milliseconds(stream_.profile.timeout_ms);
                     auto open_dl = lease_reused_ ? std::min(open_deadline, Clock::now() + std::chrono::seconds(3)) : open_deadline;
-                    auto open_op = lease_->connection().open_connect_udp(
-                        stream_.profile.client_profile->authority(), remote_host_, remote_addr_.port,
-                        stream_.profile.http->authorization(), open_dl);
+                    auto open_op = lease_->connection().open_datagrams(
+                        stream_.profile.client_profile->authority(), remote_addr_, *stream_.profile.http, open_dl);
                     auto st = co_await net::OperationToken(std::move(open_op), stop_);
                     if (!st && !canceled_ && !session_.closed && (!lease_->connection().usable() || (lease_reused_ && Clock::now() >= open_dl)) && Clock::now() < open_deadline) {
                         std::uint64_t skip_seq = 0;
@@ -287,8 +274,8 @@ namespace relay::http_outbound {
                         auto fresh = co_await acquire_pooled_connection(worker_, stop_, open_deadline, skip_seq);
                         if (fresh.lease && !canceled_ && !session_.closed) {
                             lease_.emplace(std::move(*fresh.lease));
-                            auto retry_op = lease_->connection().open_connect_udp(
-                                stream_.profile.client_profile->authority(), remote_host_, remote_addr_.port, stream_.profile.http->authorization(), open_deadline);
+                            auto retry_op = lease_->connection().open_datagrams(
+                                stream_.profile.client_profile->authority(), remote_addr_, *stream_.profile.http, open_deadline);
                             st = co_await net::OperationToken(std::move(retry_op), stop_);
                         }
                     }

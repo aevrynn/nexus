@@ -1,13 +1,13 @@
-module relay:modern_h3_connect_udp;
+module;
+#include "../../../include/nexus/protocol_http_datagram.h"
+module relay:modern_h3_datagrams;
 import std;
 import :http_h3_stream_io;
 import relay.principal_limits;
 import relay.session_quota;
 import :http_h3_connect;
-import quic.connect_udp_target;
 import net.datagram_frame;
 import net.udp_connect;
-import platform.ip_address;
 import rules;
 import uot;
 import nghttp3;
@@ -29,8 +29,38 @@ namespace relay::http_inbound {
         if (h.respond(fields, false)) (void)co_await h.finish_local({}, until);
     }
 
+    struct DatagramDestination {
+        net::ProxyAddress address;
+        std::string host;
+        std::optional<corosio::endpoint> literal;
+    };
+
+    auto udp_destination(nx_destination const& input) -> std::optional<DatagramDestination> {
+        if (input.network != NX_UDP || !input.port || !input.length) return {};
+        DatagramDestination target;
+        target.address.port = input.port;
+        target.address.length = input.length;
+        std::copy_n(input.host, input.length, target.address.bytes.begin());
+        if (input.family == 4 && input.length == 4) {
+            corosio::ipv4_address::bytes_type bytes{};
+            std::copy_n(input.host, 4, bytes.begin());
+            target.literal.emplace(corosio::ipv4_address(bytes), input.port);
+            target.address.family = net::ProxyAddressFamily::ipv4;
+        } else if (input.family == 6 && input.length == 16) {
+            corosio::ipv6_address::bytes_type bytes{};
+            std::copy_n(input.host, 16, bytes.begin());
+            target.literal.emplace(corosio::ipv6_address(bytes), input.port);
+            target.address.family = net::ProxyAddressFamily::ipv6;
+        } else if (input.family == 0) {
+            target.address.family = net::ProxyAddressFamily::domain;
+            target.host.assign(reinterpret_cast<char const*>(input.host), input.length);
+        } else return {};
+        if (target.literal) target.host = target.literal->address().to_string();
+        return target;
+    }
+
     template<class H3H>
-    auto run_connect_udp_direct(Session& child, Session& parent, corosio::io_context& context,
+    auto run_datagram_direct(Session& child, Session& parent, corosio::io_context& context,
                                 H3H& h, corosio::endpoint peer, Clock::time_point until) -> capy::task<> {
         std::stop_callback sc_parent(parent.stop.get_token(), [&]() noexcept { child.close(); });
         corosio::udp_socket udp(context);
@@ -45,11 +75,7 @@ namespace relay::http_inbound {
             co_await send_h3_status(h, "502", until);
             co_return;
         }
-        auto* st_raw = h.state();
-        if (!st_raw) co_return;
-        st_raw->is_datagram = true;
-        std::array<nghttp3::nghttp3_nv, 2> ok_hdrs{http_stream::h3_nv(":status", "200"), http_stream::h3_nv("capsule-protocol", "?1")};
-        if (!h.respond(ok_hdrs, true)) co_return;
+        if (!h.accept_datagrams()) co_return;
         child.select_traffic_path(ConnectPath::direct);
         child.relaying = true;
         auto up = [&]() -> capy::task<capy::results<>> {
@@ -89,8 +115,8 @@ namespace relay::http_inbound {
     }
 
     template<class H3H>
-    auto run_connect_udp_tunnel(Session& child, Session& parent, corosio::io_context& context, std::size_t outbound,
-                                H3H& h, quic::UdpTarget const& target, Clock::time_point until) -> capy::task<> {
+    auto run_datagram_tunnel(Session& child, Session& parent, corosio::io_context& context, std::size_t outbound,
+                                H3H& h, net::ProxyAddress const& pa, Clock::time_point until) -> capy::task<> {
         std::stop_callback sc_parent(parent.stop.get_token(), [&]() noexcept { child.close(); });
         std::stop_callback sc_child(child.stop.get_token(), [&]() noexcept {
             if (child.tunnel) child.tunnel->cancel();
@@ -102,17 +128,6 @@ namespace relay::http_inbound {
         child.tunnel = (*child.tunnel_factories)[outbound - 2](child, context, false);
         if (!child.tunnel) { co_await send_h3_status(h, "502", until); co_return; }
         auto pt = child.tunnel->packet_transport();
-        net::ProxyAddress pa{};
-        pa.port = target.port;
-        if (auto ip = platform::parse_ip_address(target.host)) {
-            pa.family = ip->size == 4 ? net::ProxyAddressFamily::ipv4 : net::ProxyAddressFamily::ipv6;
-            pa.length = static_cast<std::uint8_t>(ip->size);
-            std::copy_n(ip->bytes.begin(), pa.length, pa.bytes.begin());
-        } else {
-            pa.family = net::ProxyAddressFamily::domain;
-            pa.length = static_cast<std::uint8_t>(std::min<std::size_t>(255, target.host.size()));
-            std::copy_n(target.host.begin(), pa.length, pa.bytes.begin());
-        }
         if (pt.kind != net::PacketTransportKind::framed) {
             co_await send_h3_status(h, "502", until); co_return;
         }
@@ -124,11 +139,7 @@ namespace relay::http_inbound {
             auto req = uot::encode_request({false, pa});
             if (!req || !co_await child.tunnel->send(*req)) { co_await send_h3_status(h, "502", until); co_return; }
         }
-        auto* st_raw = h.state();
-        if (!st_raw) co_return;
-        st_raw->is_datagram = true;
-        std::array<nghttp3::nghttp3_nv, 2> ok_hdrs{http_stream::h3_nv(":status", "200"), http_stream::h3_nv("capsule-protocol", "?1")};
-        if (!h.respond(ok_hdrs, true)) co_return;
+        if (!h.accept_datagrams()) co_return;
         child.select_traffic_path(ConnectPath::tunnel);
         child.relaying = true;
         auto up = [&]() -> capy::task<capy::results<>> {
@@ -181,10 +192,10 @@ namespace relay::http_inbound {
     }
 
     template<class H3H>
-    auto serve_connect_udp_stream(Server& server, Session& parent, corosio::io_context& context,
-                                  H3H& h, std::string_view path,
+    auto serve_datagram_stream(Server& server, Session& parent, corosio::io_context& context,
+                                  H3H& h, nx_destination const& destination,
                                   std::optional<std::string_view> auth_user, Clock::time_point until) -> capy::task<> {
-        auto target = quic::parse_well_known_udp_target(path);
+        auto target = udp_destination(destination);
         if (!target) { co_await send_h3_status(h, "400", until); co_return; }
         auto lease = parent.quota ? parent.quota->try_acquire() : std::nullopt;
         if (parent.quota && !lease) { co_await send_h3_status(h, "503", until); co_return; }
@@ -195,30 +206,22 @@ namespace relay::http_inbound {
             ? child.admit_principal(*auth_user, PrincipalResource::stream)
             : child.admit_principal_child(parent);
         if (!admitted) { co_await send_h3_status(h, "403", until); co_return; }
-        child.begin_traffic(TrafficProtocol::http3_udp, target->port);
+        child.begin_traffic(TrafficProtocol::http3_udp, target->address.port);
         child.select_traffic_path(ConnectPath::datagrams);
         auto const& policy = parent.route_snapshot ? parent.route_snapshot->matcher : server.routing_policy();
-        rules::MatchInput mi{.port = target->port, .network = rules::Network::udp, .auth_user = child.auth_user};
-        if (platform::parse_ip_address(target->host)) mi.ip = target->host;
+        rules::MatchInput mi{.port = target->address.port, .network = rules::Network::udp, .auth_user = child.auth_user};
+        if (target->literal) mi.ip = target->host;
         else mi.domain = target->host;
         if (child.inbound) mi.inbound = *child.inbound;
         auto matched = policy.match(child.ingress.apply(mi));
         if (!matched || *matched == 1) { co_await send_h3_status(h, "403", until); co_return; }
         if (*matched == 0) {
-            corosio::endpoint peer;
-            if (auto ip = platform::parse_ip_address(target->host)) {
-                if (ip->size == 4) {
-                    std::array<unsigned char, 4> b{};
-                    std::copy_n(ip->bytes.begin(), 4, b.begin());
-                    peer = {corosio::ipv4_address(b), target->port};
-                } else {
-                    peer = {corosio::ipv6_address(ip->bytes), target->port};
-                }
-                if (!valid_destination(peer)) { co_await send_h3_status(h, "403", until); co_return; }
-                co_await run_connect_udp_direct(child, parent, context, h, peer, until);
+            if (target->literal) {
+                if (!valid_destination(*target->literal)) { co_await send_h3_status(h, "403", until); co_return; }
+                co_await run_datagram_direct(child, parent, context, h, *target->literal, until);
                 co_return;
             }
-            auto eps = co_await resolve_udp_domain(child, context, target->host, target->port, until,
+            auto eps = co_await resolve_udp_domain(child, context, target->host, target->address.port, until,
                                                    child.datagram_source ? &*child.datagram_source : nullptr);
             if (!eps || eps->empty()) { co_await send_h3_status(h, "502", until); co_return; }
             std::optional<corosio::endpoint> chosen_direct;
@@ -236,12 +239,12 @@ namespace relay::http_inbound {
                 break;
             }
             if (rerouted_tunnel) {
-                co_await run_connect_udp_tunnel(child, parent, context, *rerouted_tunnel, h, *target, until);
+                co_await run_datagram_tunnel(child, parent, context, *rerouted_tunnel, h, target->address, until);
             } else if (chosen_direct) {
-                co_await run_connect_udp_direct(child, parent, context, h, *chosen_direct, until);
+                co_await run_datagram_direct(child, parent, context, h, *chosen_direct, until);
             } else {
                 co_await send_h3_status(h, any_rejected ? "403" : "502", until);
             }
-        } else co_await run_connect_udp_tunnel(child, parent, context, *matched, h, *target, until);
+        } else co_await run_datagram_tunnel(child, parent, context, *matched, h, target->address, until);
     }
 }

@@ -1,10 +1,12 @@
 module;
 #include <nexus/protocol_plugin.h>
+#include <nexus/protocol_http_datagram.h>
 #include <nexus/protocol_quic_tunnel.h>
 export module plugin.masque;
 import std;
 import plugin.masque.config;
 import plugin.masque.connection;
+import plugin.masque.http_datagram;
 
 namespace plugin::masque {
     auto connection(void* state) noexcept -> Connection& { return *static_cast<Connection*>(state); }
@@ -114,7 +116,8 @@ namespace plugin::masque {
         };
         static constexpr nx_extension extensions[]{
             {NX_QUIC_PROFILE_EXTENSION, &profile}, {NX_QUIC_APPLICATION_EXTENSION, &application},
-            {NX_QUIC_TUNNEL_EXTENSION, &tunnel}, {NX_QUIC_IP_EXTENSION, &ip}
+            {NX_QUIC_TUNNEL_EXTENSION, &tunnel}, {NX_QUIC_IP_EXTENSION, &ip},
+            {NX_HTTP_DATAGRAM_EXTENSION, &http_datagrams}
         };
         static constexpr nx_protocol_v4 api{
             .version = NX_PROTOCOL_ABI, .size = sizeof(nx_protocol_v4),

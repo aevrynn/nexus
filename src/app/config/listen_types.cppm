@@ -130,6 +130,8 @@ export namespace config {
     struct HttpUser {
         std::string name, username, password_file;
     };
+    inline constexpr std::string_view http_datagram_module = "module:masque";
+
     struct HttpInbound {
         std::optional<PluginSpec> plugin;
         std::vector<HttpUser> users;

@@ -121,11 +121,11 @@ namespace relay {
             }
             quic::TransportOptions options{std::chrono::milliseconds(cfg.handshake_timeout_ms),
                                             std::chrono::milliseconds(cfg.idle_timeout_ms), cfg.native_bytes,
-                                            cfg.connect_udp || http->plan.h3_datagrams};
+                                            http->datagrams || http->plan.h3_datagrams};
             if (!options.valid()) return std::unexpected("invalid HTTP/3 transport options");
             std::string alpn = profile->alpn.empty() ? "h3" : profile->alpn.front();
             h3.reset(new ModernHttp3Inbound(*this, std::move(credential), profile->atomic_credential,
-                                           std::move(alpn), options, http, cfg.connect_udp));
+                                           std::move(alpn), options, http));
         }
         InboundFactory tcp;
         if (want_tcp) {

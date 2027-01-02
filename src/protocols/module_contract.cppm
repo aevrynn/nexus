@@ -10,6 +10,7 @@ module;
 #include "../../include/nexus/protocol_tls_auth.h"
 #include "../../include/nexus/protocol_multiplex_transport.h"
 #include "../../include/nexus/protocol_http_channel.h"
+#include "../../include/nexus/protocol_http_datagram.h"
 #include "../../include/nexus/protocol_http_record.h"
 #include "../../include/nexus/protocol_http_upgrade.h"
 #include "../../include/nexus/protocol_websocket.h"
@@ -124,7 +125,7 @@ namespace relay::contract {
             {NX_CONTROL_HTTP_EXTENSION, NX_CONTROL_HTTP_ABI},
             {NX_STREAM_CONSTRAINTS_EXTENSION, NX_STREAM_CONSTRAINTS_ABI},
             {NX_PACKET_STREAM_EXTENSION, NX_PACKET_STREAM_ABI},
-            {NX_HTTP_STREAM_EXTENSION, NX_HTTP_STREAM_ABI}, {NX_HTTP_CHANNEL_EXTENSION, NX_HTTP_CHANNEL_ABI},
+            {NX_HTTP_STREAM_EXTENSION, NX_HTTP_STREAM_ABI}, {NX_HTTP_DATAGRAM_EXTENSION, NX_HTTP_DATAGRAM_ABI}, {NX_HTTP_CHANNEL_EXTENSION, NX_HTTP_CHANNEL_ABI},
             {NX_HTTP_RECORD_EXTENSION, NX_HTTP_RECORD_ABI}, {NX_HTTP_TUNNEL_EXTENSION, NX_HTTP_TUNNEL_ABI},
             {NX_HTTP_UPGRADE_EXTENSION, NX_HTTP_UPGRADE_ABI},
             {NX_WEBSOCKET_EXTENSION, NX_WEBSOCKET_ABI}, {NX_WEBSOCKET_UPGRADE_EXTENSION, NX_WEBSOCKET_UPGRADE_ABI},
@@ -151,6 +152,8 @@ namespace relay::contract {
             return "obsolete endpoint packet tables, use nexus.ip";
         if (!nx_protocol_valid(api)) return "invalid protocol plugin ABI";
         if (auto name = incompatible_table(api); !name.empty()) return name;
+        if (auto* datagrams = nx_protocol_http_datagram(api); datagrams && !nx_http_datagram_valid(datagrams))
+            return "invalid HTTP datagram plugin ABI";
         auto* channel = nx_protocol_http_channel(api);
         auto* record = nx_protocol_http_record(api);
         auto* tunnel = nx_protocol_http_tunnel(api);

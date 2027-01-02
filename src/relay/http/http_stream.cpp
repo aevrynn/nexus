@@ -1,5 +1,6 @@
 module;
 #include "../../../include/nexus/protocol_http.h"
+#include "../../../include/nexus/protocol_http_datagram.h"
 module relay;
 import std;
 import :http_buffers;
@@ -152,8 +153,21 @@ namespace relay::http_stream {
         return {};
     }
 
+    [[gnu::cold]] static auto load_http_datagrams(std::uint32_t role) -> std::expected<nx_http_datagram_v1 const*, std::string> {
+        auto loaded = relay::plugin_descriptor(config::http_datagram_module, {}, role);
+        if (!loaded) return std::unexpected(std::move(loaded.error()));
+        auto* api = nx_protocol_http_datagram(*loaded);
+        if (!nx_http_datagram_valid(api)) return std::unexpected("missing HTTP datagram role");
+        return api;
+    }
+
     auto Profile::client(config::TcpProxyOutbound const& cfg) -> std::expected<std::unique_ptr<Profile>, std::string> {
         auto profile = std::make_unique<Profile>();
+        if (cfg.udp && !cfg.plugin && cfg.http_version == config::HttpProxyVersion::h3) {
+            auto api = load_http_datagrams(NX_OUTBOUND);
+            if (!api) return std::unexpected(std::move(api.error()));
+            profile->datagrams = *api;
+        }
         if (!cfg.username.empty()) {
             auto password = rulefile::read_password_file(cfg.password_file);
             if (!password) return std::unexpected("HTTP proxy password-file: " + password.error());
@@ -178,6 +192,11 @@ namespace relay::http_stream {
     auto Profile::server(config::HttpInbound const& cfg, std::optional<Credentials> const& creds)
         -> std::expected<std::unique_ptr<Profile>, std::string> {
         auto profile = std::make_unique<Profile>();
+        if (cfg.http3 && cfg.connect_udp && !cfg.plugin) {
+            auto api = load_http_datagrams(NX_INBOUND);
+            if (!api) return std::unexpected(std::move(api.error()));
+            profile->datagrams = *api;
+        }
         auto count = cfg.users.size() + creds.has_value();
         if (count) {
             if (!crypto::random_bytes(profile->key_)) return std::unexpected("cannot initialize HTTP credentials");

@@ -1,3 +1,5 @@
+module;
+#include "../../../include/nexus/protocol_http_datagram.h"
 module relay:http_h3_connect;
 import std;
 import :http_stream;
@@ -35,29 +37,15 @@ namespace relay::http_stream {
     inline constexpr std::size_t kH3StreamCapacity = 32;
     inline constexpr std::size_t kH3MaxDatagramQueue = 256;
 
-    inline auto build_connect_udp_path(std::string_view host, std::uint16_t port) -> std::optional<std::string> {
-        if (host.empty() || host.size() > 255 || host == "." || host == "..") return std::nullopt;
-        static constexpr char kHex[] = "0123456789ABCDEF";
-        std::string encoded;
-        encoded.reserve(host.size() * 3 + 32);
-        encoded += "/.well-known/masque/udp/";
-        for (unsigned char c : host) {
-            bool const unreserved = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
-                (c >= '0' && c <= '9') || c == '-' || c == '.' || c == '_' || c == '~';
-            if (unreserved) {
-                encoded.push_back(static_cast<char>(c));
-            } else if (c == ':') {
-                encoded.push_back('%');
-                encoded.push_back(kHex[(c >> 4) & 0x0fu]);
-                encoded.push_back(kHex[c & 0x0fu]);
-            } else {
-                return std::nullopt;
-            }
-        }
-        encoded.push_back('/');
-        encoded += std::to_string(port);
-        encoded.push_back('/');
-        return encoded;
+    inline auto datagram_fields(nx_http_datagram_headers const& message,
+                                std::span<h3::nghttp3_nv, NX_HTTP_DATAGRAM_FIELDS> scratch)
+        -> std::span<h3::nghttp3_nv const> {
+        if (!message.count || message.count > scratch.size()) return {};
+        auto fields = std::span(message.fields).first(message.count);
+        std::ranges::transform(fields, scratch.begin(), [](auto const& field) {
+            return h3_nv(view(field.name), view(field.value));
+        });
+        return scratch.first(fields.size());
     }
 
     struct H3ConnectStream : H3ByteStream {
@@ -84,6 +72,7 @@ namespace relay::http_stream {
         };
 
         std::deque<OutboundPacket> tx_dgrams;
+        nx_http_datagram_v1 const* datagrams = nullptr;
 
         using Base::Base;
         using Base::streams;
@@ -118,17 +107,16 @@ namespace relay::http_stream {
             } else {
                 auto* s = find(static_cast<std::int64_t>(id));
                 if (!s || !s->is_datagram || s->failed || s->closed || s->retired) return 0;
-                auto parsed = quic::parse_proxy_datagram(pkt, true);
-                if (!parsed) {
-                    fail(*s);
-                    return 0;
-                }
-                if (parsed->context_id == 0) {
-                    if (!s->rx_dgrams) s->rx_dgrams = std::make_unique<Stream::DatagramQueue>();
-                    if (s->rx_dgrams->size() >= kH3MaxDatagramQueue) return 0;
-                    s->rx_dgrams->emplace_back(parsed->payload.begin(), parsed->payload.end());
-                    changed();
-                }
+                if (!datagrams) return 0;
+                std::size_t offset = 0;
+                auto result = datagrams->decode(pkt.data(), pkt.size(), &offset);
+                if (result == 1) return 0;
+                if (result || offset > pkt.size()) { fail(*s); return 0; }
+                if (!s->rx_dgrams) s->rx_dgrams = std::make_unique<Stream::DatagramQueue>();
+                if (s->rx_dgrams->size() >= kH3MaxDatagramQueue) return 0;
+                auto payload = pkt.subspan(offset);
+                s->rx_dgrams->emplace_back(payload.begin(), payload.end());
+                changed();
                 return 0;
             }
         }
@@ -141,7 +129,7 @@ namespace relay::http_stream {
         }
         auto datagram_accepted() -> void { if (!tx_dgrams.empty()) { tx_dgrams.pop_front(); changed(); } }
         auto datagram_rejected() -> void { if (!tx_dgrams.empty()) { tx_dgrams.pop_front(); changed(); } }
-        auto datagram_budget() const noexcept -> std::size_t { return quic::max_udp_payload + 1; }
+        auto datagram_budget() const noexcept -> std::size_t { return quic::max_udp_payload + NX_HTTP_DATAGRAM_PREFIX; }
     };
 
     template<class Bundle, class Driver>
@@ -251,21 +239,33 @@ namespace relay::http_stream {
             }
         }
 
+        auto accept_datagrams() -> bool {
+            auto* stream = state();
+            auto* datagrams = bundle_.hooks.datagrams;
+            if (!stream || !datagrams) return false;
+            nx_http_datagram_headers reply;
+            if (datagrams->reply(&reply)) return false;
+            std::array<h3::nghttp3_nv, NX_HTTP_DATAGRAM_FIELDS> scratch;
+            auto fields = datagram_fields(reply, scratch);
+            if (fields.empty()) return false;
+            stream->is_datagram = true;
+            return respond(fields, true);
+        }
+
         auto send_datagram(std::span<std::uint8_t const> payload) -> bool {
             auto* s = state();
-            if (!s || !s->is_datagram || s->failed || s->closed || s->retired || bundle_.hooks.dead)
+            auto* datagrams = bundle_.hooks.datagrams;
+            if (!s || !s->is_datagram || !datagrams || s->failed || s->closed || s->retired || bundle_.hooks.dead ||
+                bundle_.hooks.tx_dgrams.size() >= kH3MaxDatagramQueue || payload.size() > quic::max_udp_payload)
                 return false;
-            if (bundle_.hooks.tx_dgrams.size() >= kH3MaxDatagramQueue || payload.size() > quic::max_udp_payload)
-                return false;
-            if constexpr (requires { bundle_.app.datagram_fits(static_cast<std::uint64_t>(id_), 1 + payload.size()); }) {
-                if (!bundle_.app.datagram_fits(static_cast<std::uint64_t>(id_), 1 + payload.size()))
-                    return false;
-            } else if (1 + payload.size() > bundle_.hooks.datagram_budget()) {
-                return false;
-            }
+            std::array<std::uint8_t, NX_HTTP_DATAGRAM_PREFIX> prefix;
+            auto prefix_size = datagrams->prefix(prefix.data(), payload.size());
+            if (!prefix_size || prefix_size > prefix.size()) return false;
+            auto size = prefix_size + payload.size();
+            if (!bundle_.app.datagram_fits(static_cast<std::uint64_t>(id_), size)) return false;
             std::vector<std::uint8_t> prefixed;
-            prefixed.reserve(1 + payload.size());
-            prefixed.push_back(0x00); // RFC 9298 context-id = 0
+            prefixed.reserve(size);
+            prefixed.insert(prefixed.end(), prefix.begin(), prefix.begin() + prefix_size);
             prefixed.insert(prefixed.end(), payload.begin(), payload.end());
             bundle_.hooks.tx_dgrams.push_back({id_, std::move(prefixed)});
             driver_.notify();

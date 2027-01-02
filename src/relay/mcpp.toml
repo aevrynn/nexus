@@ -107,7 +107,7 @@ http-connection-pool = { sources = ["http/http_connection_pool.cppm"] }
 http-h2-connection = { implies = ["http-connection-pool", "net-core/http2-client", "net-core/tls"], sources = ["http/http_h2_connection.cppm"] }
 http-h2-stream-io = { implies = ["net-core/http2-server"], sources = ["http/http_h2_stream_io.cppm"] }
 http-h3-stream-io = { sources = ["http/http_h3_stream_io.cppm"] }
-http-stream = { implies = ["http-h2-connection", "http-h3-stream-io", "tls-dial", "transport-workers", "lower-packet-stream", "quic-ech", "net-core/http2-client", "net-core/http3-client-profile", "net-core/http3-datagram", "net-core/http3-stream-table", "net-core/quic-shared-port", "net-core/quic-native-memory"], defines = ["NEXUS_HTTP_STREAM"], sources = [
+http-stream = { implies = ["protocols/masque-core", "http-h2-connection", "http-h3-stream-io", "tls-dial", "transport-workers", "lower-packet-stream", "quic-ech", "net-core/http2-client", "net-core/http3-client-profile", "net-core/http3-datagram", "net-core/http3-stream-table", "net-core/quic-shared-port", "net-core/quic-native-memory"], defines = ["NEXUS_HTTP_STREAM"], sources = [
     "http/http_stream.cppm", "http/http_stream.cpp", "http/http_h2_connect.cppm", "http/http_h3_connect.cppm",
     "http/http_h3_client.cppm", "http/http_outbound_common.cppm", "http/http_outbound_h3.cppm",
     "http/http_outbound_h2.cppm", "http/http_modern_outbound.cpp"
@@ -115,7 +115,7 @@ http-stream = { implies = ["http-h2-connection", "http-h3-stream-io", "tls-dial"
 naive = ["naive-outbound", "http-server", "protocols/naive"]
 http-server = { implies = ["http-stream", "quic-retry-inbound", "http-h2-stream-io"], defines = ["NEXUS_HTTP_SERVER"], sources = [
     "http/http_h2_server.cppm", "http/http_inbound_helpers.cppm", "http/http_modern_h1.cppm",
-    "http/modern_h3_connect_udp.cppm", "http/modern_h3_inbound.cppm", "http/http_modern_inbound.cpp"
+    "http/modern_h3_datagrams.cppm", "http/modern_h3_inbound.cppm", "http/http_modern_inbound.cpp"
 ] }
 mesh-outbound = { implies = ["plugin-ip"], sources = ["endpoints/mesh_outbound.cpp"] }
 dns-response = { implies = ["dns-group-core/dns-response", "app-config/dns-response"], defines = ["NEXUS_DNS_RESPONSE"], sources = ["dns/dns_response_transport.cpp", "dns/dns_response_program.cpp"] }

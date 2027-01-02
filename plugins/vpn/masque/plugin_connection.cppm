@@ -176,10 +176,11 @@ export namespace plugin::masque {
             auto const& config = self.config_;
             if (self.stopped_ || config.server || config.ip == bool(target) || (config.ip && self.withdrawing_))
                 return NX_QUIC_ERROR;
-            std::optional<std::string> path;
+            std::array<char, 800> path_storage;
+            std::string_view path;
             if (target) {
-                path = udp_path(config.keys, *target);
-                if (!path) return NX_QUIC_ERROR;
+                path = write_udp_path(config.keys, *target, path_storage);
+                if (path.empty()) return NX_QUIC_ERROR;
             }
             auto* handle = self.port_.open(self.port_.context, NX_QUIC_HTTP);
             if (!handle) return NX_QUIC_BLOCKED;
@@ -192,7 +193,7 @@ export namespace plugin::masque {
             } else {
                 stream->link = std::make_unique<Link>(config, self.port_, id, stream->flow.generation, config.scope);
             }
-            return self.outbound(*stream, target ? *path : config.path);
+            return self.outbound(*stream, target ? path : std::string_view(config.path));
         }
 
         auto headers(this Connection& self, nx_quic_stream& handle, std::span<nx_h3_field const> fields,

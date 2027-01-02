@@ -1,10 +1,12 @@
 module;
 #include "../../../include/nexus/protocol_http.h"
+#include "../../../include/nexus/protocol_http_datagram.h"
 module relay:http_h3_client;
 import std;
 import :http_h3_stream_io;
 import :http_stream;
 import :http_buffers;
+import relay.plugin;
 import http2.headers;
 import :http_h3_connect;
 import quic.http3_client_profile;
@@ -16,6 +18,7 @@ import quic.datagram_port;
 import quic.datagram_session;
 import quic.ech_config;
 import net.datagram_driver;
+import net.datagram_frame;
 import net.udp_connect;
 import net.udp_rebind;
 import platform.socket_options;
@@ -352,26 +355,27 @@ namespace relay::http_stream {
             co_return std::nullopt;
         }
 
-        auto open_connect_udp(std::string_view proxy_authority, std::string_view target_host,
-                              std::uint16_t target_port, std::string_view auth_header,
-                              H3Clock::time_point deadline)
+        auto open_datagrams(std::string_view authority, net::ProxyAddress const& target,
+                            Profile const& profile, H3Clock::time_point deadline)
             -> capy::task<std::optional<std::unique_ptr<StreamHandle>>> {
-            auto path = build_connect_udp_path(target_host, target_port);
-            if (!path) co_return std::nullopt;
+            auto* datagrams = profile.datagrams;
+            if (!datagrams) co_return std::nullopt;
+            nx_destination destination{.network = NX_UDP,
+                .family = static_cast<std::uint8_t>(target.family == net::ProxyAddressFamily::ipv4 ? 4 :
+                    target.family == net::ProxyAddressFamily::ipv6 ? 6 : 0),
+                .length = target.length, .port = target.port};
+            std::copy_n(target.bytes.begin(), target.length, destination.host);
+            nx_http_datagram_headers message;
+            if (datagrams->request(plugin::host_services(), &destination, text(authority), text(profile.authorization()), &message))
+                co_return std::nullopt;
+            std::array<h3::nghttp3_nv, NX_HTTP_DATAGRAM_FIELDS> scratch;
+            auto fields = datagram_fields(message, scratch);
+            if (fields.empty()) co_return std::nullopt;
             auto handle = co_await open_stream_handle(true, deadline);
             if (!handle) co_return std::nullopt;
             auto id = handle->id();
-            std::array<h3::nghttp3_nv, 7> fields{
-                h3_nv(":method", "CONNECT"),
-                h3_nv(":protocol", "connect-udp"),
-                h3_nv(":scheme", "https"),
-                h3_nv(":authority", proxy_authority),
-                h3_nv(":path", *path),
-                h3_nv("capsule-protocol", "?1"),
-            };
-            if (!auth_header.empty()) fields.back() = h3_nv("proxy-authorization", auth_header);
-            auto count = fields.size() - auth_header.empty();
-            if (factory_.bundle->app.h3().request(id, std::span(fields).first(count), true)) {
+            factory_.bundle->hooks.datagrams = datagrams;
+            if (factory_.bundle->app.h3().request(id, fields, true)) {
                 if (factory_.bundle->app.h3().terminal_error()) factory_.bundle->app.request_stop();
                 co_return std::nullopt;
             }
@@ -380,7 +384,8 @@ namespace relay::http_stream {
                 auto* cur = factory_.bundle->hooks.find(id);
                 if (!cur || cur->failed || cur->retired) co_return std::nullopt;
                 if (cur->complete) {
-                    if (Input(cur->headers, 3, cur->remote_end).message.status != 200) co_return std::nullopt;
+                    auto response = Input(cur->headers, 3, cur->remote_end);
+                    if (datagrams->accept(&response.message)) co_return std::nullopt;
                     co_return std::move(handle);
                 }
                 if (cur->closed) co_return std::nullopt;

@@ -1,5 +1,6 @@
 module;
 #include "../../../include/nexus/protocol_http.h"
+#include "../../../include/nexus/protocol_http_datagram.h"
 module relay:http_stream;
 import std;
 import :http_buffers;
@@ -53,6 +54,7 @@ namespace relay::http_stream {
         [[nodiscard]] auto bucket(this Profile const& self, Tag const& tag) noexcept -> std::size_t;
         friend class Channel;
     public:
+        nx_http_datagram_v1 const* datagrams = nullptr;
         nx_http_plan plan{.fields = 1, .reused_open_ms = 3000, .handshake_ms = 10000,
                           .io_ms = 300000, .close_ms = 30000, .pool_idle_ms = 120000};
         Profile() = default;

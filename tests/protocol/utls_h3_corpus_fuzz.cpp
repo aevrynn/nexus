@@ -1,6 +1,8 @@
 // Deterministic uTLS ClientHello & RFC 9297/9298 HTTP/3 Datagram / CONNECT-UDP corpus fuzz suite.
+#include <nexus/protocol_http_datagram.h>
 import std;
-import quic.connect_udp_target;
+import relay.module_loader;
+import relay.plugin;
 import quic.h3_datagram;
 import tls.fingerprint;
 import tls.hello;
@@ -62,6 +64,17 @@ namespace {
     }
 
     auto fuzz_h3_datagram_and_connect_udp(Rng& rng) -> bool {
+        auto module = relay::module_descriptor("masque", NX_INBOUND | NX_OUTBOUND);
+        if (!module) return false;
+        auto* api = nx_protocol_http_datagram(*module);
+        if (!nx_http_datagram_valid(api)) return false;
+        auto target = [&](std::string_view path) -> std::optional<nx_destination> {
+            nx_http_message request{.method = {"CONNECT", 7}, .target = {path.data(), path.size()},
+                                    .protocol = {"connect-udp", 11}, .version = 3};
+            nx_destination destination{};
+            if (api->target(relay::plugin::host_services(), &request, &destination) != 1) return {};
+            return destination;
+        };
         // Roundtrip valid stream IDs (client-initiated bidi: multiples of 4) and reject non-multiples.
         std::array<std::uint8_t, 16> prefix{};
         for (std::uint64_t sid : {0ull, 4ull, 64ull, 16380ull, (1ull << 30) * 4}) {
@@ -76,24 +89,31 @@ namespace {
         // Reject oversized context-0 UDP payload (> 65527).
         std::vector<std::uint8_t> huge_udp(quic::max_udp_payload + 2, 0xab);
         huge_udp[0] = 0x00; // context_id = 0
-        if (quic::parse_proxy_datagram(huge_udp, true).has_value()) return false;
+        std::size_t offset = 0;
+        if (api->decode(huge_udp.data(), huge_udp.size(), &offset) != -1) return false;
         // Non-zero context ID is opaque extension and allowed to pass intact.
         huge_udp[0] = 0x01;
-        if (!quic::parse_proxy_datagram(huge_udp, true).has_value()) return false;
+        if (api->decode(huge_udp.data(), huge_udp.size(), &offset) != 1) return false;
 
         std::vector<std::uint8_t> dgram;
         for (int i = 0; i < 512; ++i) {
             dgram.resize(static_cast<std::size_t>(rng.next() % 256));
             rng.fill(dgram);
             (void)quic::parse_http3_datagram(dgram);
-            (void)quic::parse_proxy_datagram(dgram, (i & 1) == 0);
+            (void)api->decode(dgram.data(), dgram.size(), &offset);
         }
 
         // RFC 9298 /.well-known/masque/udp/{host}/{port}/ corpus.
-        auto ok_v4 = quic::parse_well_known_udp_target("/.well-known/masque/udp/192.0.2.1/443/");
-        if (!ok_v4 || ok_v4->host != "192.0.2.1" || ok_v4->port != 443) return false;
-        auto ok_v6 = quic::parse_well_known_udp_target("/.well-known/masque/udp/2001%3Adb8%3A%3A1/53/");
-        if (!ok_v6 || ok_v6->port != 53) return false;
+        auto ok_v4 = target("/.well-known/masque/udp/192.0.2.1/443/");
+        if (!ok_v4 || ok_v4->family != 4 || ok_v4->port != 443 || ok_v4->host[0] != 192 || ok_v4->host[3] != 1) return false;
+        auto ok_v6 = target("/.well-known/masque/udp/2001%3Adb8%3A%3A1/53/");
+        if (!ok_v6 || ok_v6->family != 6 || ok_v6->port != 53) return false;
+        nx_http_datagram_headers request;
+        if (api->request(relay::plugin::host_services(), &*ok_v6, {"test", 4}, {}, &request)) return false;
+        auto path = request.fields[4].value;
+        auto roundtrip = target({path.data, path.size});
+        if (!roundtrip || roundtrip->family != 6 || roundtrip->port != 53 ||
+            !std::equal(ok_v6->host, ok_v6->host + 16, roundtrip->host)) return false;
 
         std::array<std::string_view, 11> const bad_paths{
             "",
@@ -109,13 +129,13 @@ namespace {
             std::string_view("/.well-known/masque/udp/a\0b/443/", 33),
         };
         for (auto p : bad_paths) {
-            if (quic::parse_well_known_udp_target(p).has_value()) return false;
+            if (target(p).has_value()) return false;
         }
         for (int i = 0; i < 256; ++i) {
             std::string mutated("/.well-known/masque/udp/");
             std::size_t n = static_cast<std::size_t>(rng.next() % 64);
             for (std::size_t j = 0; j < n; ++j) mutated.push_back(static_cast<char>(rng.next() & 0xff));
-            (void)quic::parse_well_known_udp_target(mutated);
+            (void)target(mutated);
         }
         return true;
     }

@@ -162,8 +162,8 @@ export namespace plugin::masque {
         return target;
     }
 
-    [[nodiscard]] inline auto udp_path(nx_key_services_v1 const& keys, nx_destination const& target)
-        -> std::optional<std::string> {
+    [[nodiscard]] inline auto write_udp_path(nx_key_services_v1 const& keys, nx_destination const& target,
+                                             std::span<char> output) noexcept -> std::string_view {
         if (target.network != NX_UDP || !target.port || !target.length) return {};
         std::array<char, 46> scratch;
         std::string_view host(reinterpret_cast<char const*>(target.host), target.length);
@@ -176,18 +176,21 @@ export namespace plugin::masque {
         if (host == "." || host == "..") return {};
         std::array<char, 5> digits;
         auto port = std::to_chars(digits.data(), digits.data() + digits.size(), target.port);
-        std::string path;
-        path.reserve(udp_base.size() + host.size() + (port.ptr - digits.data()) + 2 + std::ranges::count(host, ':') * 2);
-        path.append(udp_base);
+        auto required = udp_base.size() + host.size() + (port.ptr - digits.data()) + 2 + std::ranges::count(host, ':') * 2;
+        if (output.size() < static_cast<std::size_t>(required)) return {};
+        auto* current = std::ranges::copy(udp_base, output.data()).out;
         for (char ch : host) {
-            if (alnum(ch) || std::string_view("-._~").contains(ch)) path.push_back(ch);
-            else if (ch == ':') path.append("%3A");
-            else return {};
+            if (alnum(ch) || std::string_view("-._~").contains(ch)) *current++ = ch;
+            else if (ch == ':') {
+                *current++ = '%';
+                *current++ = '3';
+                *current++ = 'A';
+            } else return {};
         }
-        path.push_back('/');
-        path.append(digits.data(), port.ptr);
-        path.push_back('/');
-        return path;
+        *current++ = '/';
+        current = std::copy(digits.data(), port.ptr, current);
+        *current++ = '/';
+        return {output.data(), current};
     }
 
     [[nodiscard]] inline auto capsule_enabled(std::string_view value) noexcept -> bool {

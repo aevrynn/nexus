@@ -1,10 +1,12 @@
 module;
 #include "../../../include/nexus/protocol_http.h"
+#include "../../../include/nexus/protocol_http_datagram.h"
 module relay:modern_h3_inbound;
 import std;
 import :http_h3_stream_io;
 import relay.principal_limits;
 import relay.session_quota;
+import relay.plugin;
 import functional;
 import :http_stream;
 import http2.headers;
@@ -36,7 +38,7 @@ import :relay_pool;
 import :internal_decls;
 import :server_interface;
 import :http_inbound_helpers;
-import :modern_h3_connect_udp;
+import :modern_h3_datagrams;
 import :quic_retry_inbound;
 
 namespace relay {
@@ -67,6 +69,7 @@ namespace relay {
                   tls(dynamic_credential ? *dynamic_credential : *owner.credential_, owner.alpn_),
                   hooks(reg, handle, owner.driver_.changed()), memory(owner.transport_.native_bytes),
                   app(tls, hooks, true, memory.http3(), owner.transport_.enable_datagrams), session(tls, app, owner.local_) {
+                hooks.datagrams = owner.http_->datagrams;
                 owner.server_.attach_session(parent, std::move(lease));
                 parent.relaying = true;
                 parent.datagram_source = traffic_endpoint(peer);
@@ -114,7 +117,6 @@ namespace relay {
         // A drained listener can be restarted with fresh transport
         // resources while preserving the bound authentication profile.
         std::shared_ptr<http_stream::Profile const> http_;
-        bool connect_udp_;
         corosio::udp_socket socket_;
         Endpoint local_;
         Factory factory_{*this};
@@ -124,10 +126,10 @@ namespace relay {
 
         ModernHttp3Inbound(Server& s, std::optional<tls::ServerCredential> cred,
                            std::shared_ptr<tls::AtomicServerCredential> atomic_cred, std::string alpn,
-                           quic::TransportOptions opts, std::shared_ptr<http_stream::Profile const> http, bool connect_udp)
+                           quic::TransportOptions opts, std::shared_ptr<http_stream::Profile const> http)
             : server_(s), context_(s.executor_context()), credential_(std::move(cred)),
               atomic_credential_(std::move(atomic_cred)), alpn_(alpn.empty() ? "h3" : std::move(alpn)),
-              transport_(opts), http_(std::move(http)), connect_udp_(connect_udp), socket_(context_) {}
+              transport_(opts), http_(std::move(http)), socket_(context_) {}
 
         auto clone_fresh() -> std::unique_ptr<ModernHttp3Inbound, void(*)(ModernHttp3Inbound*)> {
             std::optional<tls::ServerCredential> cred;
@@ -137,7 +139,7 @@ namespace relay {
                 cred.emplace(std::move(*cloned));
             }
             auto fresh = std::make_unique<ModernHttp3Inbound>(server_, std::move(cred), atomic_credential_,
-                                                              alpn_, transport_, http_, connect_udp_);
+                                                              alpn_, transport_, http_);
             return {fresh.release(), +[](ModernHttp3Inbound* ptr) noexcept { delete ptr; }};
         }
 
@@ -149,13 +151,14 @@ namespace relay {
             auto const& policy = bundle.parent.route_snapshot ? bundle.parent.route_snapshot->matcher : server_.routing_policy();
             http_stream::Input request(state->headers, 3, state->remote_end);
             auto other = [&](std::optional<std::string_view> user, Clock::time_point until) -> capy::task<> {
-                auto const& m = request.message;
-                if (connect_udp_ && http_stream::view(m.method) == "CONNECT" &&
-                    http_stream::view(m.protocol) == "connect-udp") {
-                    co_await http_inbound::serve_connect_udp_stream(server_, bundle.parent, context_, h,
-                        http_stream::view(m.target), user, until);
+                nx_destination destination{};
+                auto result = http_->datagrams
+                    ? http_->datagrams->target(plugin::host_services(), &request.message, &destination) : 0;
+                if (result == 1) {
+                    co_await http_inbound::serve_datagram_stream(server_, bundle.parent, context_, h,
+                        destination, user, until);
                 } else {
-                    co_await http_inbound::send_h3_status(h, "501", until);
+                    co_await http_inbound::send_h3_status(h, result ? "400" : "501", until);
                 }
             };
             co_await http_inbound::serve_request(bundle.parent, context_, policy, h, *http_, request,
