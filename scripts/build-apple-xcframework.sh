@@ -40,7 +40,7 @@ if [ "$DRY_RUN" -eq 1 ]; then
     mode=""
     if [ "$OFFLINE" -eq 1 ]; then mode=" --offline"; fi
     echo "[dry-run] step 1: (cd mcpp/darwin-arm64 && mcpp${mode} build --target aarch64-macos --release --strict nexus-core-apple)"
-    echo "[dry-run] step 2: (cd mcpp/ios-arm64 && mcpp${mode} build --target aarch64-ios --release --strict nexus-core-ios)"
+    echo "[dry-run] step 2: (cd mcpp/ios-arm64 && SDKROOT=\$(xcrun --sdk iphoneos --show-sdk-path) mcpp${mode} build --target aarch64-ios --release --strict nexus-core-ios)"
     echo "[dry-run] step 3: verify exported nexus_core_* C ABI symbols and system-only dylib install names"
     echo "[dry-run] step 4: stage macOS (Versions/A) & iOS NexusCoreC.framework bundles with $HEADER"
     echo "[dry-run] step 5: xcodebuild -create-xcframework -> $OUT_DIR/NexusCore.xcframework"
@@ -70,7 +70,8 @@ build_dylib() {
 }
 
 MACOS_DYLIB="$(build_dylib "$ROOT/mcpp/darwin-arm64" aarch64-macos nexus-core-apple)"
-IOS_DYLIB="$(build_dylib "$ROOT/mcpp/ios-arm64" aarch64-ios nexus-core-ios)"
+IOS_SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+IOS_DYLIB="$(SDKROOT="$IOS_SDK" build_dylib "$ROOT/mcpp/ios-arm64" aarch64-ios nexus-core-ios)"
 
 verify_dylib() {
     local dylib="$1"

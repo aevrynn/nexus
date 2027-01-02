@@ -4,7 +4,7 @@
   SIGHUP reload hard drain grace with active long-lived idle TCP session
   Traffic reject method="default" (no-drop) vs method="drop"
   Direct TLS ClientHello record fragmentation (wire verified) + tcp-prefix +
-        top-level certificate CA + unified certificate-sha256 (HTTP CONNECT TLS) + live UDP SNTPv4
+        top-level certificate CA + unified certificate-sha256 (HTTP CONNECT TLS)
 """
 
 import contextlib
@@ -23,8 +23,7 @@ import urllib.error
 import urllib.request
 
 from control_ws import subscribe
-from e2e_harness import (core_binary, exact, free_port, line, make_cert, ntp_reply,
-                         tcp_echo, tcp_responder, tools_binary, udp_responders)
+from e2e_harness import core_binary, exact, free_port, line, make_cert, tcp_echo, tcp_responder, tools_binary
 
 
 def http_get(port: int, path: str, token: str, timeout: float = 3.0) -> tuple[int, str]:
@@ -153,15 +152,6 @@ def run_all() -> None:
         der = subprocess.check_output(["openssl", "x509", "-in", str(cert_file), "-outform", "DER"])
         cert_sha256 = hashlib.sha256(der).hexdigest()
         echo, echo_prefix, echo_pin = (peers.enter_context(tcp_echo()) for _ in range(3))
-        ntp_requests = 0
-
-        def respond_ntp(packet, addr):
-            nonlocal ntp_requests
-            assert packet[0] == 0x23
-            ntp_requests += 1
-            return ntp_reply(packet, addr, offset_ms=250)
-
-        sntp = peers.enter_context(udp_responders(ntp=respond_ntp))["ntp"]
         frag_tls = FragmentInspectingTlsServer(cert_file, key_file)
         frag_port = peers.enter_context(tcp_responder(frag_tls))
         https_proxy = peers.enter_context(tcp_responder(HttpsConnectProxyServer(cert_file, key_file)))
@@ -175,7 +165,6 @@ def run_all() -> None:
 shutdown-grace-ms 400
 log {{ level "warn"; ring-level "trace"; ring-capacity 512; }}
 certificate {{ ca-file "{cert_file}"; }}
-ntp {{ server host="127.0.0.1" port={sntp}; interval-ms 60000; timeout-ms 1500; }}
 control socket="{ctrl_sock}" http-listen="127.0.0.1:{http_port}" bearer-token-file="{token_file}" metrics=#true
 inbounds {{
   inbound "socks" type="socks5" {{ listen host="127.0.0.1" port={port_val}; authentication "none"; }}
@@ -223,28 +212,26 @@ routing {{
             assert f"listening on 127.0.0.1:{socks_port}" in line(proc)
             assert http_get(http_port, "/v1/health", token)[0] == 200
 
-            # verify /v1/logs backlog has info logs (including ntp synced) even though stderr level=warn
+            # The REST backlog retains info logs even with stderr at warn.
             code, body = http_get(http_port, "/v1/logs?limit=64", token)
             assert code == 200, f"/v1/logs failed: {code} {body}"
             logs_obj = json.loads(body)
             msgs = [e["message"] for e in logs_obj["entries"]]
             assert any("proxy started" in m for m in msgs), f"missing startup info log in ring: {msgs}"
-            assert ntp_requests >= 1, "mock SNTP server was not queried"
-            assert any("ntp synced" in m and "stratum=2" in m for m in msgs), f"missing ntp synced log: {msgs}"
             code, body = http_get(http_port, "/v1/logs?tail=1&limit=1", token)
             tail = json.loads(body)
             assert code == 200 and len(tail["entries"]) == 1
             assert tail["entries"][0]["seq"] == tail["latest_seq"] >= logs_obj["latest_seq"]
             code, body = http_get(http_port, "/v1/logs?since=0&limit=1", token)
             assert code == 200 and json.loads(body)["entries"] == logs_obj["entries"][:1]
-            print("[PASS] log-ring captures info/trace while stderr=warn + live SNTPv4 sync")
+            print("[PASS] log-ring captures info/trace while stderr=warn")
 
             # CLI control logs check
             cli_logs = subprocess.run(
-                [tools, "control", str(ctrl_sock), "logs", "--level", "info", "--search", "ntp", "--limit", "16"],
+                [tools, "control", str(ctrl_sock), "logs", "--level", "info", "--search", "proxy started", "--limit", "16"],
                 capture_output=True, text=True, check=True, timeout=5,
             )
-            assert "ntp synced" in cli_logs.stdout, f"CLI control logs missing ntp synced: {cli_logs.stdout}"
+            assert "proxy started" in cli_logs.stdout, f"CLI control logs missing startup: {cli_logs.stdout}"
 
             with subscribe(http_port, {"Authorization": f"Bearer {token}"}, "logs") as log:
                 assert log() == logs_obj["entries"][0]

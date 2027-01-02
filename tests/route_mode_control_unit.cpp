@@ -340,7 +340,7 @@ routing {{ final "up"; }})kdl", pw_file.string());
         expect(status && status->contains("listener=0 port=1081 active=2 upload=0 ") &&
             status->contains("listener=1 port=0 active=1 upload=42 "), "endpoint totals stay separate");
         auto mixed = cli::run_detail::build_control_api_snapshot(active_listeners, running, 1, names, nullptr, nullptr, ops, ctrl,
-            nullptr, control_api::SnapshotFields::listeners | control_api::SnapshotFields::connections, {}, retired_tcp, {}, {}, nullptr, nullptr, endpoint->get());
+            nullptr, control_api::SnapshotFields::listeners | control_api::SnapshotFields::connections, {}, retired_tcp, {}, {}, nullptr, endpoint->get());
         expect(mixed.listeners.size() == 1 && mixed.listeners[0].active_sessions == 2 && mixed.listeners[0].upload_bytes == 0 &&
             mixed.endpoint_traffic && mixed.endpoint_traffic->active_sessions == 1 && mixed.endpoint_traffic->upload_bytes == 42 &&
             mixed.connections.size() == 3 && mixed.connections.back().listener == 1, "HTTP endpoint without double counting");
