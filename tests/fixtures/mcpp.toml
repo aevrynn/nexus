@@ -294,7 +294,7 @@ required_features = ["quic-tls", "test-bins"]
 [targets.packet-stream-socket]
 kind = "bin"
 main = "../packet_stream_socket.cpp"
-required_features = ["vless", "packet-stream-socket", "test-bins"]
+required_features = ["vless", "anytls", "packet-stream-socket", "test-bins"]
 
 [targets.datagram-driver-empty]
 kind = "bin"

@@ -13,7 +13,6 @@ import relay;
 import relay.stream_relay;
 import relay.tun_tcp_resets;
 import socks5;
-import uot;
 import rules;
 import net.udp_dial;
 import net.datagram_frame;

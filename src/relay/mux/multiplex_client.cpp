@@ -276,9 +276,8 @@ namespace relay::multiplex {
             if (self.ensure_packet_fallback()) return self.packet_fallback_->packet_transport();
             auto const& profile = self.worker_.profile;
             if (!profile.udp) return {};
-            if (profile.decorator) return {net::PacketTransportKind::framed, profile.decorator->transport.framing(), false};
-            return {net::PacketTransportKind::framed, profile.handle->framing(),
-                    (profile.api().requirements & NX_MULTIPLEX_UOT) != 0};
+            if (profile.decorator) return {net::PacketTransportKind::framed, profile.decorator->transport.framing()};
+            return {net::PacketTransportKind::framed, profile.handle->framing(), profile.handle->preface};
         }
 
         auto connect_packets(this Tunnel& self, net::ProxyAddress peer, Time deadline) -> capy::task<Result> {

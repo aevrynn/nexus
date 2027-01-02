@@ -38,7 +38,6 @@ import :stream_admission;
 import :packet_routing;
 #endif
 #ifdef MCPP_FEATURE_STREAM_DATAGRAMS
-import uot;
 import :stream_datagrams;
 #endif
 
@@ -215,20 +214,18 @@ namespace relay {
             auto framing = transport.framing;
             net::ProxyAddress destination;
             std::span<std::uint8_t const> initial;
-            std::array<std::uint8_t, 260> bytes;
-            if (transport.needs_uot_request) {
-                uot::RequestDecoder decoder;
+            std::array<std::uint8_t, net::PacketPreface::capacity> bytes;
+            if (transport.preface) {
+                net::PacketPreface decoder;
                 for (;;) {
                     auto n = co_await incoming.read(bytes, Clock::now() + std::chrono::seconds(300));
                     if (!n || !*n || *n > bytes.size() || session.closed) co_return;
-                    auto received = std::span(bytes).first(*n);
-                    auto fed = decoder.feed(received);
-                    if (fed.status == uot::Status::incomplete) continue;
-                    auto request = decoder.request();
-                    if (fed.status != uot::Status::accepted || !request || fed.consumed > *n) co_return;
-                    framing = {net::AddressWire::uot, request->connected, false};
-                    destination = request->destination;
-                    initial = received.subspan(fed.consumed);
+                    initial = std::span(bytes).first(*n);
+                    auto status = decoder.read(*transport.preface, initial);
+                    if (status == net::DatagramStatus::incomplete) continue;
+                    if (status != net::DatagramStatus::accepted) co_return;
+                    framing.connected = decoder.connected;
+                    destination = decoder.address;
                     break;
                 }
             }

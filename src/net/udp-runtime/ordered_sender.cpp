@@ -6,7 +6,6 @@ import relay;
 import net.udp_runtime.listener;
 import net.udp_authorization;
 import net.datagram_frame;
-import uot;
 import net.packet_channel;
 import capy;
 import corosio;
@@ -308,9 +307,10 @@ namespace relay::udp_runtime {
                 slot.channel = std::make_unique<net::PacketChannel<PacketTunnel>>(*slot.tunnel, slot.transport);
                 if (!slot.channel->active()) co_return false;
             } else if(slot.transport.kind==net::PacketTransportKind::framed) {
-                if(slot.transport.needs_uot_request) {
-                    auto request=uot::encode_request({false,address(slot.target)});
-                    if(!request || !co_await slot.tunnel->send(*request))co_return false;
+                if(slot.transport.preface) {
+                    net::PacketPreface preface;
+                    auto request = preface.write(*slot.transport.preface, address(slot.target), false);
+                    if(request.empty() || !co_await slot.tunnel->send(request))co_return false;
                 }
             } else co_return false;
             if(stopped_ || slot.closed || Clock::now()>=deadline)co_return false;

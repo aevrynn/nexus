@@ -6,6 +6,7 @@ export module plugin.anytls;
 import std;
 import plugin.anytls.config;
 import plugin.anytls.session;
+import plugin.sdk.uot_preface;
 
 namespace anytls {
     auto session(void* state) noexcept -> Session& { return *static_cast<Session*>(state); }
@@ -36,7 +37,7 @@ namespace anytls {
     constexpr nx_multiplex_v1 factory{
         .version = NX_MULTIPLEX_ABI,
         .size = sizeof(nx_multiplex_v1),
-        .requirements = NX_MULTIPLEX_TLS | NX_MULTIPLEX_UOT,
+        .requirements = NX_MULTIPLEX_TLS,
         .prepare = [](nx_host_v1 const* host, std::uint32_t role, nx_options_v1 const* options,
                       nx_multiplex_policy* policy) noexcept -> void* {
             return create([&] { return prepare(host, role, options, policy); });
@@ -93,7 +94,9 @@ namespace anytls {
         }
     };
 
-    constexpr nx_extension extensions[] = {{NX_MULTIPLEX_EXTENSION, &factory}};
+    constexpr nx_extension extensions[]{
+        {NX_MULTIPLEX_EXTENSION, &factory}, {NX_PACKET_PREFACE_EXTENSION, &nexus::uot::preface}
+    };
     constexpr nx_protocol_v4 descriptor{
         .version = NX_PROTOCOL_ABI, .size = sizeof(nx_protocol_v4),
         .capabilities = NX_INBOUND | NX_OUTBOUND | NX_DATAGRAMS | NX_HOST_AUTH,

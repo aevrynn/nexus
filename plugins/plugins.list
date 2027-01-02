@@ -1,4 +1,4 @@
-proxy/anytls anytls
+proxy/anytls anytls plugin.sdk.uot_preface
 service/derp derp-server plugin.sdk.box plugin.sdk.stun plugin.sdk.bytes
 transport/finalmask finalmask plugin.sdk.bytes plugin.sdk.flat_hash_map plugin.sdk.swiss_group
 transport/grpc grpc
@@ -11,7 +11,7 @@ vpn/netbird netbird plugin.sdk.box plugin.sdk.stun plugin.sdk.bytes
 vpn/openconnect openconnect plugin.sdk.bytes
 vpn/openvpn openvpn plugin.sdk.bytes
 transport/reality reality plugin.sdk.bytes plugin.sdk.flat_hash_map plugin.sdk.swiss_group
-proxy/shadowsocks ss2022-client
+proxy/shadowsocks ss2022-client plugin.sdk.uot_preface
 proxy/shadowtls shadowtls
 transport/smux smux plugin.sdk.sing_mux plugin.sdk.flat_hash_map plugin.sdk.swiss_group
 proxy/snell snell argon2

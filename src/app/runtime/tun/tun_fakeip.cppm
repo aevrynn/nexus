@@ -19,7 +19,6 @@ import sniff.udp_quic;
 import socks5;
 import udp;
 import udp.route;
-import uot;
 import utility;
 
 export namespace cli::tun_enabled {
@@ -315,9 +314,10 @@ export namespace cli::tun_enabled {
                     });
                     bool connected = (co_await flow->tunnel->connect(flow->proxy_target, deadline)) == relay::PacketConnectResult::connected &&
                         Clock::now() < deadline && !flow->session.closed && !host.stop_flag.load(std::memory_order_acquire);
-                    if (connected && flow->needs_uot_request) {
-                        auto req = uot::encode_request({false, flow->proxy_target});
-                        connected = req && (co_await flow->tunnel->send(*req)) && Clock::now() < deadline && !flow->session.closed;
+                    if (connected && flow->preface) {
+                        net::PacketPreface preface;
+                        auto req = preface.write(*flow->preface, flow->proxy_target, false);
+                        connected = !req.empty() && (co_await flow->tunnel->send(req)) && Clock::now() < deadline && !flow->session.closed;
                     }
                     if (connected) {
                         if (flow->enqueue(flow->proxy_target, payload, received + std::chrono::seconds(10)) &&

@@ -6,7 +6,7 @@ import plugin.vless.datagram;
 import plugin.vless.association;
 import net.packet_stream_socket;
 import net.unified_datagram;
-import uot;
+import plugin.sdk.uot_preface;
 import capy;
 import corosio;
 #include "protocol/xudp_fixture.hpp"
@@ -44,11 +44,14 @@ auto exercise(io::io_context& context,bool ipv6,unsigned mode,bool& ok) -> capy:
     io::endpoint peer=ipv6 ? io::endpoint(io::ipv6_address::loopback(),443) : io::endpoint(io::ipv4_address::loopback(),443);
     auto target=peer_address(peer);
     net::DatagramFraming framing{net::AddressWire::uot,mode==1,mode==2};
-    auto transport = mode == 3 ? x::transport() : net::PacketTransport{net::PacketTransportKind::framed,framing,mode==0};
+    auto transport = mode == 3 ? x::transport() :
+        net::PacketTransport{net::PacketTransportKind::framed, framing, mode == 0 ? &nexus::uot::preface : nullptr};
     if(!socket.attach(stream,transport,peer) || !co_await socket.prepare(Clock::now()+1s))co_return;
     if(mode==0) {
-        auto request=uot::parse_request(stream.output);
-        if(request.status!=net::DatagramStatus::accepted || request.request.connected || request.request.destination!=target)co_return;
+        net::PacketPreface decoder;
+        auto bytes=std::span<std::uint8_t const>(stream.output);
+        auto request=decoder.read(nexus::uot::preface, bytes);
+        if(request!=net::DatagramStatus::accepted || decoder.connected || decoder.address!=target || !bytes.empty())co_return;
         stream.output.clear();
     }
     std::array<std::uint8_t,4> payload{0,1,2,255};
@@ -172,7 +175,7 @@ auto concurrent(io::io_context& context,bool& ok) -> capy::task<> {
 
 auto deadline(io::io_context& context,bool& ok) -> capy::task<> {
     Stream stream;stream.hold=true;Socket socket(context);io::endpoint peer(io::ipv4_address::loopback(),443);
-    if(!socket.attach(stream,{net::PacketTransportKind::framed,{},true},peer))co_return;
+    if(!socket.attach(stream,{net::PacketTransportKind::framed,{},&nexus::uot::preface},peer))co_return;
     auto started=Clock::now();auto result=co_await socket.prepare(started+60ms);auto elapsed=Clock::now()-started;
     ok=!result && stream.canceled && elapsed>=45ms && elapsed<500ms;
 }

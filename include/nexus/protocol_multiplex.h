@@ -11,7 +11,6 @@ extern "C" {
 #define NX_MULTIPLEX_EXTENSION "nexus.multiplex"
 #define NX_MULTIPLEX_ABI 1u
 #define NX_MULTIPLEX_TLS 1u
-#define NX_MULTIPLEX_UOT 2u
 #define NX_MULTIPLEX_SERIAL_DIAL 4u
 #define NX_MULTIPLEX_READY 1u
 #define NX_MULTIPLEX_AVAILABLE 2u
@@ -124,7 +123,7 @@ NX_SDK_INLINE const nx_multiplex_v1 *nx_protocol_multiplex(const nx_protocol_v4 
 
 NX_SDK_INLINE int nx_multiplex_valid(const nx_multiplex_v1 *m, uint32_t role) {
     return m && m->version == NX_MULTIPLEX_ABI && m->size >= offsetof(nx_multiplex_v1, flushed) &&
-        !(m->requirements & ~(NX_MULTIPLEX_TLS | NX_MULTIPLEX_UOT | NX_MULTIPLEX_SERIAL_DIAL)) &&
+        !(m->requirements & ~(NX_MULTIPLEX_TLS | NX_MULTIPLEX_SERIAL_DIAL)) &&
         m->worker && m->destroy_worker && m->create && m->destroy &&
         m->poll && m->feed && m->commit && m->read && m->write && m->finish &&
         m->cancel && m->release && m->closed &&

@@ -186,7 +186,7 @@ namespace relay {
             }
             auto connect_until(io::endpoint, Clock::time_point) -> capy::task<TunnelConnectResult> { co_return TunnelConnectResult::failed; }
             auto packet_transport() const noexcept -> net::PacketTransport {
-                return {net::PacketTransportKind::framed, {}, false};
+                return {net::PacketTransportKind::framed, {}};
             }
             auto connect_packets(Clock::time_point deadline) -> capy::task<TunnelConnectResult> {
                 if (starting_ || launched_ || canceled_ || session_.closed || Clock::now()>=deadline)

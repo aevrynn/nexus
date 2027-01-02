@@ -6,7 +6,6 @@ export import net.ordered_datagram;
 import net.udp_direct;
 import net.lazy_readers;
 import rules;
-import uot;
 import net.packet_channel;
 import capy;
 import corosio;
@@ -168,9 +167,10 @@ export namespace net::stream_datagrams {
                     if (!slot.client->active()) { state.session.close(); co_return false; }
                 } else {
                     slot.framing=transport.framing;
-                    if (transport.needs_uot_request) {
-                        auto request=uot::encode_request({false,peer_address(target)});
-                        if (!request || !co_await slot.stream.send(*request) || expired()) { state.session.close(); state.cancel(); co_return false; }
+                    if (transport.preface) {
+                        net::PacketPreface preface;
+                        auto request = preface.write(*transport.preface, peer_address(target), false);
+                        if (request.empty() || !co_await slot.stream.send(request) || expired()) { state.session.close(); state.cancel(); co_return false; }
                     }
                 }
                 slot.rotating=false; slot.ready=true;

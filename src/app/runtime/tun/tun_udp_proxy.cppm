@@ -17,7 +17,6 @@ import sniff.route_tcp;
 import sniff.udp_quic;
 import sniff.route_udp;
 import udp;
-import uot;
 import utility;
 import net.packet_channel;
 
@@ -140,9 +139,10 @@ export namespace cli::tun_enabled {
             if (st->failed) co_return; // Retired while queued on the routing executor.
             if (co_await st->tunnel->connect(st->first_target, st->connect_deadline) != relay::PacketConnectResult::connected) co_return;
             if (st->failed || Clock::now() >= st->connect_deadline) co_return;
-            if (st->needs_uot_request) {
-                auto req = uot::encode_request({false, st->first_target});
-                if (!req || !co_await st->tunnel->send(*req) || st->failed || Clock::now() >= st->connect_deadline) co_return;
+            if (st->preface) {
+                net::PacketPreface preface;
+                auto req = preface.write(*st->preface, st->first_target, false);
+                if (req.empty() || !co_await st->tunnel->send(req) || st->failed || Clock::now() >= st->connect_deadline) co_return;
             }
             st->session.select_traffic_path(relay::ConnectPath::tunnel);
             st->session.relaying = true;

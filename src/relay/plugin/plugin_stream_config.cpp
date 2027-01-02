@@ -83,7 +83,6 @@ namespace relay::plugin {
                     return std::unexpected("native datagram filter unavailable in this build");
 #endif
                 }
-                profile.uot_request = mode == NX_PACKET_STREAM && (keyed->modes & NX_PACKET_UOT);
             }
 #ifndef MCPP_FEATURE_STREAM_DATAGRAMS
             if (role == NX_INBOUND && mode == NX_PACKET_STREAM)
@@ -108,6 +107,8 @@ namespace relay::plugin {
 #endif
                 profile.packets = packets;
             }
+            if (mode == NX_PACKET_STREAM && !profile.packets)
+                profile.preface = nx_protocol_packet_preface(api);
             if (auto* limits = nx_protocol_constraints(api)) {
                 profile.requirements = limits->requirements(cfg);
                 if (limits->size >= offsetof(nx_stream_constraints_v1, handshake_capacity) +
@@ -225,7 +226,7 @@ namespace relay::plugin {
         if (!profile.configuration) return std::unexpected("plugin rejected multiplex configuration");
         if (!nx_multiplex_policy_valid(&profile.limits)) return std::unexpected("invalid multiplex policy");
         profile.multiplex = mux;
-        profile.uot_request = mux->requirements & NX_MULTIPLEX_UOT;
+        profile.preface = nx_protocol_packet_preface(api);
         return {};
     }
 }

@@ -22,7 +22,6 @@ import tcp.engine;
 import tcp.table;
 import udp;
 import udp.route;
-import uot;
 import net.packet_channel;
 import cli.tun_device_runtime;
 import cli.tun_event_wait;
@@ -86,7 +85,7 @@ export namespace cli::tun_enabled {
             std::unique_ptr<relay::PacketTunnel> tunnel;
             std::unique_ptr<net::PacketChannel<relay::PacketTunnel>> channel;
             net::DatagramFraming framing{};
-            bool needs_uot_request = false;
+            net::PacketPrefaceTable const* preface = nullptr;
             UdpTxQueue tx_queue;
             explicit UdpPacketFlow(corosio::io_context& ctx) : session(ctx) {}
 
@@ -99,7 +98,7 @@ export namespace cli::tun_enabled {
                 }
                 else if (transport.kind != net::PacketTransportKind::framed) return false;
                 framing = transport.framing;
-                needs_uot_request = transport.needs_uot_request;
+                preface = transport.preface;
                 return true;
             }
 
@@ -119,7 +118,7 @@ export namespace cli::tun_enabled {
 
         };
         struct UdpProxyFlow : UdpPacketFlow {
-            uot::Address first_target{};
+            net::ProxyAddress first_target{};
             Clock::time_point connect_deadline{};
             std::size_t outbound = 0;
             bool connected = false, failed = false;

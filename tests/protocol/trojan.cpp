@@ -13,7 +13,7 @@ namespace {
 auto main() -> int {
     auto const transport=trojan::packet_transport();
     auto const datagram_framing=transport.framing;
-    if (transport.kind!=net::PacketTransportKind::framed || transport.needs_uot_request ||
+    if (transport.kind!=net::PacketTransportKind::framed || transport.preface ||
         datagram_framing!=net::DatagramFraming{net::AddressWire::socks,false,true}) return 90;
     constexpr nx_host_v1 host{
         .version = NX_HOST_ABI, .size = sizeof(nx_host_v1),

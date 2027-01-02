@@ -199,7 +199,7 @@ namespace relay::tcp_proxy_detail {
             if (profile_.plugin_profile)
                 return profile_.plugin_profile->packet_transport(codec_ ? codec_->state() : nullptr);
             if (detour_) return {};
-            return {net::PacketTransportKind::framed, {}, false};
+            return {net::PacketTransportKind::framed, {}};
         }
 
         auto connect_packets(net::ProxyAddress const& first, Clock::time_point deadline) -> capy::task<TunnelConnectResult> {

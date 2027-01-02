@@ -14,7 +14,6 @@ import net.datagram_frame;
 import net.stream_datagrams;
 import platform.stream_peer;
 import socks5;
-import uot;
 import :multiplex_session;
 #ifdef MCPP_FEATURE_STREAM_ADMISSION
 import :stream_admission;
@@ -54,7 +53,8 @@ namespace relay::admission {
             rules::RouteProgram const& policy;
             mux_in::TrafficLabels labels;
             net::DatagramFraming framing;
-            std::uint32_t requirements, open_timeout_ms;
+            net::PacketPrefaceTable const* preface;
+            std::uint32_t open_timeout_ms;
             bool packets;
             bool transport = false;
             Connection& connection;
@@ -79,20 +79,20 @@ namespace relay::admission {
                     std::copy_n(address.host, target.length, target.bytes.begin());
                     framing.connected = true;
                 }
-                if (self.requirements & NX_MULTIPLEX_UOT) {
-                    uot::RequestDecoder request;
-                    while (!child.closed && !request.request()) {
+                if (self.preface) {
+                    net::PacketPreface request;
+                    for (;;) {
+                        if (child.closed) co_return;
                         auto n = co_await in.read(data, deadline);
                         if (!n || !*n || *n > data.size()) co_return;
-                        auto input = plugin::Input(data).first(*n);
-                        auto fed = request.feed(input);
-                        if (fed.status != uot::Status::incomplete && fed.status != uot::Status::accepted) co_return;
-                        prefix = input.subspan(fed.consumed);
+                        prefix = plugin::Input(data).first(*n);
+                        auto status = request.read(*self.preface, prefix);
+                        if (status == net::DatagramStatus::incomplete) continue;
+                        if (status != net::DatagramStatus::accepted) co_return;
+                        break;
                     }
-                    auto cfg = request.request();
-                    if (!cfg) co_return;
-                    target = cfg->destination;
-                    framing.connected = cfg->connected;
+                    target = request.address;
+                    framing.connected = request.connected;
                 }
                 if (child.closed || !co_await in.stream.result(true, deadline)) co_return;
                 child.begin_traffic(self.labels.udp, framing.connected ? target.port : 0);
@@ -220,7 +220,7 @@ namespace relay::admission {
         if (user >= profile.names.size() || !parent.admit_principal(profile.names[user])) co_return;
         parent.relaying = true;
         parent.touched = Clock::now();
-        Children children{parent, context, policy, {profile.tcp, profile.udp}, handle.framing(), api.requirements,
+        Children children{parent, context, policy, {profile.tcp, profile.udp}, handle.framing(), handle.preface,
                           handle.limits.open_timeout_ms, bool(handle.api->capabilities & NX_DATAGRAMS), false, connection};
         co_await run_children(connection, children);
     }
@@ -238,7 +238,7 @@ namespace relay::admission {
         if (!co_await connection.start(deadline, prefix) || parent.closed) co_return;
         parent.relaying = true;
         parent.touched = Clock::now();
-        Children children{parent, context, policy, labels, binding.framing(), api.requirements,
+        Children children{parent, context, policy, labels, binding.framing(), nullptr,
                           binding.limits.open_timeout_ms, bool(binding.table->framing & NX_DATAGRAMS), true, connection};
         co_await run_children(connection, children);
     }

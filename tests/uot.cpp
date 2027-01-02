@@ -1,6 +1,36 @@
 import std;
-import uot;
-namespace u=uot;
+import net.datagram_frame;
+import plugin.sdk.uot_preface;
+namespace u {
+    using Family = net::ProxyAddressFamily;
+    using Address = net::ProxyAddress;
+    using Status = net::DatagramStatus;
+    struct Request { bool connected = false; Address destination; };
+    struct RequestResult { Status status; std::size_t consumed; Request request; };
+    auto encode_request(Request const& request) -> std::expected<std::vector<std::uint8_t>, Status> {
+        net::PacketPreface codec;
+        auto wire = codec.write(nexus::uot::preface, request.destination, request.connected);
+        if (wire.empty()) return std::unexpected(Status::invalid_address);
+        return std::vector<std::uint8_t>(wire.begin(), wire.end());
+    }
+    auto parse_request(std::span<std::uint8_t const> input) -> RequestResult {
+        net::PacketPreface codec;
+        auto size = input.size();
+        auto status = codec.read(nexus::uot::preface, input);
+        if (status == Status::invalid_frame) status = Status::invalid_address;
+        return {status, size - input.size(), {codec.connected, codec.address}};
+    }
+    auto encode_packet(bool connected, Address const& address, std::span<std::uint8_t const> body) {
+        return net::encode_datagram({net::AddressWire::uot, connected, false}, address, body);
+    }
+    auto parse_packet(bool connected, Address const& address, std::span<std::uint8_t const> body) {
+        return net::parse_datagram({net::AddressWire::uot, connected, false}, address, body);
+    }
+    struct PacketDecoder : net::DatagramDecoder {
+        PacketDecoder(bool connected, Address destination = {}, std::size_t max_payload = 65535)
+            : DatagramDecoder({net::AddressWire::uot, connected, false}, destination, max_payload) {}
+    };
+}
 using Bytes=std::vector<std::uint8_t>;
 static auto hex(std::string_view text) -> Bytes {
     auto nibble=[](char c) { return c <= '9' ? c-'0' : c-'a'+10; };
@@ -20,13 +50,16 @@ int main() {
         if (parsed.status!=u::Status::accepted || !parsed.request.connected || parsed.consumed!=request.size()) return 2;
         auto joined_request=request; joined_request.insert(joined_request.end(),packet.begin(),packet.end());
         for (std::size_t split=0;split<=request.size();++split) {
-            u::RequestDecoder incremental;
-            auto first_part=incremental.feed(std::span(joined_request).first(split));
-            if (first_part.consumed!=split || first_part.status!=(split==request.size() ? u::Status::accepted : u::Status::incomplete)) return 34;
-            auto remaining=incremental.feed(std::span(joined_request).subspan(split));
-            if (remaining.status!=u::Status::accepted || remaining.consumed!=request.size()-split ||
-                !incremental.request() || incremental.request()->destination!=parsed.request.destination || !incremental.request()->connected) return 35;
-            incremental.close(); if (incremental.request() || incremental.feed(packet).status!=u::Status::closed) return 36;
+            net::PacketPreface incremental;
+            auto remaining = std::span<std::uint8_t const>(joined_request);
+            if (split) {
+                auto first = remaining.first(split);
+                auto status = incremental.read(nexus::uot::preface, first);
+                if (!first.empty() || status != (split == request.size() ? u::Status::accepted : u::Status::incomplete)) return 34;
+                remaining = remaining.subspan(split);
+            }
+            if (split != request.size() && incremental.read(nexus::uot::preface, remaining) != u::Status::accepted) return 35;
+            if (remaining.size() != packet.size() || incremental.address != parsed.request.destination || !incremental.connected) return 36;
         }
         auto encoded=u::encode_request(parsed.request); if (!encoded || *encoded!=request) return 3;
         for (std::size_t n=0;n<packet.size();++n) if (u::parse_packet(false,{},std::span{packet}.first(n)).status!=u::Status::incomplete) return 4;
@@ -61,15 +94,14 @@ int main() {
     u::Address target{}; target.family=u::Family::domain; target.length=255; target.bytes.fill('a'); target.port=65535;
     auto largest_request=u::encode_request({false,target});
     if (!largest_request || largest_request->size()!=260) return 37;
-    u::RequestDecoder largest_decoder;
-    for (std::size_t i=0;i<largest_request->size();++i) {
-        auto fed=largest_decoder.feed(std::span(*largest_request).subspan(i,1));
-        if (fed.consumed!=1 || fed.status!=(i+1==largest_request->size() ? u::Status::accepted : u::Status::incomplete)) return 38;
+    net::PacketPreface largest_decoder;
+    for (std::size_t i = 0; i < largest_request->size(); ++i) {
+        auto byte = std::span<std::uint8_t const>(*largest_request).subspan(i, 1);
+        auto status = largest_decoder.read(nexus::uot::preface, byte);
+        if (!byte.empty() || status != (i + 1 == largest_request->size() ? u::Status::accepted : u::Status::incomplete)) return 38;
     }
-    if (!largest_decoder.request() || largest_decoder.request()->connected || largest_decoder.request()->destination!=target) return 39;
-    u::RequestDecoder invalid_request;
-    auto bad_request=invalid_request.feed(Bytes{1,3,0,42});
-    if (bad_request.status!=u::Status::invalid_address || bad_request.consumed!=3 || invalid_request.feed(Bytes{1}).status!=u::Status::invalid_address) return 40;
+    if (largest_decoder.connected || largest_decoder.address != target) return 39;
+    if (u::parse_request(Bytes{1,3,0,42}).status != u::Status::invalid_address) return 40;
     Bytes maximum(65535,0xa5);
     auto wire=u::encode_packet(false,target,maximum); if (!wire) return 11;
     auto largest=net::parse_uot(*wire);

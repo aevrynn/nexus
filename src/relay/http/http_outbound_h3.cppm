@@ -238,7 +238,7 @@ namespace relay::http_outbound {
         auto connect_until(corosio::endpoint dst, Clock::time_point deadline) -> capy::task<TunnelConnectResult> { return connect_auth(format_authority(dst), deadline); }
         auto connect_domain(std::string_view domain, std::uint16_t port, Clock::time_point deadline) -> capy::task<TunnelConnectResult> { return connect_auth(format_domain_authority(domain, port), deadline); }
         auto packet_transport() const noexcept -> net::PacketTransport {
-            return worker_.enable_datagrams ? net::PacketTransport{net::PacketTransportKind::framed, {}, false} : net::PacketTransport{};
+            return worker_.enable_datagrams ? net::PacketTransport{net::PacketTransportKind::framed, {}} : net::PacketTransport{};
         }
         auto connect_packets(Clock::time_point deadline) -> capy::task<TunnelConnectResult> { return connect_packets(net::ProxyAddress{}, deadline); }
         auto connect_packets(net::ProxyAddress const&, Clock::time_point deadline) -> capy::task<TunnelConnectResult> {

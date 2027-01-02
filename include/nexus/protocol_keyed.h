@@ -21,7 +21,6 @@ extern "C" {
 #define NX_PACKET_DROP 1
 #define NX_PACKET_STREAM 1u
 #define NX_PACKET_NATIVE 2u
-#define NX_PACKET_UOT 4u
 #define NX_PACKET_BY_FAMILY 8u
 
 typedef struct nx_key_view {
@@ -269,7 +268,7 @@ typedef struct nx_keyed_v2 {
        EOF. Its header and decoder replace records for exactly one record. */
     const nx_record_v1 *(*first_record)(const void *configuration);
     const nx_packet_filter_v1 *packets;
-    uint32_t modes; /* optional NX_PACKET_UOT and NX_PACKET_BY_FAMILY */
+    uint32_t modes; /* optional NX_PACKET_BY_FAMILY */
     /* Zero forbids host-key-file. Otherwise the host supplies 1..max_keys
        strictly decoded Base64 credentials in configuration order. */
     uint32_t max_keys;
@@ -290,8 +289,7 @@ NX_SDK_INLINE const nx_keyed_v2 *nx_protocol_keyed(const nx_protocol_v4 *api) {
 }
 NX_SDK_INLINE int nx_keyed_valid(const nx_keyed_v2 *p) {
     return p && p->version == NX_KEYED_ABI && p->size >= sizeof(*p) && p->configure &&
-        !(p->modes & ~(NX_PACKET_STREAM | NX_PACKET_NATIVE | NX_PACKET_UOT | NX_PACKET_BY_FAMILY)) &&
-        (!(p->modes & NX_PACKET_UOT) || (p->modes & NX_PACKET_STREAM)) &&
+        !(p->modes & ~(NX_PACKET_STREAM | NX_PACKET_NATIVE | NX_PACKET_BY_FAMILY)) &&
         (!(p->modes & NX_PACKET_BY_FAMILY) || (p->modes & NX_PACKET_NATIVE)) &&
         ((p->modes & NX_PACKET_NATIVE) ? nx_packet_filter_valid(p->packets) : !p->packets);
 }

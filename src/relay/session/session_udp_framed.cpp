@@ -11,7 +11,6 @@ import proxy.v5;
 import socks5;
 import socks5.udp_ingress;
 import socks5.udp_tunnel_authorization;
-import uot;
 
 namespace relay::session_udp_detail {
     auto uot_read_framed(Session& session, socks5::UdpIngress& ingress,
@@ -28,10 +27,10 @@ namespace relay::session_udp_detail {
             while (offset < *result && active()) {
                 auto packet = decoder.next(std::span(bytes).subspan(offset, *result - offset));
                 offset += packet.consumed;
-                if (packet.status == uot::Status::incomplete) break;
-                if (packet.status != uot::Status::accepted) co_return;
-                if (packet.destination.family == uot::Family::domain) co_return;
-                socks5::UdpPeer source{packet.destination.family == uot::Family::ipv4 ? std::uint8_t{1} : std::uint8_t{4},
+                if (packet.status == net::DatagramStatus::incomplete) break;
+                if (packet.status != net::DatagramStatus::accepted) co_return;
+                if (packet.destination.family == net::ProxyAddressFamily::domain) co_return;
+                socks5::UdpPeer source{packet.destination.family == net::ProxyAddressFamily::ipv4 ? std::uint8_t{1} : std::uint8_t{4},
                     {}, packet.destination.port};
                 std::copy_n(packet.destination.bytes.begin(), packet.destination.length, source.address.begin());
                 while (active() && authorization.classify(source) == socks5::UdpTunnelReply::pending) {

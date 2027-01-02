@@ -177,6 +177,7 @@ type.trojan = { inbound = "trojan", outbound = ["trojan", "trojan-client"] }
 family = "proxy"
 feature = "anytls"
 platforms = ["linux", "android", "windows"]
+dependencies = ["plugin.sdk.uot_preface"]
 type.anytls = { inbound = "anytls", outbound = ["anytls", "anytls-client"] }
 
 [module.naive]
@@ -201,4 +202,5 @@ type.hysteria2 = { inbound = "hy2-cli", outbound = ["hy2-cli", "hy2-client"] }
 family = "proxy"
 feature = "ss2022-client"
 platforms = ["linux", "android", "windows"]
+dependencies = ["plugin.sdk.uot_preface"]
 type.shadowsocks = { inbound = "ss2022", outbound = ["ss2022", "ss2022-client"] }

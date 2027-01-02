@@ -1,7 +1,56 @@
+module;
+#include "../../../include/nexus/protocol_packet_stream.h"
 module net.datagram_frame;
 import std;
 
 namespace net {
+    auto PacketPreface::write(PacketPrefaceTable const& api, ProxyAddress const& address, bool connected) noexcept
+        -> std::span<std::uint8_t const> {
+        if (!valid_proxy_address(address)) return {};
+        nx_destination destination{.network = NX_UDP,
+            .family = static_cast<std::uint8_t>(address.family == ProxyAddressFamily::ipv4 ? 4 :
+                                               address.family == ProxyAddressFamily::ipv6 ? 6 : 0),
+            .length = address.length, .port = address.port};
+        std::memcpy(destination.host, address.bytes.data(), address.length);
+        auto count = api.write(&destination, connected, bytes.data(), bytes.size());
+        if (count > bytes.size()) return {};
+        return std::span<std::uint8_t const>(bytes).first(count);
+    }
+
+    auto PacketPreface::read(PacketPrefaceTable const& api, std::span<std::uint8_t const>& input) noexcept -> DatagramStatus {
+        auto prefix = input.first(std::min(bytes.size() - size, input.size()));
+        auto available = prefix;
+        if (size) {
+            std::ranges::copy(prefix, bytes.begin() + size);
+            available = std::span(bytes).first(size + prefix.size());
+        }
+        std::size_t consumed = 0;
+        nx_destination target{};
+        std::uint32_t mode = 0;
+        auto status = api.read(available.data(), available.size(), &consumed, &target, &mode);
+        if (status == NX_READ_PREFIX && available.size() < bytes.size()) {
+            if (!size) std::ranges::copy(prefix, bytes.begin());
+            size = available.size();
+            input = {};
+            return DatagramStatus::incomplete;
+        }
+        if (status != NX_READY || consumed <= size || consumed > available.size() || mode > 1 || target.network != NX_UDP)
+            return DatagramStatus::invalid_frame;
+        switch (target.family) {
+            case 0: address.family = ProxyAddressFamily::domain; break;
+            case 4: address.family = ProxyAddressFamily::ipv4; break;
+            case 6: address.family = ProxyAddressFamily::ipv6; break;
+            default: return DatagramStatus::invalid_address;
+        }
+        address.length = target.length;
+        address.port = target.port;
+        if (!valid_proxy_address(address)) return DatagramStatus::invalid_address;
+        std::memcpy(address.bytes.data(), target.host, target.length);
+        input = input.subspan(consumed - size);
+        connected = mode != 0;
+        return DatagramStatus::accepted;
+    }
+
     auto valid_proxy_address(ProxyAddress const& address) noexcept -> bool {
         switch (address.family) {
         case ProxyAddressFamily::ipv4: return address.length==4;

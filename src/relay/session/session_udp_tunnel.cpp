@@ -11,7 +11,6 @@ import net.lazy_readers;
 import socks5;
 import socks5.udp_ingress;
 import socks5.udp_tunnel_authorization;
-import uot;
 import net.packet_channel;
 import crypto;
 
@@ -95,7 +94,7 @@ namespace relay::session_udp_detail {
                     auto transport = slot.tunnel->packet_transport();
                     if (transport.kind == net::PacketTransportKind::none) { slot.tunnel = {}; ingress.complete_tunnel(); continue; }
                     if (Clock::now() >= *state.active_deadline) { session.close(); break; }
-                    auto connected = co_await slot.tunnel->connect_packets(uot_address(target), *state.active_deadline);
+                    auto connected = co_await slot.tunnel->connect_packets(packet_address(target), *state.active_deadline);
                     if (session.closed || Clock::now() >= *state.active_deadline) { session.close(); break; }
                     if (connected != TunnelConnectResult::connected) { session.close(); break; }
                     if (transport.kind == net::PacketTransportKind::channel) {
@@ -107,9 +106,10 @@ namespace relay::session_udp_detail {
                     {
                         if (transport.kind != net::PacketTransportKind::framed) { slot.tunnel = {}; ingress.complete_tunnel(); continue; }
                         slot.framing = transport.framing;
-                        if (transport.needs_uot_request) {
-                            auto request = uot::encode_request({false, uot_address(target)});
-                            if (!request || Clock::now() >= *state.active_deadline || !co_await slot.tunnel->send(*request) || session.closed || Clock::now() >= *state.active_deadline) { session.close(); break; }
+                        if (transport.preface) {
+                            net::PacketPreface preface;
+                            auto request = preface.write(*transport.preface, packet_address(target), false);
+                            if (request.empty() || Clock::now() >= *state.active_deadline || !co_await slot.tunnel->send(request) || session.closed || Clock::now() >= *state.active_deadline) { session.close(); break; }
                         }
                     }
                     slot.rotating = false;
@@ -128,7 +128,7 @@ namespace relay::session_udp_detail {
                         if (!crypto::random_bytes(random)) { session.close(); break; }
                         slot.handover = std::bit_cast<std::uint64_t>(random);
                     }
-                    auto sent = co_await slot.channel->send(uot_address(target), packet->packet.data, slot.handover);
+                    auto sent = co_await slot.channel->send(packet_address(target), packet->packet.data, slot.handover);
                     if (!sent) {
                         if (sent.error() == net::PacketError::rotate) {
                             // The reader may be suspended inside the old client. Cancel it,
@@ -154,7 +154,7 @@ namespace relay::session_udp_detail {
                     if (session.closed || Clock::now() >= *state.active_deadline) { session.close(); break; }
                     session.touched = Clock::now(); ingress.complete_tunnel(true); continue;
                 }
-                if (!net::encode_datagram_into(tx_frame, slot.framing, uot_address(target), packet->packet.data)) {
+                if (!net::encode_datagram_into(tx_frame, slot.framing, packet_address(target), packet->packet.data)) {
                     ingress.complete_tunnel(); continue;
                 }
                 auto token = slot.authorization.begin(target);
@@ -208,7 +208,7 @@ namespace relay::session_udp_detail {
                     }
                 } else
                 {
-                    auto peer = index < state.routed.soft_cap() ? net::ProxyAddress{} : uot_address(state.fixed.peer(index - state.routed.soft_cap()));
+                    auto peer = index < state.routed.soft_cap() ? net::ProxyAddress{} : packet_address(state.fixed.peer(index - state.routed.soft_cap()));
                     co_await uot_read_framed(session, ingress, slot.tunnel, slot.authorization, slot.framing, slot.outbound, peer, nullptr, &slot.rotating);
                     if (!slot.rotating) session.close();
                 }

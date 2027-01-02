@@ -138,7 +138,7 @@ export namespace relay::plugin {
         nx_multiplex_v1 const* multiplex{};
         nx_multiplex_policy limits{};
         std::uint32_t requirements{};
-        bool uot_request = false;
+        nx_packet_preface_v1 const* preface = nullptr;
         bool split_families = false;
         bool local_accept = false;
         std::uint32_t handshake_capacity, result_capacity;
@@ -154,7 +154,7 @@ export namespace relay::plugin {
         auto packet_transport(void const* session = nullptr) const noexcept -> net::PacketTransport {
             if (packets) return net::PacketTransport::plugin(*packets, configuration, session);
             if (!(api->capabilities & NX_DATAGRAMS)) return {};
-            return {net::PacketTransportKind::framed, framing(), uot_request};
+            return {net::PacketTransportKind::framed, framing(), preface};
         }
         Profile(nx_protocol_v4 const* table, void* cfg, std::uint32_t handshake, std::uint32_t result)
             : api(table), configuration(cfg), handshake_capacity(handshake), result_capacity(result) {}

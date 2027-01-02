@@ -255,7 +255,7 @@ namespace relay::plugin_pool {
         auto packet_transport(this Tunnel const& self) noexcept -> net::PacketTransport {
             auto const& profile = self.lease_.worker.profile;
             if (!profile.udp) return {};
-            return {net::PacketTransportKind::framed, profile.codec->framing(), false};
+            return {net::PacketTransportKind::framed, profile.codec->framing()};
         }
         auto send(this Tunnel& self, plugin::Input data) -> capy::task<bool> {
             if (!self.ready_ || self.stopped_) co_return false;

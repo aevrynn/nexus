@@ -9,6 +9,7 @@ import plugin.shadowsocks.listener;
 import plugin.shadowsocks.profile;
 import plugin.shadowsocks.records;
 import plugin.shadowsocks.wire;
+import plugin.sdk.uot_preface;
 
 NX_PLUGIN_ENTRY(shadowsocks) {
     using namespace ss2022;
@@ -17,7 +18,7 @@ NX_PLUGIN_ENTRY(shadowsocks) {
         .size = sizeof(nx_keyed_v2),
         .first_record = initial_record,
         .packets = &packets,
-        .modes = NX_PACKET_STREAM | NX_PACKET_NATIVE | NX_PACKET_UOT | NX_PACKET_BY_FAMILY,
+        .modes = NX_PACKET_STREAM | NX_PACKET_NATIVE | NX_PACKET_BY_FAMILY,
         .max_keys = max_identities + 1,
         .configure = configure
     };
@@ -31,7 +32,8 @@ NX_PLUGIN_ENTRY(shadowsocks) {
     };
     static constexpr nx_extension extensions[]{
         {NX_KEYED_EXTENSION, &keyed},
-        {NX_LISTENER_EXTENSION, &listener}
+        {NX_LISTENER_EXTENSION, &listener},
+        {NX_PACKET_PREFACE_EXTENSION, &nexus::uot::preface}
     };
     static constexpr nx_protocol_v4 api{
         .version = NX_PROTOCOL_ABI,

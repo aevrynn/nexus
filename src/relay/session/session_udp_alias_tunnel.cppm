@@ -13,7 +13,6 @@ import rules;
 import socks5;
 import socks5.udp_ingress;
 import socks5.udp_tunnel_authorization;
-import uot;
 import net.packet_channel;
 import :types;
 import :tunnel_facade;
@@ -154,13 +153,14 @@ namespace relay::session_udp_detail {
                 if (!relay.tunnel) co_return Send::dropped;
                 auto transport = relay.tunnel->packet_transport();
                 if (transport.kind == net::PacketTransportKind::none || !active()) co_return Send::dropped;
-                auto connected = co_await relay.tunnel->connect_packets(uot_address(relay.target), until);
+                auto connected = co_await relay.tunnel->connect_packets(packet_address(relay.target), until);
                 if (connected != TunnelConnectResult::connected || !active()) co_return Send::dropped;
                 if (transport.kind == net::PacketTransportKind::framed) {
                     relay.framing = transport.framing;
-                    if (transport.needs_uot_request) {
-                        auto request = uot::encode_request({false, uot_address(relay.target)});
-                        if (!request || !co_await relay.tunnel->send(*request) || !active()) co_return Send::dropped;
+                    if (transport.preface) {
+                        net::PacketPreface preface;
+                        auto request = preface.write(*transport.preface, packet_address(relay.target), false);
+                        if (request.empty() || !co_await relay.tunnel->send(request) || !active()) co_return Send::dropped;
                     }
                 } else {
                     relay.packet_stream = {&relay.tunnel, &relay.deadline, &session.closed};
@@ -176,7 +176,7 @@ namespace relay::session_udp_detail {
             if (!credit) co_return Send::dropped;
             if (relay.channel) {
                 credit->submit();
-                auto write = co_await relay.channel->send(uot_address(relay.target), packet.packet.data);
+                auto write = co_await relay.channel->send(packet_address(relay.target), packet.packet.data);
                 auto sent = write ? Send::forwarded :
                     write.error() == net::PacketError::rotate ? Send::retry : Send::dropped;
                 if (sent == Send::forwarded) credit->complete(packet.packet.data.size());
@@ -189,7 +189,7 @@ namespace relay::session_udp_detail {
                 relay.cancel();
                 co_return sent == Send::retry ? sent : Send::dropped;
             }
-            if (!net::encode_datagram_into(relay.tx_frame, relay.framing, uot_address(relay.target), packet.packet.data))
+            if (!net::encode_datagram_into(relay.tx_frame, relay.framing, packet_address(relay.target), packet.packet.data))
                 co_return Send::dropped;
             auto token = relay.authorization.begin(relay.target);
             if (!token) co_return Send::dropped;
@@ -241,7 +241,7 @@ namespace relay::session_udp_detail {
                 if (relay->channel) co_await read_channel(session, ingress, *relay);
                 else
                     co_await uot_read_framed(session, ingress, relay->tunnel, relay->authorization, relay->framing,
-                        relay->outbound, uot_address(relay->target), &relay->alias, &relay->closing, &relay->touched);
+                        relay->outbound, packet_address(relay->target), &relay->alias, &relay->closing, &relay->touched);
                 relay->cancel();
                 relay->reader_finished = true;
                 if (!relay->deadline && entry.relay == relay) entry.relay.reset();

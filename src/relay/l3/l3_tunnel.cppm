@@ -206,7 +206,7 @@ namespace relay::l3_detail {
             return session_.download_stream(*this, relay_local_);
         }
         auto packet_transport() const noexcept -> net::PacketTransport {
-            return {net::PacketTransportKind::framed, {}, false};
+            return {net::PacketTransportKind::framed, {}};
         }
         auto connect_packets(Clock::time_point deadline) -> capy::task<TunnelConnectResult> {
             if (!co_await control_.start(host_.get(), session_, dns_, deadline))

@@ -8,7 +8,6 @@ import containers.swiss_group;
 import proxy.v5;
 import rules;
 import http.connect;
-import uot;
 import net.datagram_frame;
 import net.ordered_datagram;
 import net.udp_connect;
@@ -291,9 +290,10 @@ namespace relay {
             if (pt.kind != net::PacketTransportKind::framed) co_return;
             flow->framing = pt.framing;
             if (co_await flow->tunnel->connect_packets(target_addr_, deadline) != TunnelConnectResult::connected) co_return;
-            if (pt.needs_uot_request) {
-                auto req = uot::encode_request({false, target_addr_});
-                if (!req || !co_await flow->tunnel->send(*req)) co_return;
+            if (pt.preface) {
+                net::PacketPreface preface;
+                auto req = preface.write(*pt.preface, target_addr_, false);
+                if (req.empty() || !co_await flow->tunnel->send(req)) co_return;
             }
             flow->session.select_traffic_path(ConnectPath::tunnel);
             auto writer = [&]() -> capy::task<capy::results<>> {

@@ -1,7 +1,6 @@
 export module net.packet_stream_socket;
 import std;
 import net.datagram_frame;
-import uot;
 import net.packet_channel;
 import capy;
 import corosio;
@@ -98,11 +97,12 @@ export namespace net {
             if(!stream_ || closed_ || prepared_)co_return false;
             Guard guard{*this};
             if(Clock::now()>=deadline)co_return false;
-            if(transport_.needs_uot_request) {
+            if(transport_.preface) {
                 if(transport_.kind!=PacketTransportKind::framed)co_return false;
-                auto request=uot::encode_request({transport_.framing.connected,target_});
-                if(!request)co_return false;
-                auto [error]=co_await corosio::timeout(send_request(*request),deadline);
+                net::PacketPreface preface;
+                auto request = preface.write(*transport_.preface, target_, transport_.framing.connected);
+                if(request.empty())co_return false;
+                auto [error]=co_await corosio::timeout(send_request(request),deadline);
                 if(error || closed_ || Clock::now()>=deadline)co_return false;
             }
             prepared_=true;guard.completed=true;co_return true;

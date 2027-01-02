@@ -183,7 +183,7 @@ namespace cli {
                 if (conn != relay::PacketConnectResult::connected)
                     co_return std::unexpected(conn == relay::PacketConnectResult::timeout ? Error::timeout : Error::transport);
                 auto pt = tunnel->transport();
-                if (pt.needs_uot_request) co_return std::unexpected(Error::transport);
+                if (pt.preface) co_return std::unexpected(Error::transport);
                 auto pkt = net::encode_datagram(pt.framing, target, *encoded);
                 if (!pkt) co_return std::unexpected(Error::invalid_query);
                 auto [tx_to, tx_ok] = co_await await_with_deadline(tunnel->send(*pkt), deadline, cancel_all);

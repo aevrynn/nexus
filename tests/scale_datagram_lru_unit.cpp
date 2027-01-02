@@ -227,7 +227,7 @@ namespace {
             bool connected = false;
             bool canceled = false;
             auto packet_transport() const noexcept -> net::PacketTransport {
-                return {net::PacketTransportKind::framed, net::DatagramFraming{net::AddressWire::uot, false, false}, false};
+                return {net::PacketTransportKind::framed, {net::AddressWire::uot, false, false}};
             }
             auto connect_packets(net::ProxyAddress const& dst, std::chrono::steady_clock::time_point)
                 -> capy::task<MockConnectResult> {

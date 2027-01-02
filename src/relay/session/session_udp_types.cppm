@@ -8,7 +8,6 @@ import net.datagram_frame;
 import socks5;
 import socks5.udp_ingress;
 import socks5.udp_tunnel_authorization;
-import uot;
 import net.packet_channel;
 import net.stream_datagrams;
 import :types;
@@ -35,9 +34,9 @@ namespace relay::session_udp_detail {
     inline constexpr std::size_t alias_udp_slots = 512;
     inline constexpr std::size_t ordinary_udp_slots = routed_udp_slots + fixed_udp_slots;
 
-    inline auto uot_address(socks5::UdpPeer peer) -> uot::Address {
-        uot::Address out;
-        out.family = peer.address_type == 1 ? uot::Family::ipv4 : uot::Family::ipv6;
+    inline auto packet_address(socks5::UdpPeer peer) -> net::ProxyAddress {
+        net::ProxyAddress out;
+        out.family = peer.address_type == 1 ? net::ProxyAddressFamily::ipv4 : net::ProxyAddressFamily::ipv6;
         out.length = peer.address_type == 1 ? 4 : 16;
         out.port = peer.port;
         std::copy_n(peer.address.begin(), out.length, out.bytes.begin());

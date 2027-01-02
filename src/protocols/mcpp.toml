@@ -91,7 +91,6 @@ sources = [
     "proxy/socks5/udp_direct.cppm", "proxy/socks5/udp_direct.cpp",
     "proxy/socks5/udp_ingress.cppm", "proxy/socks5/udp_ingress.cpp", "proxy/socks5/udp_alias_relay.cpp",
     "proxy/socks5/udp_tunnel_authorization.cppm",
-    "proxy/uot/uot.cppm", "proxy/uot/uot.cpp",
 ]
 
 [target.'cfg(not(os = "windows"))'.build]

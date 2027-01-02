@@ -26,10 +26,11 @@ export namespace net {
         auto operator==(DatagramFraming const&) const -> bool = default;
     };
     enum class PacketTransportKind { none, framed, channel };
+    using PacketPrefaceTable = nx_packet_preface_v1;
     struct PacketTransport {
         PacketTransportKind kind=PacketTransportKind::none;
         DatagramFraming framing{};
-        bool needs_uot_request=false;
+        PacketPrefaceTable const* preface = nullptr;
         nx_packet_stream_v1 const* codec = nullptr;
         void const* configuration = nullptr;
 
@@ -38,7 +39,7 @@ export namespace net {
             switch (api.kind(configuration, session)) {
                 case NX_ASSOC_FIXED: return {PacketTransportKind::framed, {.connected = true}};
                 case NX_ASSOC_ADDRESSED: return {PacketTransportKind::framed, {AddressWire::packetaddr}};
-                case NX_ASSOC_SHARED: return {PacketTransportKind::channel, {}, false, &api, configuration};
+                case NX_ASSOC_SHARED: return {PacketTransportKind::channel, {}, nullptr, &api, configuration};
                 default: return {};
             }
         }
@@ -50,6 +51,16 @@ export namespace net {
         std::span<std::uint8_t const> payload{};
     };
     struct DatagramFeed { DatagramStatus status=DatagramStatus::incomplete; std::size_t consumed=0; };
+
+    struct PacketPreface {
+        static constexpr auto capacity = NX_PACKET_PREFACE_CAPACITY;
+        std::array<std::uint8_t, capacity> bytes;
+        std::size_t size = 0;
+        ProxyAddress address;
+        bool connected = false;
+        auto write(PacketPrefaceTable const&, ProxyAddress const&, bool connected) noexcept -> std::span<std::uint8_t const>;
+        auto read(PacketPrefaceTable const&, std::span<std::uint8_t const>&) noexcept -> DatagramStatus;
+    };
     struct AddressView {
         ProxyAddressFamily family;
         std::span<std::uint8_t const> bytes;

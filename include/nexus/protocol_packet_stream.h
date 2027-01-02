@@ -41,6 +41,27 @@ NX_SDK_INLINE int nx_stream_constraints_valid(const nx_stream_constraints_v1 *c)
     return c && c->version == NX_STREAM_CONSTRAINTS_ABI && c->size >= offsetof(nx_stream_constraints_v1, requirements) + sizeof(c->requirements) && c->requirements;
 }
 
+/* Optional preface for a framed datagram stream. The host binds this once,
+   borrows caller buffers and consumes only the reported prefix. With no
+   preface table, the stream starts directly with its first datagram. */
+#define NX_PACKET_PREFACE_EXTENSION "nexus.packet_preface"
+#define NX_PACKET_PREFACE_ABI 1u
+#define NX_PACKET_PREFACE_CAPACITY 260u
+typedef struct nx_packet_preface_v1 {
+    uint32_t version, size;
+    /* Returns the prefix size, or zero for an invalid target or capacity. */
+    size_t (*write)(const nx_destination *, uint32_t connected, uint8_t *, size_t);
+    /* NX_READ_PREFIX means the input prefix is incomplete. NX_READY returns
+       the consumed bytes, destination and fixed-peer mode. */
+    int (*read)(const uint8_t *, size_t, size_t *consumed, nx_destination *, uint32_t *connected);
+} nx_packet_preface_v1;
+NX_SDK_INLINE const nx_packet_preface_v1 *nx_protocol_packet_preface(const nx_protocol_v4 *api) {
+    return (const nx_packet_preface_v1 *)nx_protocol_extension(api, NX_PACKET_PREFACE_EXTENSION, NX_PACKET_PREFACE_ABI);
+}
+NX_SDK_INLINE int nx_packet_preface_valid(const nx_packet_preface_v1 *p) {
+    return p && p->version == NX_PACKET_PREFACE_ABI && p->size >= sizeof(*p) && p->write && p->read;
+}
+
 /* Packet associations on a duplex byte stream. The stream owns handshakes,
    record protection and I/O. An association owns packet framing, channel
    assignment, source authorization and sequence numbers. */

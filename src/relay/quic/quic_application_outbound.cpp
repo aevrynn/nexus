@@ -207,7 +207,7 @@ namespace relay {
                 return connect(target, deadline);
             }
             auto packet_transport() const noexcept -> net::PacketTransport {
-                return profile_.udp ? net::PacketTransport{net::PacketTransportKind::framed, {}, false} : net::PacketTransport{};
+                return profile_.udp ? net::PacketTransport{net::PacketTransportKind::framed, {}} : net::PacketTransport{};
             }
             auto connect_packets(Clock::time_point deadline) -> capy::task<TunnelConnectResult> {
                 return connect({.network = NX_UDP}, deadline);

@@ -9,7 +9,6 @@ import :http_h3_connect;
 import net.datagram_frame;
 import net.udp_connect;
 import rules;
-import uot;
 import nghttp3;
 import capy;
 import corosio;
@@ -135,9 +134,10 @@ namespace relay::http_inbound {
         if (co_await child.tunnel->connect_packets(pa, until) != TunnelConnectResult::connected) {
             co_await send_h3_status(h, "502", until); co_return;
         }
-        if (pt.needs_uot_request) {
-            auto req = uot::encode_request({false, pa});
-            if (!req || !co_await child.tunnel->send(*req)) { co_await send_h3_status(h, "502", until); co_return; }
+        if (pt.preface) {
+            net::PacketPreface preface;
+            auto req = preface.write(*pt.preface, pa, false);
+            if (req.empty() || !co_await child.tunnel->send(req)) { co_await send_h3_status(h, "502", until); co_return; }
         }
         if (!h.accept_datagrams()) co_return;
         child.select_traffic_path(ConnectPath::tunnel);
