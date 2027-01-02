@@ -276,12 +276,12 @@ tun-inbound = { implies = ["platform/nftables"], defines = ["NEXUS_ENABLE_TUN"],
     "src/app/runtime/tun/tun_recovery_linux.cpp", "src/app/runtime/tun/tun_strict_network_stub.cppm",
     "src/app/runtime/tun/tun_cli.cppm", "src/app/runtime/tun/tun_cli.cpp",
     "src/app/runtime/tun/tun_env_fd_linux.cpp", "src/app/runtime/tun/tun_env_fd_other.cpp",
-    "src/app/runtime/masque/masque_tun_disabled.cppm",
+    "src/app/runtime/tun/http3_tun_disabled.cppm",
     "!src/app/runtime/tun/tun_cli_disabled.cppm",
 ] }
 masque-ip-endpoint = { implies = ["tun-inbound", "masque-outbound", "packet-stream-socket"], sources = [
-    "src/app/runtime/masque/masque_tun.cppm", "src/app/runtime/masque/masque_tun.cpp",
-    "src/app/runtime/masque/masque_tun_policy.cppm", "!src/app/runtime/masque/masque_tun_disabled.cppm",
+    "src/app/runtime/tun/http3_tun.cppm", "src/app/runtime/tun/http3_tun.cpp",
+    "src/app/runtime/tun/http3_tun_policy.cppm", "!src/app/runtime/tun/http3_tun_disabled.cppm",
 ] }
 masque-outbound = { implies = ["quic-tls-client", "quic-shared-port", "protocols/masque-client", "relay-runtime/masque-outbound"], defines = ["NEXUS_ENABLE_MASQUE_OUTBOUND"] }
 wireguard-outbound = { implies = ["wireguard", "endpoint-system-tun", "relay-runtime/wireguard"], defines = ["NEXUS_ENABLE_WIREGUARD"] }

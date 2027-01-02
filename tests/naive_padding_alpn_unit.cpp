@@ -322,7 +322,7 @@ namespace {
                     }
                     http2 #true
                     http3 #true
-                    connect-udp #true
+                    datagram-library "module:masque"
                 }
             }
             outbounds {
@@ -330,7 +330,7 @@ namespace {
                     http-version "h3"
                     server host="proxy.example.com" port=443
                     authentication username="u" password-file="/tmp/pw"
-                    udp #true
+                    datagram-library "module:masque"
                     tls {
                         server-name "proxy.example.com"
                         ca-file "/etc/nexus/ca.pem"
@@ -361,10 +361,11 @@ namespace {
         if (ok_http) {
             expect(!ok_http->inbounds.empty() && ok_http->inbounds[0].http &&
                    ok_http->inbounds[0].http->has_tls && ok_http->inbounds[0].http->http2 &&
-                   ok_http->inbounds[0].http->http3 && ok_http->inbounds[0].http->connect_udp &&
+                   ok_http->inbounds[0].http->http3 && ok_http->inbounds[0].http->datagram_library == "module:masque" &&
                    ok_http->tcp_proxy_outbounds.size() == 2 &&
                    ok_http->tcp_proxy_outbounds[0].config.http_version == config::HttpProxyVersion::h3 &&
                    ok_http->tcp_proxy_outbounds[0].config.udp &&
+                   ok_http->tcp_proxy_outbounds[0].config.datagram_library == "module:masque" &&
                    ok_http->tcp_proxy_outbounds[1].config.http_version == config::HttpProxyVersion::auto_h2,
                 "151A: parsed modern HTTP inbound/outbound fields");
         }
@@ -380,23 +381,23 @@ namespace {
                 inbound "h" type="http" {
                     listen host="127.0.0.1" port=8443; authentication "none"
                     tls { certificate-file "/etc/c.pem"; private-key-file "/etc/k.pem"; }
-                    http2 #true; connect-udp #true
+                    http2 #true; datagram-library "module:masque"
                 }
             }
             outbounds { outbound "d" type="direct"; }; routing { final "d"; }
-        )").has_value(), "151A: reject connect-udp without http3 #true");
+        )").has_value(), "151A: reject inbound datagram-library without http3 #true");
 
         expect(!config::parse_kdl(R"(
             inbounds { inbound "s" type="socks5" { listen host="127.0.0.1" port=1080; authentication "none"; }; }
             outbounds {
                 outbound "hc" type="http-connect" {
-                    http-version "h2"; server host="127.0.0.1" port=8443; udp #true
+                    http-version "h2"; server host="127.0.0.1" port=8443; datagram-library "module:masque"
                     tls { server-name "localhost"; ca-file "/etc/ca.pem"; verify #true; }
                 }
                 outbound "direct" type="direct"
             }
             routing { final "hc"; }
-        )").has_value(), "151A: reject http-connect udp without h3");
+        )").has_value(), "151A: reject outbound datagram-library without h3");
 
         auto invalid_status = config::parse_kdl(R"(
             inbounds {

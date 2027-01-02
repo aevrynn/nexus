@@ -130,12 +130,11 @@ export namespace config {
     struct HttpUser {
         std::string name, username, password_file;
     };
-    inline constexpr std::string_view http_datagram_module = "module:masque";
-
     struct HttpInbound {
         std::optional<PluginSpec> plugin;
         std::vector<HttpUser> users;
-        bool has_tls = false, http2 = true, http3 = false, connect_udp = false;
+        bool has_tls = false, http2 = true, http3 = false;
+        std::string datagram_library;
         std::string listen_host, certificate_file, private_key_file;
         std::array<std::uint8_t, 16> listen_address{};
         std::uint32_t handshake_timeout_ms = 10000, idle_timeout_ms = 60000;

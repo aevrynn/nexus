@@ -9,6 +9,7 @@ import platform.ip_address;
 
 namespace config {
     using namespace config::kdl;
+    auto library_reference(Node const&) -> std::string const*;
     auto parse_plugin_spec(Node&, std::optional<PluginSpec>&) -> std::expected<void, std::string>;
     auto parse_password_tls_inbound(Node const&, std::string_view, InboundConfig&) -> std::expected<std::uint16_t, std::string>;
     auto parse_stream_inbound(Node&, std::string_view, InboundConfig&) -> std::expected<std::uint16_t, std::string>;
@@ -212,7 +213,7 @@ namespace config {
             else if (has("tls")) return parse_password_tls_inbound(node, *type, result);
         } else result.type = *type == "mixed" ? Inbound::mixed : Inbound::socks5;
         bool listen_seen = false, auth_seen = false, tls_seen = false;
-        bool http2_seen = false, http3_seen = false, connect_udp_seen = false, hs_seen = false, idle_seen = false, mem_seen = false;
+        bool http2_seen = false, http3_seen = false, hs_seen = false, idle_seen = false, mem_seen = false;
         std::uint16_t port = 0;
         for (auto const& child : node.children) {
             if (child.name == "udp-advertise-ip" && (result.type == Inbound::socks5 || result.type == Inbound::mixed)) {
@@ -249,13 +250,16 @@ namespace config {
                 if (auto ok = kdl::parse_inbound_tls(child, *http_cfg, &http_cfg->alpn); !ok)
                     return std::unexpected(std::move(ok.error()));
                 http_cfg->has_tls = true; tls_seen = true;
-            } else if (http_cfg && (child.name == "http2" || child.name == "http3" || child.name == "connect-udp")) {
+            } else if (http_cfg && (child.name == "http2" || child.name == "http3")) {
                 auto v = boolean(child);
                 if (!v) return error("invalid HTTP inbound protocol flag");
                 if (child.name == "http2" && !std::exchange(http2_seen, true)) http_cfg->http2 = *v;
                 else if (child.name == "http3" && !std::exchange(http3_seen, true)) http_cfg->http3 = *v;
-                else if (child.name == "connect-udp" && !std::exchange(connect_udp_seen, true)) http_cfg->connect_udp = *v;
                 else return error("duplicate HTTP inbound flag");
+            } else if (http_cfg && child.name == "datagram-library") {
+                auto path = library_reference(child);
+                if (!path || !http_cfg->datagram_library.empty()) return error("invalid or duplicate HTTP inbound datagram-library");
+                http_cfg->datagram_library = *path;
             } else if (http_cfg && (child.name == "handshake-timeout-ms" || child.name == "idle-timeout-ms" || child.name == "native-bytes")) {
                 auto v = integer(child);
                 if (!v) return error("invalid HTTP inbound integer option");
@@ -319,14 +323,14 @@ namespace config {
             (keyed && (result.plugin->listener_method().empty() || result.plugin->host->key_files.size() != 1)))
             return error("inbound is missing required fields");
         if (http_cfg) {
-            if (http_cfg->plugin && http_cfg->connect_udp) return error("HTTP stream plugins cannot enable CONNECT-UDP");
+            if (!http_cfg->datagram_library.empty() && (http_cfg->plugin || !http_cfg->has_tls || !http_cfg->http3))
+                return error("HTTP inbound datagram-library requires TLS HTTP/3 CONNECT");
             if (!http_cfg->has_tls) {
                 if (http_cfg->plugin || !http_cfg->users.empty()) return error("HTTP stream plugins and user lists require TLS");
-                if (http2_seen || http3_seen || connect_udp_seen || hs_seen || idle_seen || mem_seen)
+                if (http2_seen || http3_seen || hs_seen || idle_seen || mem_seen)
                     return error("HTTP/2, HTTP/3 and TLS timeouts require HTTP inbound tls");
                 http_cfg.reset();
             } else {
-                if (http_cfg->connect_udp && !http_cfg->http3) return error("HTTP inbound connect-udp requires http3 #true");
                 if (!http_cfg->http2 && !http_cfg->http3) return error("TLS HTTP inbound requires http2 or http3");
                 http_cfg->listen_host = result.listen_host; http_cfg->listen_address = *result.listen_address;
             }

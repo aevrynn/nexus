@@ -118,7 +118,7 @@ mixed "local" {
 | `tls` | 否 | 服务端 TLS 块（§1.4） | 明文 HTTP/1.1 | 启用后切换现代 H2/H3 代理；`http3 #true` 时禁止 `ech-key-file`。 |
 | `http2` | 否 | `#bool` | `#true`（有 `tls` 时） | 需 `tls`；启用 `tls` 时 `http2` 与 `http3` 至少一项为 `#true`。 |
 | `http3` | 否 | `#bool` | `#false` | 需 `tls`；监听 UDP 同端口。 |
-| `connect-udp` | 否 | `#bool` | `#false` | 需 `tls` 且 `http3 #true`（RFC 9298）。 |
+| `datagram-library` | 否 | 模块 ID 或绝对库路径 | 未设置 | 需 `tls` 和 `http3 #true`。RFC 9298 使用 `datagram-library "module:masque"`。 |
 | `handshake-timeout-ms` | 否 | `uint32`（`1..3600000`） | `10000` | 需 `tls`。 |
 | `idle-timeout-ms` | 否 | `uint32`（`1..86400000`） | `60000` | 需 `tls`。 |
 | `native-bytes` | 否 | `uint64`（`65536..1073741824`） | `8388608`（8 MiB） | 需 `tls`；HTTP/2 & HTTP/3 底层内存预算。 |

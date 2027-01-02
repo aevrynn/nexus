@@ -153,8 +153,9 @@ namespace relay::http_stream {
         return {};
     }
 
-    [[gnu::cold]] static auto load_http_datagrams(std::uint32_t role) -> std::expected<nx_http_datagram_v1 const*, std::string> {
-        auto loaded = relay::plugin_descriptor(std::string(config::http_datagram_module), {}, role);
+    [[gnu::cold]] static auto load_http_datagrams(std::string const& library, std::uint32_t role)
+        -> std::expected<nx_http_datagram_v1 const*, std::string> {
+        auto loaded = relay::plugin_descriptor(library, {}, role | NX_DATAGRAMS);
         if (!loaded) return std::unexpected(std::move(loaded.error()));
         auto* api = nx_protocol_http_datagram(*loaded);
         if (!nx_http_datagram_valid(api)) return std::unexpected("missing HTTP datagram role");
@@ -164,7 +165,8 @@ namespace relay::http_stream {
     auto Profile::client(config::TcpProxyOutbound const& cfg) -> std::expected<std::unique_ptr<Profile>, std::string> {
         auto profile = std::make_unique<Profile>();
         if (cfg.udp && !cfg.plugin && cfg.http_version == config::HttpProxyVersion::h3) {
-            auto api = load_http_datagrams(NX_OUTBOUND);
+            if (cfg.datagram_library.empty()) return std::unexpected("missing HTTP proxy datagram-library");
+            auto api = load_http_datagrams(cfg.datagram_library, NX_OUTBOUND);
             if (!api) return std::unexpected(std::move(api.error()));
             profile->datagrams = *api;
         }
@@ -192,8 +194,9 @@ namespace relay::http_stream {
     auto Profile::server(config::HttpInbound const& cfg, std::optional<Credentials> const& creds)
         -> std::expected<std::unique_ptr<Profile>, std::string> {
         auto profile = std::make_unique<Profile>();
-        if (cfg.http3 && cfg.connect_udp && !cfg.plugin) {
-            auto api = load_http_datagrams(NX_INBOUND);
+        if (!cfg.datagram_library.empty()) {
+            if (!cfg.http3 || cfg.plugin) return std::unexpected("HTTP inbound datagram-library requires HTTP/3 CONNECT");
+            auto api = load_http_datagrams(cfg.datagram_library, NX_INBOUND);
             if (!api) return std::unexpected(std::move(api.error()));
             profile->datagrams = *api;
         }
@@ -229,7 +232,7 @@ namespace relay::http_stream {
             }
         }
         if (cfg.plugin) {
-            if (!cfg.has_tls || cfg.connect_udp) return std::unexpected("HTTP stream plugin requires an HTTPS byte stream");
+            if (!cfg.has_tls) return std::unexpected("HTTP stream plugin requires an HTTPS byte stream");
             auto versions = (cfg.http2 ? NX_HTTP_H2 : 0u) | (cfg.http3 ? NX_HTTP_H3 : 0u);
             auto bound = profile->bind(*cfg.plugin, NX_INBOUND, versions, cfg.native_bytes);
             if (!bound) return std::unexpected(std::move(bound.error()));

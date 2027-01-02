@@ -254,7 +254,8 @@ def suite_3_h3_proxy_and_connect_udp(nexus: pathlib.Path, d: pathlib.Path, echo_
 inbounds {{
   inbound "h3-in" type="http" {{
       listen host="127.0.0.1" port={sp_port}; authentication "password" username="u3" password-file="{pw}"
-      tls {{ certificate-file "{cert}"; private-key-file "{key}"; }}; http2 #false; http3 #true; connect-udp #true
+      tls {{ certificate-file "{cert}"; private-key-file "{key}"; }}; http2 #false; http3 #true
+      datagram-library "module:masque"
   }}
 }}
 outbounds {{
@@ -268,7 +269,8 @@ inbounds {{
 }}
 outbounds {{
   outbound "hc" type="http-connect" {{
-      http-version "h3"; server host="127.0.0.1" port={sp_port}; authentication username="u3" password-file="{pw}"; udp #true
+      http-version "h3"; server host="127.0.0.1" port={sp_port}; authentication username="u3" password-file="{pw}"
+      datagram-library "module:masque"
       tls {{ server-name "localhost"; ca-file "{cert}"; verify #true; }}
   }}
   outbound "direct" type="direct";

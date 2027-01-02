@@ -41,7 +41,8 @@ export namespace cli {
         inline auto same_outbound(config::TcpProxyOutbound const& a, config::TcpProxyOutbound const& b)
             noexcept -> bool {
             return a.plugin == b.plugin && a.protocol == b.protocol && a.udp == b.udp &&
-                a.http_version == b.http_version && a.multiplex == b.multiplex &&
+                a.http_version == b.http_version && a.datagram_library == b.datagram_library &&
+                a.multiplex == b.multiplex &&
                 a.finalmask == b.finalmask && a.http_channel == b.http_channel &&
                 same_opt(a.transport, b.transport, std::equal_to<>{}) && same_opt(a.http_tunnel, b.http_tunnel, std::equal_to<>{}) &&
                 a.connection_rotation_ms == b.connection_rotation_ms && a.max_sessions == b.max_sessions &&

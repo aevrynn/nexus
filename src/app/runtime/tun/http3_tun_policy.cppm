@@ -1,5 +1,5 @@
 // Materialize a public packet-port snapshot as native TUN routes.
-export module cli.masque_tun_policy;
+export module cli.http3_tun_policy;
 import std;
 import capy;
 import corosio;
@@ -9,7 +9,7 @@ import packet.endpoint_tun;
 import packet.tun_network_plan;
 import platform.ip_address;
 
-export namespace cli::masque_tun {
+export namespace cli::http3_tun {
     using Ip = std::array<std::uint8_t, 16>;
 
     inline auto parse_route(std::string_view text) noexcept -> std::optional<packet::TunCidr> {

@@ -496,7 +496,7 @@ XHTTP 共用 H1/H2/H3 载体，物理连接使用通用 `ConnectionPool` 和 `Po
 
 入站流量统计按通用流、数据报与 HTTP/3 角色记录。WireGuard、OpenVPN 和 OpenConnect 按相同的端点角色绑定，DNS 租约按端点标识、配置代次和执行器隔离。MASQUE 服务端共用 QUIC 应用监听和 IP 端口。新设备附着失败时先恢复旧设备，恢复失败后终止对应链路。CONNECT-UDP 用包内引用和绝对路径分别验证入站与出站。Linux 网络命名空间中的系统 TUN 验证了 CONNECT-IP、旧地址撤回、租约再用和停机，故障注入覆盖附着回滚。[IP 端点](../../src/relay/endpoints/plugin_ip.cpp) · [MASQUE 回归](../../tests/masque_endpoints_loopback_unit.cpp)
 
-HTTP/3 普通代理开启 UDP 时，从同一个 MASQUE 模块获得 HTTP 数据报角色。该角色负责 CONNECT-UDP 目标、请求/成功响应及上下文 ID，独立 MASQUE 端点与混合 HTTP CONNECT 监听复用同一目标和路径实现。移除宿主里的 URI 编解码和报文上下文处理。请求路径写入装配借出的缓冲，省去路径堆分配。普通 TCP CONNECT 不绑定这个角色。Linux 和 Android ARM64 QEMU 都通过同端口 TCP 与 UDP 回归，且两端发行宿主均不含 MASQUE 的 URI 模板。[公开数据报表](../../include/nexus/protocol_http_datagram.h) · [HTTP/3 回归](../../tests/naive_h2_h3_connect_udp_e2e.py)
+混合 HTTP/3 CONNECT 通过 `datagram-library "module:masque"` 显式选择 HTTP 数据报角色，装配时可替换为实现同一 C ABI 的库。该角色负责 CONNECT-UDP 目标、请求、成功响应及上下文 ID，独立 MASQUE 端点与混合 HTTP CONNECT 监听复用同一目标和路径实现。请求路径写入装配借出的缓冲，省去路径堆分配。普通 TCP CONNECT 无需配置数据报角色。CONNECT-IP 客户端通过相同的 HTTP/3 协议绑定提供网络快照，宿主的通用 TUN 装配负责设备、路由和拨号生命周期。[公开数据报表](../../include/nexus/protocol_http_datagram.h) · [HTTP/3 回归](../../tests/naive_h2_h3_connect_udp_e2e.py)
 
 控制面 `/v1/ws` 也使用随包 WebSocket 模块。只有收到升级请求才装载模块，随后每个连接缓存帧表。握手、帧和掩码从控制面删除，鉴权、同源校验、订阅和日志写入仍由控制面执行。Linux 和 Android ARM64 QEMU 通过首帧鉴权和订阅回归。Linux 还核对了缺模块时返回 HTTP 503、普通 REST 可用且升级前进程没有映射该库。[控制面回归](../../tests/core_control_e2e.py)
 

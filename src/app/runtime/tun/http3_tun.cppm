@@ -1,4 +1,4 @@
-export module cli.masque_tun;
+export module cli.http3_tun;
 import std;
 import capy;
 import config;
@@ -9,12 +9,12 @@ import quic.ech_config;
 import relay;
 
 namespace cli::tun_enabled {
-    struct MasqueTunBridgeOps;
+    struct Http3TunBridgeOps;
 }
 
 export namespace cli::tun_enabled {
-    class MasqueTunHost {
-        friend struct MasqueTunBridgeOps;
+    class Http3TunHost {
+        friend struct Http3TunBridgeOps;
 
         config::TunInbound options_;
         config::Http3TunnelPlan outbound_;
@@ -45,11 +45,10 @@ export namespace cli::tun_enabled {
         auto drive_detour(relay::Server& server, std::chrono::steady_clock::time_point deadline) -> capy::task<>;
         auto run(relay::Server& server) -> void;
     public:
-        MasqueTunHost(config::Http3ClientEndpoint const& endpoint, std::optional<std::string> lower_host);
-        ~MasqueTunHost();
-        MasqueTunHost(MasqueTunHost const&) = delete;
-        auto operator=(MasqueTunHost const&) -> MasqueTunHost& = delete;
-        auto start(relay::Server&) -> std::expected<std::string, std::string>;
+        Http3TunHost(config::Http3ClientEndpoint const& endpoint, std::optional<std::string> lower_host);
+        ~Http3TunHost();
+        Http3TunHost(Http3TunHost const&) = delete;
+        auto operator=(Http3TunHost const&) -> Http3TunHost& = delete;
         auto start(std::shared_ptr<relay::Server>) -> std::expected<std::string, std::string>;
         auto healthy() const noexcept -> bool;
         [[nodiscard]] auto device_name() const -> std::string;

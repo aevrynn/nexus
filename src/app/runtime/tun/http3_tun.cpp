@@ -1,8 +1,8 @@
 // Cross-platform CONNECT-IP client system TUN host powered by EndpointSystemTunDevice.
-module cli.masque_tun;
+module cli.http3_tun;
 import std;
 import config;
-import cli.masque_tun_policy;
+import cli.http3_tun_policy;
 import quic.transport_options;
 import relay.http3_datagrams.client;
 import cli.routed_packet_socket;
@@ -26,19 +26,19 @@ namespace cli::tun_enabled {
 
     }
 
-    struct MasqueTunBridgeOps {
+    struct Http3TunBridgeOps {
         template<class Client>
-        static auto bridge(MasqueTunHost& self, io::io_context& context, Client& client,
+        static auto bridge(Http3TunHost& self, io::io_context& context, Client& client,
             relay::Server& server, Clock::time_point deadline) -> capy::task<capy::results<>> {
             packet::EndpointTunPort tun_port;
-            masque_tun::TunWatcher watcher;
+            http3_tun::TunWatcher watcher;
             relay::TrafficRegistration traffic;
-            std::optional<masque_tun::SnapshotResult> snap;
+            std::optional<http3_tun::SnapshotResult> snap;
             std::vector<std::uint8_t> scratch(self.options_.mtu + 1), pending_tun_rx;
             std::size_t pending_size = 0;
 
             struct Cleanup {
-                MasqueTunHost& owner; Client& client; masque_tun::TunWatcher& watcher; packet::EndpointTunPort& tun;
+                Http3TunHost& owner; Client& client; http3_tun::TunWatcher& watcher; packet::EndpointTunPort& tun;
                 ~Cleanup() {
                     watcher.stop();
                     if (tun) {
@@ -77,7 +77,7 @@ namespace cli::tun_enabled {
                         { std::lock_guard lk(self.mutex_); self.live_device_name_.clear(); }
                         snap.reset();
                     } else {
-                        auto next = masque_tun::snapshot(self.options_.interface_name, *network,
+                        auto next = http3_tun::snapshot(self.options_.interface_name, *network,
                             std::span(self.outer_hosts_).first(self.outer_count_));
                         if (!next || std::ranges::any_of(next->addresses, [&](auto const& a) {
                                 return std::ranges::any_of(std::span(self.outer_hosts_).first(self.outer_count_),
@@ -147,25 +147,25 @@ namespace cli::tun_enabled {
                     !client.network() || client.network()->revision != epoch) continue;
                 auto next_dl = !tun_port ? deadline : Clock::now() +
                     std::chrono::milliseconds(!pending_tun_rx.empty() || pending_size ? 5 : 250);
-                co_await masque_tun::await_bridge_events(client.rx_event(), (tun_port && !pending_size) ? &watcher : nullptr, next_dl);
+                co_await http3_tun::await_bridge_events(client.rx_event(), (tun_port && !pending_size) ? &watcher : nullptr, next_dl);
                 if (self.stopped_.load(std::memory_order_acquire)) break;
             }
             co_return capy::results<>{};
         }
 
         template<class Client>
-        static auto drive(MasqueTunHost& self, io::io_context& context, Client& client,
+        static auto drive(Http3TunHost& self, io::io_context& context, Client& client,
             relay::Server& server, Clock::time_point deadline) -> capy::task<> {
             struct Finish { Client& client; ~Finish() { client.finish(); } } finish{client};
             (void)co_await capy::when_all(client.run(), bridge(self, context, client, server, deadline));
         }
     };
 
-    auto MasqueTunHost::use_detour() const noexcept -> bool {
+    auto Http3TunHost::use_detour() const noexcept -> bool {
         return outbound_.detour_index && *outbound_.detour_index >= 2;
     }
 
-    auto MasqueTunHost::fail(std::string reason) -> void {
+    auto Http3TunHost::fail(std::string reason) -> void {
         {
             std::lock_guard lock(mutex_);
             if (!error_) error_ = std::move(reason);
@@ -174,7 +174,7 @@ namespace cli::tun_enabled {
         stop_cv_.notify_all();
     }
 
-    auto MasqueTunHost::prepare() -> std::expected<void, std::string> {
+    auto Http3TunHost::prepare() -> std::expected<void, std::string> {
         if (config_error_) return std::unexpected(*config_error_);
         if (outbound_.detour_index && *outbound_.detour_index == 1)
             return std::unexpected("CONNECT-IP TUN cannot detour via block");
@@ -201,11 +201,11 @@ namespace cli::tun_enabled {
             if (!origin.empty() && parsed_ech->public_name == origin) return std::unexpected("CONNECT-IP TUN ECH public name matches the origin");
             ech_.emplace(std::move(*parsed_ech));
         }
-        auto parsed_static = masque_tun::parse_static_addresses(static_local_addresses_, std::span(outer_hosts_).first(outer_count_));
+        auto parsed_static = http3_tun::parse_static_addresses(static_local_addresses_, std::span(outer_hosts_).first(outer_count_));
         if (!parsed_static) return std::unexpected(parsed_static.error());
         for (auto const& text : options_.route_includes) {
-            auto route = masque_tun::parse_route(text);
-            if (!route || std::ranges::any_of(std::span(outer_hosts_).first(outer_count_), [&](auto const& h) { return masque_tun::route_contains(*route, h); }))
+            auto route = http3_tun::parse_route(text);
+            if (!route || std::ranges::any_of(std::span(outer_hosts_).first(outer_count_), [&](auto const& h) { return http3_tun::route_contains(*route, h); }))
                 return std::unexpected("CONNECT-IP TUN route is invalid or includes an outer server");
             routes_.push_back(*route);
         }
@@ -225,7 +225,7 @@ namespace cli::tun_enabled {
         return {};
     }
 
-    auto MasqueTunHost::drive_direct(io::io_context& context, relay::Server& server, Clock::time_point deadline) -> capy::task<> {
+    auto Http3TunHost::drive_direct(io::io_context& context, relay::Server& server, Clock::time_point deadline) -> capy::task<> {
         auto binding = outbound_.tcp_options.binding;
         if (!binding.network) {
             h3::Client<> client(context, *profile_);
@@ -234,7 +234,7 @@ namespace cli::tun_enabled {
                 ? client.start(peer_, &binding, ech_ ? &*ech_ : nullptr, std::chrono::seconds(10), deadline)
                 : co_await client.start_protected(peer_, binding, ech_ ? &*ech_ : nullptr, deadline, error, std::chrono::seconds(10));
             if (started)
-                co_await MasqueTunBridgeOps::drive(*this, context, client, server, deadline);
+                co_await Http3TunBridgeOps::drive(*this, context, client, server, deadline);
             co_return;
         }
         auto paths = (*binding.network)(peer_.is_v6());
@@ -258,7 +258,7 @@ namespace cli::tun_enabled {
             bool retry = false;
             auto authorize = [&]() -> capy::task<capy::results<>> {
                 auto ready = co_await client.wait_http_ready(attempt, stop);
-                if (ready) co_return co_await MasqueTunBridgeOps::bridge(*this, context, client, server, deadline);
+                if (ready) co_return co_await Http3TunBridgeOps::bridge(*this, context, client, server, deadline);
                 retry = !stop.stop_requested() && client.retryable_http_handshake(attempt);
                 client.request_stop();
                 co_return capy::results<>{};
@@ -268,7 +268,7 @@ namespace cli::tun_enabled {
         }
     }
 
-    auto MasqueTunHost::drive_detour(relay::Server& server, Clock::time_point deadline) -> capy::task<> {
+    auto Http3TunHost::drive_detour(relay::Server& server, Clock::time_point deadline) -> capy::task<> {
         auto quota = server.acquire_session();
         if (!quota) co_return;
         auto& context = server.executor_context();
@@ -293,7 +293,7 @@ namespace cli::tun_enabled {
             family = 4;
         }
         packet::TunCidr outer{family, address, static_cast<std::uint8_t>(family == 4 ? 32 : 128)};
-        if (std::ranges::any_of(routes_, [&](auto const& r) { return masque_tun::route_contains(r, outer); })) {
+        if (std::ranges::any_of(routes_, [&](auto const& r) { return http3_tun::route_contains(r, outer); })) {
             fail("CONNECT-IP TUN route includes the connected physical detour peer");
             co_return;
         }
@@ -304,16 +304,16 @@ namespace cli::tun_enabled {
         auto prepared = co_await client.socket().prepare(deadline);
         if (!prepared || stop.stop_requested()) co_return;
         if (client.start(peer_, nullptr, ech_ ? &*ech_ : nullptr, std::chrono::seconds(10)))
-            co_await MasqueTunBridgeOps::drive(*this, context, client, server, deadline);
+            co_await Http3TunBridgeOps::drive(*this, context, client, server, deadline);
     }
 
-    auto MasqueTunHost::run(relay::Server& server) -> void {
+    auto Http3TunHost::run(relay::Server& server) -> void {
         bool const detoured = use_detour();
         std::optional<io::io_context> direct;
         if (!detoured) direct.emplace();
         auto& context = detoured ? server.executor_context() : *direct;
         struct ClearContext {
-            MasqueTunHost& owner;
+            Http3TunHost& owner;
             ~ClearContext() { std::lock_guard lk(owner.mutex_); owner.active_context_ = nullptr; }
         } clear_ctx{*this};
         { std::lock_guard lk(mutex_); active_context_ = &context; }
@@ -345,7 +345,7 @@ namespace cli::tun_enabled {
         }
     }
 
-    MasqueTunHost::MasqueTunHost(config::Http3ClientEndpoint const& ep, std::optional<std::string> lower_host)
+    Http3TunHost::Http3TunHost(config::Http3ClientEndpoint const& ep, std::optional<std::string> lower_host)
         : outbound_(ep), lower_host_(std::move(lower_host)), static_local_addresses_(ep.local_addresses) {
         options_.interface_name = ep.l3.interface_name;
         options_.mtu = ep.l3.mtu;
@@ -354,24 +354,9 @@ namespace cli::tun_enabled {
         if (ep.l3.on_demand) config_error_ = "HTTP/3 system TUN does not support on-demand mode";
     }
 
-    MasqueTunHost::~MasqueTunHost() { stop(); }
+    Http3TunHost::~Http3TunHost() { stop(); }
 
-    auto MasqueTunHost::start(relay::Server& server) -> std::expected<std::string, std::string> {
-        auto ready = prepare();
-        if (!ready) return std::unexpected(ready.error());
-        if (use_detour()) {
-            auto prepared = server.prepare_routing(1);
-            if (!prepared) return std::unexpected("cannot prepare CONNECT-IP TUN outbound: " + prepared.error().message());
-            auto active = server.activate_context();
-            if (!active) return std::unexpected("cannot activate CONNECT-IP TUN outbound: " + active.error().message());
-        }
-        worker_ = std::jthread([this, &server] {
-            try { run(server); } catch (...) { fail("CONNECT-IP TUN worker failed"); }
-        });
-        return options_.interface_name;
-    }
-
-    auto MasqueTunHost::start(std::shared_ptr<relay::Server> accounting) -> std::expected<std::string, std::string> {
+    auto Http3TunHost::start(std::shared_ptr<relay::Server> accounting) -> std::expected<std::string, std::string> {
         auto ready = prepare();
         if (!ready) return std::unexpected(ready.error());
         if (!accounting) {
@@ -398,11 +383,11 @@ namespace cli::tun_enabled {
         return options_.interface_name;
     }
 
-    auto MasqueTunHost::healthy() const noexcept -> bool { return !failed_.load(std::memory_order_acquire); }
-    auto MasqueTunHost::device_name() const -> std::string { std::lock_guard lk(mutex_); return live_device_name_; }
-    auto MasqueTunHost::failure() const -> std::optional<std::string> { std::lock_guard lk(mutex_); return error_; }
+    auto Http3TunHost::healthy() const noexcept -> bool { return !failed_.load(std::memory_order_acquire); }
+    auto Http3TunHost::device_name() const -> std::string { std::lock_guard lk(mutex_); return live_device_name_; }
+    auto Http3TunHost::failure() const -> std::optional<std::string> { std::lock_guard lk(mutex_); return error_; }
 
-    auto MasqueTunHost::stop() noexcept -> void {
+    auto Http3TunHost::stop() noexcept -> void {
         { std::lock_guard lk(mutex_); stopped_.store(true, std::memory_order_release); if (active_context_) active_context_->stop(); }
         stop_cv_.notify_all();
         if (worker_.joinable()) worker_.join();

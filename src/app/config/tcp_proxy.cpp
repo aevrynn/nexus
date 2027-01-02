@@ -13,6 +13,16 @@ namespace config {
     auto parse_quic_ech_field(kdl::Node const&,QuicEchOptions&) -> bool;
     auto parse_outbound_tls_fragment(kdl::Node const&,OutboundTlsFragment&) -> std::expected<void,std::string>;
 
+    auto library_reference(kdl::Node const& field) -> std::string const* {
+        auto* path = kdl::scalar(field);
+        if (!path) return nullptr;
+        constexpr std::string_view prefix = "module:";
+        bool const valid = path->starts_with(prefix)
+            ? PluginSpec::valid_protocol_id(std::string_view(*path).substr(prefix.size()))
+            : plugins_supported && kdl::absolute_path(*path);
+        return valid ? path : nullptr;
+    }
+
     namespace {
         auto parse_cc(kdl::Node const& node, std::string& target) -> bool {
             auto value = kdl::scalar(node);
@@ -91,13 +101,8 @@ namespace config {
         bool options_seen = false;
         for (auto& child : node.children) {
             if (child.name == "library") {
-                auto path = kdl::scalar(child);
-                constexpr std::string_view module_prefix = "module:";
-                if (!spec.library.empty() || !path ||
-                    !(path->starts_with(module_prefix)
-                        ? PluginSpec::valid_protocol_id(std::string_view(*path).substr(module_prefix.size()))
-                        : plugins_supported && kdl::absolute_path(*path)))
-                    return fail("library", "expected a declared library");
+                auto path = library_reference(child);
+                if (!spec.library.empty() || !path) return fail("library", "expected a declared library");
                 spec.library = *path;
             } else if (child.name == "protocol") {
                 auto name = kdl::scalar(child);
@@ -232,6 +237,10 @@ namespace config {
                 else if (*v=="h2") result.http_version=HttpProxyVersion::h2;
                 else if (*v=="h3") result.http_version=HttpProxyVersion::h3;
                 else return error("HTTP proxy http-version must be h1, auto, h2 or h3");
+            } else if (child.name == "datagram-library" && protocol == TcpProxyProtocol::http_connect) {
+                auto path = library_reference(child);
+                if (!path || !result.datagram_library.empty()) return error("invalid or duplicate HTTP proxy datagram-library");
+                result.datagram_library = *path;
             } else if (child.name=="connection-rotation-interval" && protocol==TcpProxyProtocol::http_connect) {
                 auto value=scalar(child);
                 auto ms=value ? parse_duration_ms(*value) : std::nullopt;
@@ -302,7 +311,7 @@ namespace config {
                 auto mode = scalar(child);
                 if (udp_seen || !mode || *mode != "native") return error("invalid plugin udp-mode");
                 result.plugin->native_datagrams = result.udp = udp_seen = true;
-            } else if (child.name=="udp" && module.empty()) {
+            } else if (child.name=="udp" && module.empty() && protocol != TcpProxyProtocol::http_connect) {
                 auto enabled=boolean(child);
                 if (udp_seen || !enabled) return error("TCP proxy outbound udp requires one boolean");
                 result.udp=*enabled;
@@ -339,6 +348,11 @@ namespace config {
             if (!protocols.empty() && !std::ranges::contains(protocols, result.http_tunnel ? "h2" : "http/1.1"))
                 return error(result.http_tunnel ? "HTTP tunnel requires HTTP/2 ALPN" : "plugin transport requires HTTP/1.1 ALPN");
         }
+        if (!result.datagram_library.empty()) {
+            if (result.http_version != HttpProxyVersion::h3 || result.plugin)
+                return error("HTTP proxy datagram-library requires HTTP/3 CONNECT");
+            result.udp = true;
+        }
         if (protocol == TcpProxyProtocol::http_connect && result.plugin &&
             (result.udp || (result.http_version != HttpProxyVersion::h2 && result.http_version != HttpProxyVersion::h3)))
             return error("HTTP stream plugins require http-version h2 or h3 with UDP disabled");
@@ -350,8 +364,6 @@ namespace config {
             return error("TCP proxy ECH requires TLS 1.3");
         if (result.http_version!=HttpProxyVersion::h1 && !result.tls)
             return error("HTTP/2 and HTTP/3 proxy outbounds require TLS");
-        if (protocol==TcpProxyProtocol::http_connect && result.udp && result.http_version!=HttpProxyVersion::h3)
-            return error("HTTP CONNECT UDP requires http-version \"h3\"");
         if (result.http_version==HttpProxyVersion::h3) {
             if (result.tls && result.tls->fingerprint==TlsFingerprint::tls12)
                 return error("HTTP/3 proxy cannot use tls12 fingerprint");

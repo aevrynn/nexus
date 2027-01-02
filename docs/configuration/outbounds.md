@@ -326,7 +326,9 @@ Naive 和支持复用连接的 HTTP CONNECT 可用 `connection-rotation-interval
 导入 Mihomo YAML 时，Naive 的 `protocol: https`（默认）映射为 `h2`，`protocol: quic` 映射为 `h3`，均仅代理 TCP 目标。显式 `protocol` 优先于旧订阅的 `network: quic`。遇到不支持的协议值会跳过该节点并记录警告。`sni` 用作 TLS 服务器名称，拨号地址仍取 `server`。
 
 ### 4.13 `socks5` 与 `http-connect` 出站
-- **共有**：必填 `server`；可选行内 `authentication username="<u>" password-file="<abs>"`（`http-connect` 禁 `:`）、`udp`（默认 `#false`：`socks5` 启用时禁非 `direct` detour；`http-connect` 启用时要求 `http-version "h3"`）、`tcp-fast-open`（`h3` 下禁 `#true`）。
+- **共有**：必填 `server`；可选行内 `authentication username="<u>" password-file="<abs>"`（`http-connect` 禁 `:`），以及 `tcp-fast-open`（`h3` 下禁 `#true`）。
+- **SOCKS5**：`udp` 默认关闭。启用时只支持 `direct` detour。
+- **HTTP CONNECT 数据报**：`http-version "h3"` 可用 `datagram-library` 绑定带 HTTP 数据报能力的模块 ID 或绝对库路径。RFC 9298 使用 `datagram-library "module:masque"`。
 - **`http-connect` 专有**：`http-version`（`"h1"`\|`"auto"`\|`"h2"`\|`"h3"`，默认 `"h1"`）、`tls`（非 `h1` 必填，支持 ECH 与浏览器指纹默认 PQ）、`max-sessions`（默认 `0`）、`handshake-timeout-ms`（默认 `10000`）、`idle-timeout-ms`（默认 `60000`）、`native-bytes`（默认 `8388608`）。
 
 ---

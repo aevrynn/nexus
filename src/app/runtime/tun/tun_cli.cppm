@@ -6,7 +6,7 @@ import config;
 import relay;
 import relay.dns_routing;
 import cli.tun_host;
-import cli.masque_tun;
+import cli.http3_tun;
 import cli.tun_redirect_config;
 export import cli.tun_strict_network;
 
@@ -24,13 +24,12 @@ export namespace cli::tun_enabled {
         struct Entry {
             config::TunInbound config;
             std::unique_ptr<TunHost> host;
-            std::unique_ptr<MasqueTunHost> masque;
             bool device_adopted = false;
             TunRedirectConfig redirect;
             std::optional<relay::DnsRouting> initial_dns;
         };
         std::vector<std::optional<Entry>> entries_;
-        std::vector<std::unique_ptr<MasqueTunHost>> endpoint_tuns_;
+        std::vector<std::unique_ptr<Http3TunHost>> endpoint_tuns_;
         std::optional<std::string> failure_;
         logging::Runtime const* logs_;
     public:

@@ -103,7 +103,7 @@ export namespace config {
         std::optional<MultiplexConfig> multiplex;
         utility::IndirectOptional<HttpTunnelTransport> http_tunnel;
         utility::IndirectOptional<HttpUpgradeTransport> transport;
-        std::string host,username,password_file;
+        std::string host,username,password_file,datagram_library;
         std::uint16_t port=0;
         std::uint32_t connect_timeout_ms=10000;
         std::optional<std::string> bootstrap_resolver,detour;

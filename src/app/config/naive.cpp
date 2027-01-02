@@ -33,7 +33,7 @@ namespace config {
                            field.name == "connection-receive-window") {
                     options.children.push_back(std::move(field));
                 } else if (PluginSpec::is_field(field.name) || field.name == "http-version" ||
-                           field.name == "http2" || field.name == "http3" || field.name == "connect-udp" ||
+                           field.name == "http2" || field.name == "http3" || field.name == "datagram-library" ||
                            field.name == "udp" || field.name == "transport" || field.name == "udp-advertise-ip") {
                     return kdl::error("unsupported NaiveProxy field: ", field.name);
                 } else {

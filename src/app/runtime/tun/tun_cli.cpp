@@ -7,7 +7,7 @@ import relay.dns_routing;
 import cli.outbounds;
 import cli.tun_host;
 import cli.proxy_run_state;
-import cli.masque_tun;
+import cli.http3_tun;
 import cli.tun_redirect_config;
 import platform.platform_defaults;
 import platform.unique_fd;
@@ -88,7 +88,6 @@ namespace cli::tun_enabled {
     auto Runtime::start(std::size_t index, relay::Server& server) -> std::expected<std::string, std::string> {
         if (index >= entries_.size() || !entries_[index]) return std::unexpected("TUN inbound not configured");
         auto& e = *entries_[index];
-        if (e.masque) return e.masque->start(server);
         if (e.device_adopted) return std::unexpected("TUN device-fd has already been adopted");
         auto tun_cfg = e.config;
         auto tun_redirect = e.redirect;
@@ -155,9 +154,9 @@ namespace cli::tun_enabled {
         auto const& m = std::get<config::Http3ClientEndpoint>(ep.config);
         std::optional<std::string> lower_host;
         if (m.detour_index && *m.detour_index == 1)
-            return std::unexpected("MASQUE system TUN endpoint cannot detour via block");
+            return std::unexpected("HTTP/3 system TUN endpoint cannot detour via block");
         if (m.detour && !m.detour->empty() && *m.detour != "direct" && (!m.detour_index || *m.detour_index < 2))
-            return std::unexpected("MASQUE system TUN endpoint detour '" + *m.detour + "' could not be resolved");
+            return std::unexpected("HTTP/3 system TUN endpoint detour '" + *m.detour + "' could not be resolved");
         if (m.detour_index && *m.detour_index >= 2) {
             auto resolve_slot = [&](std::size_t target_idx, std::string& host_out,
                                     std::optional<std::size_t>& next_detour,
@@ -180,14 +179,14 @@ namespace cli::tun_enabled {
                         if (dep.kind() == config::EndpointKind::datagram_ip ||
                             dep.kind() == config::EndpointKind::mesh ||
                             dep.kind() == config::EndpointKind::http3_client) {
-                            reject_reason = "MASQUE system TUN endpoint cannot detour via " +
+                            reject_reason = "HTTP/3 system TUN endpoint cannot detour via " +
                                 std::string(dep.type_name()) +
                                 " endpoint '" + dep.name + "' (physical transport peer unavailable)";
                             return true;
                         }
                         if (dep.kind() == config::EndpointKind::tls_ip &&
                             next_detour && *next_detour >= 2) {
-                            reject_reason = "MASQUE system TUN endpoint cannot detour via chained VPN endpoint '" +
+                            reject_reason = "HTTP/3 system TUN endpoint cannot detour via chained VPN endpoint '" +
                                 dep.name + "' (physical transport peer unavailable)";
                             return true;
                         }
@@ -206,7 +205,7 @@ namespace cli::tun_enabled {
                 std::string hop_host, reject_reason;
                 std::optional<std::size_t> next_detour;
                 if (!resolve_slot(cur, hop_host, next_detour, reject_reason))
-                    return std::unexpected("MASQUE system TUN endpoint detour index is invalid");
+                    return std::unexpected("HTTP/3 system TUN endpoint detour index is invalid");
                 if (!reject_reason.empty()) return std::unexpected(std::move(reject_reason));
                 if (depth == 0 && !hop_host.empty()) lower_host = std::move(hop_host);
                 if (!next_detour || *next_detour < 2) break;
@@ -215,7 +214,7 @@ namespace cli::tun_enabled {
             if (!lower_host || lower_host->empty())
                 lower_host = m.detour.value_or(std::string("detour"));
         }
-        endpoint_tuns_.push_back(std::make_unique<MasqueTunHost>(m, std::move(lower_host)));
+        endpoint_tuns_.push_back(std::make_unique<Http3TunHost>(m, std::move(lower_host)));
         return {};
     }
 
@@ -224,7 +223,7 @@ namespace cli::tun_enabled {
         if (endpoint_tuns_.empty()) return names;
         if (!accounting) {
             auto created = relay::Server::create_routing_only();
-            if (!created) return std::unexpected("cannot create MASQUE TUN endpoint accounting server");
+            if (!created) return std::unexpected("cannot create HTTP/3 TUN endpoint accounting server");
             accounting = std::shared_ptr<relay::Server>(std::move(*created));
         }
         names.reserve(endpoint_tuns_.size());
@@ -274,7 +273,6 @@ namespace cli::tun_enabled {
     auto Runtime::healthy() const noexcept -> bool {
         bool inbounds_ok = std::ranges::all_of(entries_, [](auto const& e) {
             if (!e) return true;
-            if (e->masque) return e->masque->healthy();
             return !e->host || e->host->healthy();
         });
         bool eps_ok = std::ranges::all_of(endpoint_tuns_, [](auto const& h) { return !h || h->healthy(); });
@@ -283,7 +281,6 @@ namespace cli::tun_enabled {
 
     auto Runtime::failure() const -> std::optional<std::string> {
         for (auto const& e : entries_) if (e) {
-            if (e->masque) if (auto err = e->masque->failure()) return err;
             if (e->host) if (auto err = e->host->failure()) return err;
         }
         for (auto const& h : endpoint_tuns_) if (h) {
@@ -294,9 +291,6 @@ namespace cli::tun_enabled {
 
     auto Runtime::stop() noexcept -> void {
         for (auto& h : endpoint_tuns_) if (h) h->stop();
-        for (auto& e : entries_) if (e) {
-            if (e->masque) e->masque->stop();
-            if (e->host) e->host->stop();
-        }
+        for (auto& e : entries_) if (e && e->host) e->host->stop();
     }
 }
