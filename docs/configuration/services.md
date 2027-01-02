@@ -129,7 +129,7 @@ services {
 - **`certificate {}`**：全局 TLS 根证书库回退源（自动填充所有未显式配置 `ca-file` 的 TLS 出站、端点、`http-clients` 与策略组 HTTPS 探活）。
   - `ca-file "<abs-path>"`：显式 PEM 根证书路径。
   - `store "system"|"custom"`（默认 `"custom"`）：设为 `"system"` 且未设 `ca-file` 时自动探测 `/etc/ssl/certs/ca-certificates.crt`、`/etc/pki/tls/certs/ca-bundle.crt`、`/etc/ssl/cert.pem`。最终必须解析出非空 CA 文件。
-- **`ntp {}`**：内置 SNTPv4 时钟偏移校准：
+- **`ntp {}`**：仅显式启用 `ntp` 构建功能时提供进程内 SNTPv4 校准。默认发行版使用系统时钟。
   - `server host="<host>" [port=<1..65535, def 123>]`（**必填**，不支持单串简写）
   - `interval-ms`（`1000..86400000`，默认 `1800000` / 30m）
   - `timeout-ms`（`100..30000`，默认 `5000` / 5s）

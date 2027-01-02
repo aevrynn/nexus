@@ -19,7 +19,7 @@ namespace trojan {
         auto flags = api->capabilities;
         return {net::PacketTransportKind::framed,
                 {flags & NX_SOCKS_ADDRESS ? net::AddressWire::socks : net::AddressWire::uot,
-                 false, (flags & NX_TRAILING_CRLF) != 0}, false};
+                 false, (flags & NX_TRAILING_CRLF) != 0}};
     }
 
     inline auto target(Command command, Address const& address) -> nx_destination {

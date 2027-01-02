@@ -14,17 +14,17 @@ REQUIRED_EMBEDDED = {
     "hy2-cli", "tuic", "wireguard-outbound", "dns-https", "dns-fakeip", "srs",
 }
 REQUIRED_SIDECAR = (REQUIRED_EMBEDDED - {"profile-embedded"}) | {
-    "profile-sidecar", "ssh", "naive", "control-http", "ntp", "xhttp-vless", "grpc-vless",
+    "profile-sidecar", "ssh", "naive", "control-http", "xhttp-vless", "grpc-vless",
 }
 FORBIDDEN_SIDECAR = {
     "io-uring", "ktls", "log-journald", "tproxy-udp", "tun-host-dns",
     "acme", "sni-demux", "dns-dhcp", "dns-mdns", "derp-server", "ssmapi",
-    "openvpn", "openconnect", "reverse-tunnel", "bridge", "tor", "masque-ip-server",
+    "openvpn", "openconnect", "reverse-tunnel", "bridge", "tor", "masque-ip-server", "ntp",
 }
 FORBIDDEN_EMBEDDED = FORBIDDEN_SIDECAR | {
     "tls-certificate-compression", "masque-ip-endpoint", "xhttp-vless", "grpc-vless",
     "snell", "shadowtls-proxy", "ssh", "naive", "control-http", "metrics-openmetrics",
-    "ntp", "dns-https3", "http-client-h3",
+    "dns-https3", "http-client-h3",
 }
 REQUIRED_DISTRIBUTION = REQUIRED_SIDECAR | {
     "profile-distribution", "profile-forwarding", "management",

@@ -76,7 +76,7 @@ profile-sidecar = [
     "tls-certificate-compression", "dns-https3", "http-client-h3",
     "xhttp-vless", "grpc-vless", "masque-ip-endpoint",
     "snell", "shadowtls-proxy", "ssh", "naive",
-    "control-http", "metrics-openmetrics", "ntp",
+    "control-http", "metrics-openmetrics",
 ]
 profile-forwarding = [
     "profile-sidecar", "masque-ip-server", "memory-budget", "derp-server",
