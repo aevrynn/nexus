@@ -18,7 +18,6 @@ import corosio;
 import :types;
 import :session_interface;
 import :internal_decls;
-import :server_interface;
 
 namespace relay {
     struct TlsAuthServerProfile {
@@ -173,8 +172,7 @@ namespace relay {
                     auto parsed = parser->feed(incoming);
                     if (!parsed) { fallback = true; break; }
                     if (parsed->hello) {
-                        auto* server = Server::from_context(context);
-                        auto now = platform::WallClock::seconds(server ? server->runtime_wall_clock().get() : nullptr);
+                        auto now = platform::WallClock::seconds(session.resources ? session.resources->wall_clock : nullptr);
                         if (now < 0) co_return std::nullopt;
                         auto const& hello = *parsed->hello;
                         auto view = nx_tls_peer_hello{tls_auth::view(parsed->message), tls_auth::view(hello.session_id),

@@ -218,7 +218,7 @@ namespace sntp {
             NX_SERVICE_ACTIVE_ABI, sizeof(nx_service_active_v1),
             [](void* data, nx_task_scope* scope, std::uint64_t generation) noexcept {
                 return static_cast<Service*>(data)->bind(scope, generation);
-            }, NX_SERVICE_NEEDS_CLOCK_SOURCE,
+            }, NX_SERVICE_NEEDS_CLOCK_SOURCE | NX_SERVICE_NEEDS_LOCAL_DNS,
         };
         constexpr nx_service_v1 service{
             .version = NX_SERVICE_ABI, .size = sizeof(nx_service_v1),

@@ -49,7 +49,7 @@ export namespace cli::run_detail {
         -> std::shared_ptr<::platform::network::Monitor> {
         std::shared_ptr<::platform::network::Monitor> monitor;
         auto neighbors = cfg.dns || cfg.ordered_tcp || std::ranges::any_of(cfg.inbounds, uses_transparent_metadata);
-        if (cfg.direct_network || cfg.defaults.auto_detect_interface || cfg.defaults.default_network_strategy ||
+        if (cfg.wall_clock || cfg.direct_network || cfg.defaults.auto_detect_interface || cfg.defaults.default_network_strategy ||
             !cfg.control_socket.empty() || cfg.control_http || neighbors || !cfg.selectors.empty())
             monitor = std::make_shared<::platform::network::Monitor>(neighbors);
         config::attach_source_monitor(cfg, monitor);

@@ -1,6 +1,7 @@
 // Session state, tunnel chaining, and ingress endpoint helper declarations.
 export module relay:session_interface;
 import std;
+import platform.wall_clock;
 import containers.inplace_vector;
 import capy;
 import corosio;
@@ -99,6 +100,7 @@ namespace relay {
         std::optional<SessionQuota> splice_pipes;
         std::size_t splice_max_idle_pipes = SplicePipePool::kMaxIdlePipes;
         std::shared_ptr<PrincipalPolicy const> principals;
+        platform::WallClock const* wall_clock = nullptr;
         io::endpoint udp_advertise;
         [[nodiscard]] auto worker_splice_limit(std::size_t count) const noexcept -> std::size_t {
             return splice_pipes ? std::clamp<std::size_t>(splice_pipes->limit() / count, 2,

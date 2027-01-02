@@ -388,7 +388,7 @@ namespace relay {
                                  std::optional<std::uint32_t> direct_mark,bool share_parent_traffic)->void {
         if(running || (listener && listener->is_open()) || !sessions.empty() || !workers.empty())throw std::logic_error("stop before inheriting routing");
                 this->network_monitor=parent.network_monitor;
-                this->wall_clock=parent.wall_clock;
+                this->set_wall_clock(parent.wall_clock);
                 this->find_process_enabled=parent.find_process_enabled;
                 this->group_hooks=parent.group_hooks;
                 this->policy=parent.policy;

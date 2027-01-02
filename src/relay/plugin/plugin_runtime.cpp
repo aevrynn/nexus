@@ -336,6 +336,10 @@ namespace relay {
         auto tasks = std::make_shared<ServiceTasks>(io, std::move(profile));
         if (auto result = tasks->owner.set_direct_tcp_options(options); !result)
             return std::unexpected(std::move(result.error()));
+        if (nx_service_requirements(active) & NX_SERVICE_NEEDS_LOCAL_DNS) {
+            if (auto result = tasks->owner.prepare_routing(1); !result)
+                return std::unexpected("cannot prepare service bootstrap DNS: " + result.error().message());
+        }
         if (auto result = tasks->owner.activate_context(); !result)
             return std::unexpected("cannot activate service executor: " + result.error().message());
         tasks->bound = true;

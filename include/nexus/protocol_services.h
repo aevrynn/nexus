@@ -137,7 +137,8 @@ NX_SDK_INLINE int nx_service_listener_valid(const nx_service_listener_v2 *api) {
    NX_READY to stage those listeners or a negative status to roll them all back.
    Lifecycle start runs when the host publishes admission. All task operations
    use the existing runtime tables. The scope provides direct dialing,
-   bootstrap resolution, timers and buffers. It has no forwarding route.
+   timers and buffers. Request NX_SERVICE_NEEDS_LOCAL_DNS to enable
+   bootstrap resolution on the local resolver. The scope has no forwarding route.
    Network change keeps listener IDs, discards other handles and completes old
    tasks before network_changed allows new work. Lifecycle stop and drained
    also run after a bind failure or an unpublished configuration, before
@@ -145,10 +146,11 @@ NX_SDK_INLINE int nx_service_listener_valid(const nx_service_listener_v2 *api) {
 typedef struct nx_service_active_v1 {
     uint32_t version, size;
     int (*bind)(void *configuration, nx_task_scope *scope, uint64_t generation);
-    uint32_t requirements; /* optional; NX_SERVICE_NEEDS_CLOCK_SOURCE */
+    uint32_t requirements; /* optional NX_SERVICE_NEEDS_* flags */
 } nx_service_active_v1;
 
 #define NX_SERVICE_NEEDS_CLOCK_SOURCE 1u
+#define NX_SERVICE_NEEDS_LOCAL_DNS 2u
 
 NX_SDK_INLINE uint32_t nx_service_requirements(const nx_service_active_v1 *api) {
     return api && api->size >= offsetof(nx_service_active_v1, requirements) + sizeof(api->requirements)
@@ -158,7 +160,7 @@ NX_SDK_INLINE uint32_t nx_service_requirements(const nx_service_active_v1 *api) 
 NX_SDK_INLINE int nx_service_active_valid(const nx_service_active_v1 *api) {
     return api && api->version == NX_SERVICE_ACTIVE_ABI &&
            api->size >= offsetof(nx_service_active_v1, bind) + sizeof(api->bind) && api->bind &&
-           !(nx_service_requirements(api) & ~NX_SERVICE_NEEDS_CLOCK_SOURCE);
+           !(nx_service_requirements(api) & ~(NX_SERVICE_NEEDS_CLOCK_SOURCE | NX_SERVICE_NEEDS_LOCAL_DNS));
 }
 
 #ifdef __cplusplus

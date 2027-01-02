@@ -326,7 +326,10 @@ export namespace relay {
         [[nodiscard]] auto set_tcp_splice_pipes(std::size_t maximum) -> bool;
         auto acquire_session() noexcept -> std::optional<SessionQuota::Lease> { return quota.try_acquire(); }
         auto executor_context() noexcept -> io::io_context& { return context; }
-        auto set_wall_clock(std::shared_ptr<platform::WallClock> clock) noexcept -> void { wall_clock = std::move(clock); }
+        auto set_wall_clock(std::shared_ptr<platform::WallClock> clock) noexcept -> void {
+            wall_clock = std::move(clock);
+            session_resources.wall_clock = wall_clock.get();
+        }
         [[nodiscard]] auto runtime_wall_clock() const noexcept -> std::shared_ptr<platform::WallClock> const& { return wall_clock; }
         [[nodiscard]] static auto from_context(io::io_context&) noexcept -> Server*;
         [[nodiscard]] auto enable_transparent_udp() noexcept -> bool;
