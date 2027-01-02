@@ -12,7 +12,8 @@ import proxy.v5;
 import rules;
 import socks5;
 import socks5.udp_ingress;
-import socks5.udp_tunnel_authorization;
+import socks5.udp_route;
+import net.udp_authorization;
 import net.packet_channel;
 import :types;
 import :tunnel_facade;
@@ -50,7 +51,7 @@ namespace relay::session_udp_detail {
             std::size_t outbound;
             std::shared_ptr<void> lease;
             pro::proxy<TunnelFacade> tunnel;
-            socks5::UdpTunnelAuthorization authorization;
+            net::UdpAuthorization authorization;
             net::DatagramFraming framing;
             ChannelStream packet_stream;
             std::unique_ptr<net::PacketChannel<ChannelStream>> channel;
@@ -191,7 +192,7 @@ namespace relay::session_udp_detail {
             }
             if (!net::encode_datagram_into(relay.tx_frame, relay.framing, packet_address(relay.target), packet.packet.data))
                 co_return Send::dropped;
-            auto token = relay.authorization.begin(relay.target);
+            auto token = relay.authorization.begin(socks5::udp_endpoint(relay.target));
             if (!token) co_return Send::dropped;
             credit->submit();
             auto sent = co_await relay.tunnel->send(relay.tx_frame);

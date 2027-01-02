@@ -7,7 +7,7 @@ import proxy.v5;
 import net.datagram_frame;
 import socks5;
 import socks5.udp_ingress;
-import socks5.udp_tunnel_authorization;
+import net.udp_authorization;
 import net.packet_channel;
 import net.stream_datagrams;
 import :types;
@@ -20,7 +20,7 @@ namespace relay::session_udp_detail {
     struct UotSlot {
         std::size_t outbound = 1;
         pro::proxy<TunnelFacade> tunnel;
-        socks5::UdpTunnelAuthorization authorization;
+        net::UdpAuthorization authorization;
         net::DatagramFraming framing;
         ChannelStream packet_stream;
         std::unique_ptr<net::PacketChannel<ChannelStream>> channel;
@@ -49,7 +49,7 @@ namespace relay::session_udp_detail {
     };
 
     auto uot_read_framed(Session& session, socks5::UdpIngress& ingress,
-        pro::proxy<TunnelFacade>& tunnel, socks5::UdpTunnelAuthorization& authorization, net::DatagramFraming framing,
+        pro::proxy<TunnelFacade>& tunnel, net::UdpAuthorization& authorization, net::DatagramFraming framing,
         std::size_t outbound, net::ProxyAddress peer, socks5::UdpPeer const* alias = nullptr, bool const* closing = nullptr,
         Clock::time_point* touched = nullptr) -> capy::task<>;
 }

@@ -10,7 +10,7 @@ import net.datagram_frame;
 import net.lazy_readers;
 import socks5;
 import socks5.udp_ingress;
-import socks5.udp_tunnel_authorization;
+import socks5.udp_route;
 import net.packet_channel;
 import crypto;
 
@@ -157,7 +157,7 @@ namespace relay::session_udp_detail {
                 if (!net::encode_datagram_into(tx_frame, slot.framing, packet_address(target), packet->packet.data)) {
                     ingress.complete_tunnel(); continue;
                 }
-                auto token = slot.authorization.begin(target);
+                auto token = slot.authorization.begin(socks5::udp_endpoint(target));
                 if (!token) { ingress.complete_tunnel(); continue; }
                 if (Clock::now() >= *state.active_deadline) {
                     (void)slot.authorization.finish(*token, false); session.close(); break;

@@ -547,7 +547,7 @@ discover = [
     "tests/dns_message.cpp", "tests/dns_message_records.cpp", "tests/dns_cache.cpp", "tests/dns_shared_cache.cpp", "tests/dns_local_config.cpp", "tests/dns_question_rules.cpp",
     "tests/dns_refresh_budget.cpp", "tests/dns_refresh_owner.cpp",
     "tests/dns_refresh_allocation.cpp", "tests/dns_refresh_multiexecutor.cpp",
-    "tests/socks5_udp_route.cpp", "tests/socks5_udp_tunnel_authorization.cpp", "tests/udp_socket.cpp", "tests/net_udp_route.cpp",
+    "tests/socks5_udp_route.cpp", "tests/udp_authorization.cpp", "tests/udp_socket.cpp", "tests/net_udp_route.cpp",
     "tests/proxy.cpp", "tests/proxy_limits.cpp", "tests/proxy_single_worker.cpp", "tests/proxy_feature_api.cpp", "tests/udp_cli_disabled.cpp",
     "tests/session_quota.cpp", "tests/session_registry.cpp",
     "tests/workspace_schema_unit.cpp",

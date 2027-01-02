@@ -10,11 +10,12 @@ import net.datagram_frame;
 import proxy.v5;
 import socks5;
 import socks5.udp_ingress;
-import socks5.udp_tunnel_authorization;
+import socks5.udp_route;
+import net.udp_authorization;
 
 namespace relay::session_udp_detail {
     auto uot_read_framed(Session& session, socks5::UdpIngress& ingress,
-        pro::proxy<TunnelFacade>& tunnel, socks5::UdpTunnelAuthorization& authorization, net::DatagramFraming framing,
+        pro::proxy<TunnelFacade>& tunnel, net::UdpAuthorization& authorization, net::DatagramFraming framing,
         std::size_t outbound, net::ProxyAddress peer, socks5::UdpPeer const* alias, bool const* closing, Clock::time_point* touched)
         -> capy::task<> {
         auto active = [&] { return !session.closed && !ingress.closed() && (!closing || !*closing); };
@@ -30,20 +31,21 @@ namespace relay::session_udp_detail {
                 if (packet.status == net::DatagramStatus::incomplete) break;
                 if (packet.status != net::DatagramStatus::accepted) co_return;
                 if (packet.destination.family == net::ProxyAddressFamily::domain) co_return;
-                socks5::UdpPeer source{packet.destination.family == net::ProxyAddressFamily::ipv4 ? std::uint8_t{1} : std::uint8_t{4},
+                net::UdpEndpoint source{packet.destination.family == net::ProxyAddressFamily::ipv4 ? std::uint8_t{4} : std::uint8_t{6},
                     {}, packet.destination.port};
                 std::copy_n(packet.destination.bytes.begin(), packet.destination.length, source.address.begin());
-                while (active() && authorization.classify(source) == socks5::UdpTunnelReply::pending) {
+                while (active() && authorization.classify(source) == net::UdpReplyAuthorization::pending) {
                     ingress.changed().clear();
-                    if (!active() || authorization.classify(source) != socks5::UdpTunnelReply::pending) break;
+                    if (!active() || authorization.classify(source) != net::UdpReplyAuthorization::pending) break;
                     // complete_tunnel publishes the sender's decision. Rotation,
                     // alias eviction and shutdown wake this wait as well.
                     auto [error] = co_await ingress.changed().wait();
                     if (error) co_return;
                 }
                 if (active() && authorization.accepts(source)) {
+                    auto const reply_peer = alias ? *alias : socks5::udp_peer(source);
                     while (active()) {
-                        auto queued = ingress.queue_tunnel_reply(alias ? *alias : source, packet.payload, outbound);
+                        auto queued = ingress.queue_tunnel_reply(reply_peer, packet.payload, outbound);
                         if (!queued) co_return;
                         if (*queued != socks5::UdpReplyStatus::busy) {
                             if (touched && *queued == socks5::UdpReplyStatus::queued) *touched = Clock::now();

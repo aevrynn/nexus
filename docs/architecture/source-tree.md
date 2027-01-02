@@ -35,15 +35,16 @@
 
 ### 宿主协议与随包插件
 
-[宿主协议包](../../src/protocols/mcpp.toml)提供[加载器](../../src/protocols/module_loader.cppm)、静态注册、描述符校验和共享密钥服务。[proxy](../../src/protocols/proxy/) 保留 SOCKS5 与 UoT，[service](../../src/protocols/service/) 保留 ACME 与 NTP。
+[宿主协议包](../../src/protocols/mcpp.toml)提供[加载器](../../src/protocols/module_loader.cppm)、静态注册、描述符校验和共享密钥服务。SOCKS5 的握手和 UDP 封装仍在迁移中。旧 SNTP 实现只在显式启用 `ntp` 时编入。[剩余适配的边界](../decisions/0010-protocol-plugin-boundary.md#剩余适配的边界)
 
 [随包插件](../../plugins/)和宿主各自使用 C++26 命名模块。两者通过 [公开 C ABI](../../include/nexus/) 交互。动态入口 `nexus_protocol` 和静态入口返回相同格式的描述符。宿主按配置需要绑定角色。控制面通过[静态目录](../../src/app/runtime/protocol_catalog.cppm)枚举能力，无需执行插件。
 
 | 插件目录 | 协议 |
 | --- | --- |
 | [proxy](../../plugins/proxy/) | AnyTLS、Hysteria 2、Naive、Shadowsocks 2022、ShadowTLS、Snell、SSH、Trojan、TUIC、VLESS |
-| [vpn](../../plugins/vpn/) | MASQUE、OpenConnect、OpenVPN、Tailscale、WireGuard |
-| [service](../../plugins/service/) | DERP、Tor |
+| [vpn](../../plugins/vpn/) | MASQUE、NetBird、OpenConnect、OpenVPN、Tailscale、WireGuard |
+| [service](../../plugins/service/) | DERP、反向隧道、SSMAPI、Tor |
+| [transport](../../plugins/transport/) | FinalMask、gRPC、H2Mux、HTTP Upgrade、REALITY、SMUX、WebSocket、XHTTP |
 
 每个插件目录以 `plugin.cppm` 为入口，辅助单元使用 `plugin_*`。[发行声明](../../plugins/plugins.toml)集中记录编译特性、平台、编译依赖、类型、角色与选择器。一个库可以有多个类型，跨库运行时依赖由描述符声明。维护步骤见[随包协议模块](../build/mcpp-workspace.md#随包协议模块)。
 
@@ -56,7 +57,7 @@
 | [server](../../src/relay/server/)、[listener](../../src/relay/listener/)、[session](../../src/relay/session/) | 工作线程、监听准入、连接生命周期、流量和配额 |
 | [plugin](../../src/relay/plugin/)、[outbound](../../src/relay/outbound/)、[transport](../../src/relay/transport/) | 对接插件操作表，装配出站工厂和底层承载 |
 | [routing](../../src/relay/routing/)、[dns](../../src/relay/dns/)、[udp](../../src/relay/udp/) | 路由选择、DNS 和数据报转发 |
-| [http](../../src/relay/http/)、[http3_datagrams](../../src/relay/http3_datagrams/)、[mux](../../src/relay/mux/)、[quic](../../src/relay/quic/)、[xhttp](../../src/relay/xhttp/) | HTTP、复用、QUIC 及 XHTTP 的公共收发与连接池 |
+| [http](../../src/relay/http/)、[http3_datagrams](../../src/relay/http3_datagrams/)、[mux](../../src/relay/mux/)、[quic](../../src/relay/quic/)、[http_channel](../../src/relay/http_channel/) | HTTP、复用、QUIC、公共 HTTP 通道与连接池 |
 | [endpoints](../../src/relay/endpoints/)、[l3](../../src/relay/l3/)、[platform](../../src/relay/platform/) | IP 端口、VPN DNS、三层隧道与平台适配 |
 
 ### 应用与宿主
@@ -64,7 +65,7 @@
 | 位置 | 职责 |
 | --- | --- |
 | [app-config](../../src/app/config/) | 解析 KDL 主配置，校验字段、引用和编译特性 |
-| [app-provider](../../src/app/provider/) | GUI 和管理命令共用的订阅转换、工作区合成、分享与同步 |
+| [app-provider](../../src/app/provider/) | 客户端配置库使用的订阅转换、工作区合成、分享与同步 |
 | [client](../../src/app/client/) | [工作区 C 接口](../../src/app/client/workspace_c_api.cpp)。macOS 配置库见 [apple-client](../../mcpp/apple-client/)，Android 的 JNI 入口见 [android-client](../../mcpp/android-client/jni.cpp) |
 | [app-policy](../../src/app/policy/) | 本地规则加载、DNS 策略、全局出站选择与离线路由解释。GUI 使用结构化结果，CLI 提供输出格式和断言 |
 | [diagnostics](../../src/app/diagnostics/) | 可由客户端与命令行复用的诊断逻辑 |
@@ -73,7 +74,7 @@
 | [control](../../src/app/runtime/control/)、[control_api](../../src/app/control_api/) | 本地 IPC、控制操作、HTTP API、事件流、指标和 Web 控制台 |
 | [endpoints](../../src/app/runtime/endpoints/)、[tun](../../src/app/runtime/tun/) | 端点和系统 TUN 装配、设备管理及平台桥接 |
 | [mesh](../../src/app/runtime/mesh/) | [Mesh 宿主](../../include/nexus/protocol_mesh.h)复用[通用 IP 端口](../../src/relay/endpoints/plugin_ip_network.cppm)，管理通道、身份文件、出口视图和 DNS 与证书元数据。系统态另接入[通用 TUN](../../src/app/runtime/endpoints/endpoint_tun_config.cppm)。控制协议、DERP 客户端、MagicDNS 和路由选择在 [Tailscale 插件](../../plugins/vpn/tailscale/)中 |
-| [tools](../../src/app/tools/) | 订阅与工作区命令、规则工具、系统服务和代理管理、网络诊断、[远程获取](../../src/app/tools/fetch/)与内嵌控制台资源 |
+| [tools](../../src/app/tools/) | 规则工具、系统服务管理、状态工具、[远程规则获取](../../src/app/tools/fetch/)与内嵌控制台资源 |
 
 ## 其他目录
 
