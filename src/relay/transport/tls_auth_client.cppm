@@ -207,6 +207,10 @@ namespace relay::tls_dial {
         explicit Attempt(Profile const& profile) noexcept : ordinary(profile.regular()), custom(profile.authenticated()) {}
         explicit Attempt(tls::ShapedClientProfile const& profile) noexcept : ordinary(&profile), custom(nullptr) {}
 
+        [[nodiscard]] auto profile() const noexcept -> tls::ClientProfile const& {
+            return ordinary ? ordinary->profile() : custom->profile();
+        }
+
         [[nodiscard]] auto stream_transform(this Attempt const& self) noexcept -> net::StreamTransformProfile const& {
             return self.ordinary ? self.ordinary->stream_transform() : self.custom->profile().transform;
         }
