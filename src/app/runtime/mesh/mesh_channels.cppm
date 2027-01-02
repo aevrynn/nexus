@@ -343,7 +343,9 @@ export namespace cli::mesh_endpoint::driver {
                 if (plan.dial_role.data && plan.dial_role.size &&
                     carrier!=NX_MESH_PROBE && carrier!=NX_MESH_RESOLVE) {
                     auto const& overrides=prepared_.config->channel_detours;
-                    auto role=std::ranges::find(overrides,view(plan.dial_role),&config::MeshEndpoint::ChannelDetour::role);
+                    auto role=std::ranges::find(overrides, view(plan.dial_role), [](auto const& item) -> std::string_view {
+                        return item.role;
+                    });
                     if (role!=overrides.end()) detour_=role->index.value_or(0);
                 }
                 if (carrier==NX_MESH_PROBE || carrier==NX_MESH_RESOLVE) status=co_await probe(plan);

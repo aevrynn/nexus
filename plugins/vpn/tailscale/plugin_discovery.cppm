@@ -149,7 +149,7 @@ export namespace tailscale::discovery {
                 return server.region==region && server.node!=peer.node;
             });
             if (candidate==relay_servers_.end()) return false;
-            auto server=std::ranges::find(peers_,candidate->node,&Peer::node);
+            auto server=std::ranges::find(peers_, candidate->node, [](Peer const& peer) -> auto const& { return peer.node; });
             if (server==peers_.end()) return false;
             if (!++allocation_generation_) ++allocation_generation_;
             std::array<std::uint8_t,70> request{peer_relay::allocate,0};
@@ -200,7 +200,7 @@ export namespace tailscale::discovery {
 
         auto relay_target(Key const& node) const noexcept -> std::optional<peer_relay::Target> {
             if (!relay_count_) return {};
-            auto peer=std::ranges::find(peers_,node,&Peer::node);
+            auto peer=std::ranges::find(peers_, node, [](Peer const& peer) -> auto const& { return peer.node; });
             if (peer==peers_.end() || !peer->relay || !peer->relay->ready) return {};
             return peer_relay::Target{*peer->relay->source,peer->relay->offer.vni};
         }

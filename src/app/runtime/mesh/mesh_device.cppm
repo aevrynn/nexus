@@ -156,7 +156,9 @@ export namespace cli::mesh_endpoint::driver {
                 !alpn.size || alpn.size>255 || view(alpn).contains('\0') || !handshake_ms || handshake_ms>60000)
                 return 0;
             auto const& detours=prepared_.config->channel_detours;
-            auto route=std::ranges::find(detours,view(role),&config::MeshEndpoint::ChannelDetour::role);
+            auto route=std::ranges::find(detours, view(role), [](auto const& item) -> std::string_view {
+                return item.role;
+            });
             if (route!=detours.end() && route->index.value_or(0)>=2) return 0;
             auto slot=std::ranges::find(quic_,std::uint64_t{0},&QuicSlot::id);
             if (slot==quic_.end()) return 0;

@@ -37,7 +37,7 @@ export namespace netbird {
         std::vector<DomainRoute> routes;
         if (!config.accept_routes) return routes;
         for (auto const& rule:map.routes) {
-            if (rule.skip || !std::ranges::contains(map.peers,rule.peer,&Remote::key)) continue;
+            if (rule.skip || !std::ranges::contains(map.peers, rule.peer, [](Remote const& peer) -> auto const& { return peer.key; })) continue;
             for (auto const& pattern:rule.domains)
                 routes.push_back({pattern,rule.id,rule.peer,rule.metric,rule.keep});
         }
@@ -57,7 +57,7 @@ export namespace netbird {
     }
     inline auto select(NetworkMap const& map,std::string_view name) -> std::optional<Key> {
         if (auto key=parse_key(name)) {
-            if (std::ranges::contains(map.peers,*key,&Remote::key)) return key;
+            if (std::ranges::contains(map.peers, *key, [](Remote const& peer) -> auto const& { return peer.key; })) return key;
             return {};
         }
         auto domain_name=domain(name);
@@ -133,7 +133,7 @@ export namespace netbird {
         std::map<PrefixKey,std::pair<DomainRoute const*,std::size_t>> new_routes;
         for (auto const& learned_route:learned) {
             auto const& prefix=learned_route.prefix;
-            if (!std::ranges::contains(map.local.addresses,prefix.family,&Prefix::family)) continue;
+            if (!std::ranges::contains(map.local.addresses, prefix.family, [](Prefix const& address) { return address.family; })) continue;
             auto key=prefix_key(prefix);
             if (owners.contains(key)) continue;
             auto* policy=domain_owner(policies,learned_route.name);

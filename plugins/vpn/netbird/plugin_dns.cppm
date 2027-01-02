@@ -32,7 +32,9 @@ export namespace netbird {
                 auto candidate=name+"."+std::string(suffix);
                 for (auto const& zone:dns.zones) {
                     if (!match_domain(candidate,zone.name)) continue;
-                    if (std::ranges::contains(zone.records,candidate,&DnsRecord::name)) { name=std::move(candidate); return true; }
+                    if (std::ranges::contains(zone.records, candidate, [](DnsRecord const& record) -> std::string const& {
+                        return record.name;
+                    })) { name=std::move(candidate); return true; }
                 }
                 return false;
             };
