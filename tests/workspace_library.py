@@ -33,7 +33,8 @@ def main():
 
     with tempfile.TemporaryDirectory() as root:
         os.environ["PATH"] = ""
-        secrets = os.fsencode(Path(root) / "secrets")
+        # macOS can place temporary files under the system symlink /var.
+        secrets = os.fsencode(Path(root).resolve(strict=True) / "secrets")
         blank = b'{"schema_version":2}'
         workspace = json.dumps({
             "schema_version": 2,
